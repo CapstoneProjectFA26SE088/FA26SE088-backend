@@ -21,6 +21,7 @@ import java.util.Set;
  * @param filmProcessIds danh sách ID quy trình tráng hỗ trợ (rỗng đối với SCANNER)
  * @param filmFormatIds danh sách ID khổ phim hỗ trợ
  * @param workingHours danh sách giờ hoạt động và công suất từng ngày trong tuần (1..7)
+ * @param openIncidents danh sách sự cố đang mở (chưa khắc phục) của máy, mới nhất trước
  * @param createdAt thời điểm tạo
  * @param updatedAt thời điểm cập nhật gần nhất
  */
@@ -36,5 +37,6 @@ public record MachineResponse(
     Set<Long> filmProcessIds,
     Set<Long> filmFormatIds,
     List<MachineWorkingHourResponse> workingHours,
+    List<MachineIncidentResponse> openIncidents,
     Instant createdAt,
     Instant updatedAt) {}

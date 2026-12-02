@@ -23,6 +23,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -41,12 +42,25 @@ public class MachineController {
 
   private final MachineService machineService;
 
-  /** Lấy danh sách máy của lab kèm công suất tính toán theo ngày (UC68). */
+  /** Lấy danh sách máy của lab kèm công suất tính toán theo ngày và sự cố đang mở (UC68, UC70). */
   @GetMapping("/machines")
-  @Operation(summary = "Lấy danh sách máy của lab kèm công suất tính toán theo ngày (UC68)")
+  @Operation(
+      summary = "Lấy danh sách máy của lab kèm công suất ngày và sự cố đang mở (UC68, UC70)")
   public List<MachineResponse> getMyMachines(
       @AuthenticationPrincipal AuthenticatedAccount account) {
     return machineService.getMyMachines(account.id());
+  }
+
+  /** Lấy danh sách sự cố của một máy (mặc định toàn bộ, hỗ trợ lọc openOnly=true) (UC70). */
+  @GetMapping("/machines/{id}/incidents")
+  @Operation(
+      summary =
+          "Lấy danh sách sự cố của một máy (hỗ trợ lọc openOnly=true chỉ lấy sự cố đang mở)")
+  public List<MachineIncidentResponse> getMachineIncidents(
+      @AuthenticationPrincipal AuthenticatedAccount account,
+      @PathVariable Long id,
+      @RequestParam(defaultValue = "false") boolean openOnly) {
+    return machineService.getMachineIncidents(account.id(), id, openOnly);
   }
 
   /** Khai báo máy tráng (PROCESSOR) hoặc máy scan (SCANNER) mới cho lab (UC68, FA26-72). */
