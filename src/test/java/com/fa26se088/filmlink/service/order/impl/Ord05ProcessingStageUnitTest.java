@@ -166,6 +166,7 @@ class Ord05ProcessingStageUnitTest {
             storageClient,
             commissionService,
             paymentService,
+            capacitySchedulingService,
             clock);
   }
 

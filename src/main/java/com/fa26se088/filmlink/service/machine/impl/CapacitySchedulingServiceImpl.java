@@ -182,6 +182,15 @@ public class CapacitySchedulingServiceImpl implements CapacitySchedulingService 
         true, null, proposal.allocations(), finalPromisedAt, proposal.tierCommitmentAt());
   }
 
+  @Override
+  @Transactional
+  public void release(Long serviceOrderId) {
+    Objects.requireNonNull(serviceOrderId, "serviceOrderId must not be null");
+    allocationRepository.deleteByServiceOrderId(serviceOrderId);
+    allocationRepository.flush();
+    log.info("Đã nhả công suất của đơn {}", serviceOrderId);
+  }
+
   private static boolean isFixtureOnlyMachines(List<Machine> machines) {
     return !machines.isEmpty()
         && machines.stream()

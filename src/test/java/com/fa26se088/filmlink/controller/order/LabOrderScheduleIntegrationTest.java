@@ -544,11 +544,25 @@ class LabOrderScheduleIntegrationTest {
     verify(scheduleChangeService, never()).answer(any(), any(), any(), any());
   }
 
+  /**
+   * T-00: {@code CANCEL} không còn bị chặn ở order, được chuyển cho domain machine (trước đây 422).
+   * Luồng huỷ + hoàn tiền đầy đủ: {@code CancelBySystemIntegrationTest} (TC-SM05-13).
+   */
   @Test
-  void answerCancel_returns422() throws Exception {
+  void answerCancel_callsScheduleChangeService() throws Exception {
     long orderId = createConfirmedOrder();
 
     answer(photographer, orderId, 77L, "{\"choice\":\"CANCEL\"}")
+        .andExpect(status().isNoContent());
+
+    verify(scheduleChangeService).answer(77L, orderId, "CANCEL", null);
+  }
+
+  @Test
+  void answerTransfer_returns422() throws Exception {
+    long orderId = createConfirmedOrder();
+
+    answer(photographer, orderId, 77L, "{\"choice\":\"TRANSFER\"}")
         .andExpect(status().isUnprocessableContent())
         .andExpect(jsonPath("$.errorCode").value("ORDER_OPTION_NOT_SUPPORTED"));
 

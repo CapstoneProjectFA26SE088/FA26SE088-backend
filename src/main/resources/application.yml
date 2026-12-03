@@ -80,6 +80,37 @@ filmlink:
     # UC35 / BR-46: 01:30 mỗi ngày gom hoa hồng ONLINE đã qua thời gian re-scan thành payout.
     payout-generation:
       cron: "0 30 1 * * *"
+    # --- Hợp đồng 03/12: key cho job mới. Mỗi job một class trong scheduler/, zone Asia/Ho_Chi_Minh.
+    payment-expiry:              # P-05 Phát — payment PENDING quá hạn link → EXPIRED
+      cron: "0 */1 * * * *"
+    consignment-sale-expiry:     # P-02 Phát — sale ký gửi chưa trả sau 15 phút → nhả tin
+      cron: "0 */1 * * * *"
+    price-offer-expiry:          # P-11 Phát — offer ký gửi quá 72 giờ
+      cron: "0 */10 * * * *"
+    consignment-booking-missed:  # P-13 Phát — người bán không mang hàng tới (UH-43)
+      cron: "0 0 * * * *"
+    commission-debt-reminder:    # P-07 Phát — nhắc nợ ngày 1/5/8 (BR-22)
+      cron: "0 0 8 * * *"
+    commission-debt-sanction:    # P-07 Phát — chế tài nợ quá hạn (BR-21)
+      cron: "0 30 0 * * *"
+    consignment-expiry:          # P-24 Phát — ký gửi quá 60 ngày (UC65)
+      cron: "0 0 6 * * *"
+    schedule-change-auto-wait:   # H-03 Hải — 48 giờ không trả lời → WAIT
+      cron: "0 */10 * * * *"
+    unpaid-order-auto-cancel:    # Trí — đơn ONLINE chưa trả sau 24 giờ (UH-18)
+      cron: "0 0 * * * *"
+    lab-response-timeout:        # B1-18 Trí — lab không phản hồi đúng hạn (BR-39)
+      cron: "0 */5 * * * *"
+    film-not-delivered-timeout:  # B1-19 Trí — khách không mang phim tới
+      cron: "0 0 * * * *"
+    order-auto-close:            # B1-16 Trí — đơn DELIVERED quá N ngày → CLOSED
+      cron: "0 0 3 * * *"
+    film-simulation-cleanup:     # B1-08 Trí — xoá ảnh giả lập sau 24 giờ (BR-70)
+      cron: "0 0 * * * *"
+    image-analysis-retry:        # B1-11 Trí — thử lại phân tích ảnh lỗi
+      cron: "0 */15 * * * *"
+    scan-retention-reminder:     # BX-06d Trí — nhắc lab xoá bản scan hết hạn lưu (UC75)
+      cron: "0 0 9 * * *"
 
 spring:
   config:
