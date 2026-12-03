@@ -17,9 +17,7 @@ public class ConsignmentSaleExpiryJob {
 
   private final ConsignmentSaleService consignmentSaleService;
 
-  @Scheduled(
-      cron = "${filmlink.jobs.consignment-sale-expiry.cron:0 */1 * * * *}",
-      zone = "Asia/Ho_Chi_Minh")
+  @Scheduled(cron = "${filmlink.jobs.consignment-sale-expiry.cron:0 */1 * * * *}", zone = "Asia/Ho_Chi_Minh")
   public void run() {
     int expired = consignmentSaleService.expireUnpaidSales();
     log.info("[ConsignmentSaleExpiryJob] Hoàn tất: huỷ {} giao dịch quá hạn thanh toán.", expired);

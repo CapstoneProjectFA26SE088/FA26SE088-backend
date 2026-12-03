@@ -11,6 +11,7 @@ public record LabSaleSummaryResponse(
     String saleCode,
     String itemName,
     Long buyerAccountId,
+    String buyerName,
     ConsignmentPaymentMethod paymentMethod,
     ConsignmentHandoverMethod handoverMethod,
     ConsignmentSaleStatus status,

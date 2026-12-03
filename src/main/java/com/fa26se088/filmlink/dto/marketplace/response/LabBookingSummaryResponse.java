@@ -8,6 +8,7 @@ public record LabBookingSummaryResponse(
     Long id,
     String bookingCode,
     Long sellerAccountId,
+    String sellerName,
     Instant slotStartAt,
     ConsignmentBookingStatus status,
     String itemName) {}

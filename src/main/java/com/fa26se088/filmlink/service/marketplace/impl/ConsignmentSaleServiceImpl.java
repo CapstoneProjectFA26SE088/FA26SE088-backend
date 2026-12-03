@@ -43,7 +43,7 @@ import com.fa26se088.filmlink.service.lab.FilmLabService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentSaleService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
-import com.fa26se088.filmlink.service.notification.NotificationService;
+import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import com.fa26se088.filmlink.service.payment.CommissionService;
 import com.fa26se088.filmlink.service.payment.PaymentService;
 import com.fa26se088.filmlink.service.payment.PayoutService;
@@ -63,6 +63,7 @@ import java.util.Objects;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -99,7 +100,7 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
   private final SystemParameterService systemParameterService;
   private final StorageClient storageClient;
   private final AuditLogService auditLogService;
-  private final NotificationService notificationService;
+  private final ApplicationEventPublisher eventPublisher;
   private final Clock clock;
 
   /**
@@ -273,18 +274,20 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
             Map.of("status", saved.getStatus().name())));
 
     OrderingFilmLabResponse lab = filmLabService.getLabForOrdering(saved.getFilmLabId());
-    notificationService.notify(
-        lab.ownerAccountId(),
-        NotificationType.MARKETPLACE,
-        "Đơn ký gửi " + saved.getSaleCode() + " đã thanh toán",
-        "Người mua đã thanh toán trực tuyến; thiết bị sẵn sàng bàn giao tại quầy.",
-        null);
-    notificationService.notify(
-        item.getBooking().getSellerAccountId(),
-        NotificationType.MARKETPLACE,
-        "Thiết bị " + item.getItemName() + " đã có người mua thanh toán",
-        "Đơn mua " + saved.getSaleCode() + " đang chờ bàn giao cho người mua tại Lab.",
-        null);
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            lab.ownerAccountId(),
+            NotificationType.MARKETPLACE,
+            "Đơn ký gửi " + saved.getSaleCode() + " đã thanh toán",
+            "Người mua đã thanh toán trực tuyến; thiết bị sẵn sàng bàn giao tại quầy.",
+            null));
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            item.getBooking().getSellerAccountId(),
+            NotificationType.MARKETPLACE,
+            "Thiết bị " + item.getItemName() + " đã có người mua thanh toán",
+            "Đơn mua " + saved.getSaleCode() + " đang chờ bàn giao cho người mua tại Lab.",
+            null));
   }
 
   /**
@@ -402,14 +405,15 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
                 "commissionVnd", savedSale.getCommissionVnd(),
                 "sellerPayoutVnd", savedSale.getSellerPayoutVnd())));
 
-    notificationService.notify(
-        item.getBooking().getSellerAccountId(),
-        NotificationType.MARKETPLACE,
-        "Đã bàn giao thiết bị " + item.getItemName(),
-        "Người mua đã nhận thiết bị; khoản thanh toán "
-            + savedSale.getSellerPayoutVnd()
-            + " VND sẽ được giải ngân sau thời hạn đổi trả.",
-        null);
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            item.getBooking().getSellerAccountId(),
+            NotificationType.MARKETPLACE,
+            "Đã bàn giao thiết bị " + item.getItemName(),
+            "Người mua đã nhận thiết bị; khoản thanh toán "
+                + savedSale.getSellerPayoutVnd()
+                + " VND sẽ được giải ngân sau thời hạn đổi trả.",
+            null));
 
     ConsignmentHandoverResponse handoverDto =
         consignmentMapper.toHandoverResponse(savedHandover, savedPhotos);
@@ -482,12 +486,13 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
                   "status", ConsignmentSaleStatus.CANCELLED.name(),
                   "cancellationReason", ConsignmentSaleCancellationReason.PAYMENT_EXPIRED.name())));
 
-      notificationService.notify(
-          sale.getBuyerAccountId(),
-          NotificationType.MARKETPLACE,
-          "Giao dịch " + sale.getSaleCode() + " đã hết hạn thanh toán",
-          "Bạn chưa thanh toán trong thời hạn nên giao dịch đã bị huỷ và sản phẩm được mở bán lại.",
-          null);
+      eventPublisher.publishEvent(
+          new NotificationEvent(
+              sale.getBuyerAccountId(),
+              NotificationType.MARKETPLACE,
+              "Giao dịch " + sale.getSaleCode() + " đã hết hạn thanh toán",
+              "Bạn chưa thanh toán trong thời hạn nên giao dịch đã bị huỷ và sản phẩm được mở bán lại.",
+              null));
     }
     log.info("[ConsignmentSaleService] Hết hạn thanh toán {} giao dịch ký gửi.", overdue.size());
     return overdue.size();

@@ -11,6 +11,7 @@ public record BuyerSaleResponse(
     Long id,
     String saleCode,
     ConsignmentSaleStatus status,
+    BuyerSaleListingBrief listing,
     Long listingId,
     String listingTitle,
     String thumbnailUrl,

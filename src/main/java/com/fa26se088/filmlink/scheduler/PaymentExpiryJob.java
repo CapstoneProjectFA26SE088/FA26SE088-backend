@@ -17,9 +17,7 @@ public class PaymentExpiryJob {
 
   private final PaymentService paymentService;
 
-  @Scheduled(
-      cron = "${filmlink.jobs.payment-expiry.cron:0 */1 * * * *}",
-      zone = "Asia/Ho_Chi_Minh")
+  @Scheduled(cron = "${filmlink.jobs.payment-expiry.cron:0 */1 * * * *}", zone = "Asia/Ho_Chi_Minh")
   public void run() {
     int expired = paymentService.expireStalePendingPayments();
     log.info("[PaymentExpiryJob] Hoàn tất: {} lượt thanh toán hết hạn.", expired);

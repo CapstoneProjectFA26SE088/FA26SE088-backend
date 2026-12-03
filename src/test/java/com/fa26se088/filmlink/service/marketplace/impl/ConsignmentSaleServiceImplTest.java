@@ -46,7 +46,6 @@ import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.lab.FilmLabService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
-import com.fa26se088.filmlink.service.notification.NotificationService;
 import com.fa26se088.filmlink.service.payment.CommissionService;
 import com.fa26se088.filmlink.service.payment.PaymentService;
 import com.fa26se088.filmlink.service.payment.PayoutService;
@@ -66,6 +65,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -92,7 +92,7 @@ class ConsignmentSaleServiceImplTest {
   @Mock private SystemParameterService systemParameterService;
   @Mock private StorageClient storageClient;
   @Mock private AuditLogService auditLogService;
-  @Mock private NotificationService notificationService;
+  @Mock private ApplicationEventPublisher eventPublisher;
 
   private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
 
@@ -119,7 +119,7 @@ class ConsignmentSaleServiceImplTest {
             systemParameterService,
             storageClient,
             auditLogService,
-            notificationService,
+            eventPublisher,
             clock);
     ownerAuth = new AuthenticatedAccount(OWNER_ID, "owner@test.com", UserAccountRole.FILM_LAB_OWNER);
     buyerAuth = new AuthenticatedAccount(BUYER_ID, "buyer@test.com", UserAccountRole.PHOTOGRAPHER);

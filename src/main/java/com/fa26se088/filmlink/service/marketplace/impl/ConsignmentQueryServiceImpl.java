@@ -1,6 +1,8 @@
 package com.fa26se088.filmlink.service.marketplace.impl;
 
+import com.fa26se088.filmlink.dto.account.response.AccountBriefResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.BuyerSaleListingBrief;
 import com.fa26se088.filmlink.dto.marketplace.response.BuyerSaleResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConditionReportResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemDetailResponse;
@@ -9,6 +11,7 @@ import com.fa26se088.filmlink.dto.marketplace.response.LabBookingSummaryResponse
 import com.fa26se088.filmlink.dto.marketplace.response.LabSaleSummaryResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ListingBriefResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.PendingOfferResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.PriceOfferResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.SellerBookingSummaryResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.SellerSaleSummaryResponse;
 import com.fa26se088.filmlink.entity.lab.FilmLab;
@@ -18,12 +21,12 @@ import com.fa26se088.filmlink.entity.marketplace.ConsignmentItem;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentItemPhoto;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentListing;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentSale;
+import com.fa26se088.filmlink.entity.marketplace.PriceOffer;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentBookingStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentItemStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentPhotoSource;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentSaleStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.PriceOfferStatus;
-import com.fa26se088.filmlink.entity.marketplace.PriceOffer;
 import com.fa26se088.filmlink.entity.payment.enums.PayoutStatus;
 import com.fa26se088.filmlink.exception.BusinessException;
 import com.fa26se088.filmlink.exception.ErrorCode;
@@ -37,6 +40,7 @@ import com.fa26se088.filmlink.repository.marketplace.ConsignmentListingRepositor
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentSaleRepository;
 import com.fa26se088.filmlink.repository.marketplace.PriceOfferRepository;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
+import com.fa26se088.filmlink.service.account.UserAccountService;
 import com.fa26se088.filmlink.service.lab.FilmLabService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentQueryService;
@@ -46,17 +50,18 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.Collection;
 import java.util.EnumSet;
-import java.util.function.Function;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -81,6 +86,7 @@ public class ConsignmentQueryServiceImpl implements ConsignmentQueryService {
   private final ConditionReportCheckRepository checkRepository;
   private final ConsignmentItemPhotoRepository photoRepository;
   private final ConsignmentMapper consignmentMapper;
+  private final UserAccountService userAccountService;
   private final FilmLabService filmLabService;
   private final LabAccessService labAccessService;
   private final PayoutService payoutService;
@@ -163,13 +169,13 @@ public class ConsignmentQueryServiceImpl implements ConsignmentQueryService {
     Instant start = date.atStartOfDay(VIETNAM_ZONE).toInstant();
     Instant end = date.plusDays(1).atStartOfDay(VIETNAM_ZONE).toInstant();
     Set<ConsignmentBookingStatus> statuses =
-        status == null
-            ? EnumSet.allOf(ConsignmentBookingStatus.class)
-            : EnumSet.of(status);
+        status == null ? EnumSet.allOf(ConsignmentBookingStatus.class) : EnumSet.of(status);
     List<ConsignmentBooking> bookings =
         bookingRepository
             .findByFilmLabIdAndStatusInAndSlotStartAtGreaterThanEqualAndSlotStartAtLessThanOrderBySlotStartAtAsc(
                 lab.getId(), statuses, start, end);
+    Map<Long, AccountBriefResponse> sellers =
+        userAccountService.getAccountBriefs(ids(bookings, ConsignmentBooking::getSellerAccountId));
     Map<Long, String> itemNameByBooking =
         itemRepository.findByBookingIdIn(ids(bookings, ConsignmentBooking::getId)).stream()
             .collect(
@@ -179,14 +185,17 @@ public class ConsignmentQueryServiceImpl implements ConsignmentQueryService {
                     (first, second) -> first));
     return bookings.stream()
         .map(
-            b ->
-                new LabBookingSummaryResponse(
-                    b.getId(),
-                    b.getBookingCode(),
-                    b.getSellerAccountId(),
-                    b.getSlotStartAt(),
-                    b.getStatus(),
-                    itemNameByBooking.get(b.getId())))
+            b -> {
+              AccountBriefResponse seller = sellers.get(b.getSellerAccountId());
+              return new LabBookingSummaryResponse(
+                  b.getId(),
+                  b.getBookingCode(),
+                  b.getSellerAccountId(),
+                  seller != null ? seller.fullName() : null,
+                  b.getSlotStartAt(),
+                  b.getStatus(),
+                  itemNameByBooking.get(b.getId()));
+            })
         .toList();
   }
 
@@ -222,18 +231,24 @@ public class ConsignmentQueryServiceImpl implements ConsignmentQueryService {
             ? saleRepository.findByFilmLabId(lab.getId(), sorted)
             : saleRepository.findByFilmLabIdAndStatus(lab.getId(), status, sorted);
     Map<Long, String> itemNameBySale = itemNamesBySale(page.getContent());
+    Map<Long, AccountBriefResponse> buyers =
+        userAccountService.getAccountBriefs(
+            ids(page.getContent(), ConsignmentSale::getBuyerAccountId));
     return page.map(
-        s ->
-            new LabSaleSummaryResponse(
-                s.getId(),
-                s.getSaleCode(),
-                itemNameBySale.get(s.getId()),
-                s.getBuyerAccountId(),
-                s.getPaymentMethod(),
-                s.getHandoverMethod(),
-                s.getStatus(),
-                s.getTotalVnd(),
-                s.getPaymentDueAt()));
+        s -> {
+          AccountBriefResponse buyer = buyers.get(s.getBuyerAccountId());
+          return new LabSaleSummaryResponse(
+              s.getId(),
+              s.getSaleCode(),
+              itemNameBySale.get(s.getId()),
+              s.getBuyerAccountId(),
+              buyer != null ? buyer.fullName() : null,
+              s.getPaymentMethod(),
+              s.getHandoverMethod(),
+              s.getStatus(),
+              s.getTotalVnd(),
+              s.getPaymentDueAt());
+        });
   }
 
   @Override
@@ -245,7 +260,8 @@ public class ConsignmentQueryServiceImpl implements ConsignmentQueryService {
             .orElseThrow(
                 () ->
                     new BusinessException(
-                        ErrorCode.CONSIGNMENT_SALE_NOT_FOUND, "Không tìm thấy giao dịch mua ký gửi."));
+                        ErrorCode.CONSIGNMENT_SALE_NOT_FOUND,
+                        "Không tìm thấy giao dịch mua ký gửi."));
     return toBuyerSales(List.of(sale)).get(0);
   }
 
@@ -254,8 +270,7 @@ public class ConsignmentQueryServiceImpl implements ConsignmentQueryService {
     Page<ConsignmentSale> page =
         saleRepository.findByBuyerAccountId(buyer.id(), newestFirst(pageable));
     List<BuyerSaleResponse> content = toBuyerSales(page.getContent());
-    return new org.springframework.data.domain.PageImpl<>(
-        content, page.getPageable(), page.getTotalElements());
+    return new PageImpl<>(content, page.getPageable(), page.getTotalElements());
   }
 
   private List<BuyerSaleResponse> toBuyerSales(List<ConsignmentSale> sales) {
@@ -272,13 +287,19 @@ public class ConsignmentQueryServiceImpl implements ConsignmentQueryService {
         .map(
             s -> {
               ConsignmentListing listing = listings.get(s.getConsignmentListingId());
+              String title = listing != null ? listing.getTitle() : null;
+              String thumbnailUrl =
+                  listing != null ? thumbnails.get(listing.getConsignmentItemId()) : null;
+              BuyerSaleListingBrief listingBrief =
+                  new BuyerSaleListingBrief(s.getConsignmentListingId(), title, thumbnailUrl);
               return new BuyerSaleResponse(
                   s.getId(),
                   s.getSaleCode(),
                   s.getStatus(),
+                  listingBrief,
                   s.getConsignmentListingId(),
-                  listing != null ? listing.getTitle() : null,
-                  listing != null ? thumbnails.get(listing.getConsignmentItemId()) : null,
+                  title,
+                  thumbnailUrl,
                   s.getFilmLabId(),
                   labNames.get(s.getFilmLabId()),
                   s.getPaymentMethod(),
@@ -295,6 +316,8 @@ public class ConsignmentQueryServiceImpl implements ConsignmentQueryService {
     List<ConsignmentItem> items = page.getContent();
     Set<Long> itemIds = ids(items, ConsignmentItem::getId);
     Map<Long, String> labNames = labNames(ids(items, i -> i.getBooking().getFilmLabId()));
+    Map<Long, AccountBriefResponse> sellers =
+        userAccountService.getAccountBriefs(ids(items, i -> i.getBooking().getSellerAccountId()));
     Map<Long, PriceOffer> pendingOffers =
         offerRepository.findByConsignmentItemIdInAndStatus(itemIds, PriceOfferStatus.PENDING)
             .stream()
@@ -323,6 +346,7 @@ public class ConsignmentQueryServiceImpl implements ConsignmentQueryService {
             overview(
                 item,
                 labNames,
+                sellers.get(item.getBooking().getSellerAccountId()),
                 pendingOffers.get(item.getId()),
                 listingsByItem.get(item.getId()),
                 salesByListing,
@@ -332,6 +356,7 @@ public class ConsignmentQueryServiceImpl implements ConsignmentQueryService {
   private ConsignmentItemOverviewResponse overview(
       ConsignmentItem item,
       Map<Long, String> labNames,
+      AccountBriefResponse seller,
       PriceOffer pendingOffer,
       ConsignmentListing listing,
       Map<Long, ConsignmentSale> salesByListing,
@@ -347,6 +372,7 @@ public class ConsignmentQueryServiceImpl implements ConsignmentQueryService {
         labId,
         labNames.get(labId),
         item.getBooking().getSellerAccountId(),
+        seller != null ? seller.fullName() : null,
         report != null ? report.getOverallGrade() : null,
         item.getDesiredPriceVnd(),
         item.getAgreedPriceVnd(),
@@ -362,14 +388,19 @@ public class ConsignmentQueryServiceImpl implements ConsignmentQueryService {
         listing == null
             ? null
             : new ListingBriefResponse(listing.getId(), listing.getStatus(), listing.getPriceVnd()),
+        listing != null ? listing.getId() : null,
+        listing != null ? listing.getStatus() : null,
         sale != null ? sale.getStatus() : null,
         sale != null ? sale.getSellerPayoutVnd() : null);
   }
 
   private ConsignmentItemDetailResponse toDetail(ConsignmentItem item) {
+    Long sellerId = item.getBooking().getSellerAccountId();
+    AccountBriefResponse seller =
+        userAccountService.getAccountBriefs(Set.of(sellerId)).get(sellerId);
     ConsignmentItemOverviewResponse overview =
-        toOverviews(new org.springframework.data.domain.PageImpl<>(List.of(item))).getContent().get(0);
-    List<com.fa26se088.filmlink.dto.marketplace.response.PriceOfferResponse> offers =
+        toOverviews(new PageImpl<>(List.of(item))).getContent().get(0);
+    List<PriceOfferResponse> offers =
         offerRepository.findByConsignmentItemIdOrderByCreatedAtAsc(item.getId()).stream()
             .map(o -> consignmentMapper.toPriceOfferResponse(o, item))
             .toList();
@@ -386,7 +417,12 @@ public class ConsignmentQueryServiceImpl implements ConsignmentQueryService {
                             item.getId(), ConsignmentPhotoSource.INSPECTION)))
             .orElse(null);
     return new ConsignmentItemDetailResponse(
-        overview, item.getSellerDescription(), offers, report);
+        overview,
+        seller != null ? seller.fullName() : null,
+        seller != null ? seller.phoneNumber() : null,
+        item.getSellerDescription(),
+        offers,
+        report);
   }
 
   private Map<Long, String> itemNamesBySale(List<ConsignmentSale> sales) {
@@ -420,7 +456,8 @@ public class ConsignmentQueryServiceImpl implements ConsignmentQueryService {
         photoRepository.findByConsignmentItemIdInOrderByDisplayOrderAsc(itemIds)) {
       if (photo.getSource() == ConsignmentPhotoSource.INSPECTION) {
         result.putIfAbsent(
-            photo.getConsignmentItemId(), consignmentMapper.toItemPhotoResponse(photo).downloadUrl());
+            photo.getConsignmentItemId(),
+            consignmentMapper.toItemPhotoResponse(photo).downloadUrl());
       }
     }
     return result;
