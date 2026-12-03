@@ -8,10 +8,15 @@ import com.fa26se088.filmlink.service.marketplace.ConsignmentInspectionService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentListingService;
 import java.time.LocalDate;
 import java.util.List;
+import com.fa26se088.filmlink.dto.marketplace.request.ConsignmentListingFilter;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConditionGrade;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentItemType;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import org.springframework.data.domain.PageRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
-import org.springframework.data.web.PageableDefault;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -40,9 +45,20 @@ public class PublicConsignmentController {
   /** Duyệt danh sách tin đăng bán thiết bị ký gửi đang mở bán công khai. */
   @GetMapping("/consignment-listings")
   public ResponseEntity<PageResponse<ConsignmentListingSummaryResponse>> listListings(
-      @PageableDefault(size = 20, sort = "publishedAt", direction = Sort.Direction.DESC)
-          Pageable pageable) {
-    return ResponseEntity.ok(PageResponse.from(listingService.listPublicListings(pageable)));
+      @RequestParam(value = "itemType", required = false) ConsignmentItemType itemType,
+      @RequestParam(value = "minPriceVnd", required = false) Long minPriceVnd,
+      @RequestParam(value = "maxPriceVnd", required = false) Long maxPriceVnd,
+      @RequestParam(value = "grade", required = false) ConditionGrade grade,
+      @RequestParam(value = "filmLabId", required = false) Long filmLabId,
+      @RequestParam(value = "sort", required = false) String sort,
+      @RequestParam(value = "page", defaultValue = "0") @Min(0) int page,
+      @RequestParam(value = "size", defaultValue = "20") @Min(1) @Max(100) int size) {
+    ConsignmentListingFilter filter =
+        new ConsignmentListingFilter(
+            itemType, minPriceVnd, maxPriceVnd, grade, filmLabId, sort);
+    Pageable pageable =
+        PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "publishedAt"));
+    return ResponseEntity.ok(PageResponse.from(listingService.listPublicListings(filter, pageable)));
   }
 
   /** Xem chi tiết tin đăng bán thiết bị ký gửi kèm biên bản kiểm định công khai. */

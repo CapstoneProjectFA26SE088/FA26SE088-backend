@@ -831,6 +831,58 @@ class ConsignmentMarketplaceIntegrationTest {
                 .value("https://sandbox.vnpayment.vn/pay?vnp_ReturnUrl=" + webReturn));
   }
 
+  @Test
+  @DisplayName("P-25 lọc theo loại, giá, hạng, lab và sắp xếp tin ký gửi công khai")
+  void publicListingsSupportFiltersAndSort() throws Exception {
+    long listingId = onSaleListingId();
+    String base = "/api/v1/public/consignment-listings";
+    String lab = String.valueOf(labId);
+
+    mockMvc
+        .perform(get(base).param("filmLabId", lab))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.content[0].id").value(listingId));
+    mockMvc
+        .perform(get(base).param("filmLabId", lab).param("itemType", "CAMERA_BODY"))
+        .andExpect(jsonPath("$.totalElements").value(1));
+    mockMvc
+        .perform(get(base).param("filmLabId", lab).param("itemType", "LENS"))
+        .andExpect(jsonPath("$.totalElements").value(0));
+    mockMvc
+        .perform(get(base).param("filmLabId", lab).param("grade", "B"))
+        .andExpect(jsonPath("$.totalElements").value(1));
+    mockMvc
+        .perform(get(base).param("filmLabId", lab).param("grade", "A"))
+        .andExpect(jsonPath("$.totalElements").value(0));
+    mockMvc
+        .perform(get(base).param("filmLabId", lab).param("minPriceVnd", "3500000"))
+        .andExpect(jsonPath("$.totalElements").value(0));
+    mockMvc
+        .perform(
+            get(base)
+                .param("filmLabId", lab)
+                .param("minPriceVnd", "3000000")
+                .param("maxPriceVnd", "3000000"))
+        .andExpect(jsonPath("$.totalElements").value(1));
+    mockMvc
+        .perform(get(base).param("filmLabId", String.valueOf(labId + 1_000_000)))
+        .andExpect(jsonPath("$.totalElements").value(0));
+    mockMvc
+        .perform(get(base).param("filmLabId", lab).param("sort", "price"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1));
+    mockMvc
+        .perform(get(base).param("filmLabId", lab).param("sort", "newest"))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(get(base).param("sort", "random"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"));
+    mockMvc
+        .perform(get(base).param("size", "101"))
+        .andExpect(status().isBadRequest());
+  }
   private String purchaseBody(String returnUrl) {
     return """
         {

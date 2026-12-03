@@ -2,7 +2,9 @@ package com.fa26se088.filmlink.service.marketplace.impl;
 
 import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
+import com.fa26se088.filmlink.dto.marketplace.request.ConsignmentListingFilter;
 import com.fa26se088.filmlink.dto.marketplace.request.CreatePriceOfferRequest;
+import com.fa26se088.filmlink.dto.marketplace.request.ConsignmentListingFilter;
 import com.fa26se088.filmlink.dto.marketplace.request.PublishConsignmentListingRequest;
 import com.fa26se088.filmlink.dto.marketplace.response.ConditionReportResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentListingDetailResponse;
@@ -55,6 +57,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -331,8 +335,34 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
   @Override
   @Transactional(readOnly = true)
   public Page<ConsignmentListingSummaryResponse> listPublicListings(Pageable pageable) {
+    return listPublicListings(ConsignmentListingFilter.none(), pageable);
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public Page<ConsignmentListingSummaryResponse> listPublicListings(
+      ConsignmentListingFilter filter, Pageable pageable) {
+    Pageable effective = pageable;
+    if (filter.sort() != null && !filter.sort().isBlank()) {
+      Sort sort =
+          switch (filter.sort().toLowerCase(java.util.Locale.ROOT)) {
+            case "price" -> Sort.by(Sort.Order.asc("priceVnd"), Sort.Order.desc("id"));
+            case "newest" -> Sort.by(Sort.Order.desc("publishedAt"), Sort.Order.desc("id"));
+            default ->
+                throw new BusinessException(
+                    ErrorCode.VALIDATION_ERROR, "sort chỉ nhận giá trị price hoặc newest.");
+          };
+      effective = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(), sort);
+    }
     Page<ConsignmentListing> page =
-        listingRepository.findByStatus(ConsignmentListingStatus.ON_SALE, pageable);
+        listingRepository.findPublic(
+            ConsignmentListingStatus.ON_SALE,
+            filter.filmLabId(),
+            filter.minPriceVnd(),
+            filter.maxPriceVnd(),
+            filter.itemType(),
+            filter.grade(),
+            effective);
     if (page.isEmpty()) {
       return page.map(l -> null);
     }
