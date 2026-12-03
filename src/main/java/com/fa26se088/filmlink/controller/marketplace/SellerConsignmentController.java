@@ -1,21 +1,33 @@
 package com.fa26se088.filmlink.controller.marketplace;
 
+import com.fa26se088.filmlink.dto.common.PageResponse;
 import com.fa26se088.filmlink.dto.marketplace.request.CreateConsignmentBookingRequest;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentBookingResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemDetailResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemOverviewResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.PriceOfferResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.SellerBookingSummaryResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.SellerSaleSummaryResponse;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentBookingStatus;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentItemStatus;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentInspectionService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentListingService;
+import com.fa26se088.filmlink.service.marketplace.ConsignmentQueryService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.web.PageableDefault;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /** Người bán đặt lịch mang thiết bị tới Lab và xác nhận đề xuất giá ký gửi (UC45, UC47). */
@@ -26,6 +38,7 @@ public class SellerConsignmentController {
 
   private final ConsignmentInspectionService inspectionService;
   private final ConsignmentListingService listingService;
+  private final ConsignmentQueryService queryService;
 
   /** Đặt lịch hẹn mang thiết bị cũ tới Film Lab để kiểm định ký gửi. */
   @PostMapping("/bookings")
@@ -43,5 +56,40 @@ public class SellerConsignmentController {
   public ResponseEntity<PriceOfferResponse> acceptOffer(
       @PathVariable("id") Long offerId, @AuthenticationPrincipal AuthenticatedAccount seller) {
     return ResponseEntity.ok(listingService.acceptOffer(offerId, seller));
+  }
+
+  @GetMapping("/bookings")
+  @PreAuthorize("hasRole('PHOTOGRAPHER')")
+  public ResponseEntity<PageResponse<SellerBookingSummaryResponse>> listBookings(
+      @RequestParam(value = "status", required = false) ConsignmentBookingStatus status,
+      @PageableDefault(size = 20) Pageable pageable,
+      @AuthenticationPrincipal AuthenticatedAccount seller) {
+    return ResponseEntity.ok(
+        PageResponse.from(queryService.listSellerBookings(seller, status, pageable)));
+  }
+
+  @GetMapping("/items")
+  @PreAuthorize("hasRole('PHOTOGRAPHER')")
+  public ResponseEntity<PageResponse<ConsignmentItemOverviewResponse>> listItems(
+      @RequestParam(value = "status", required = false) ConsignmentItemStatus status,
+      @PageableDefault(size = 20) Pageable pageable,
+      @AuthenticationPrincipal AuthenticatedAccount seller) {
+    return ResponseEntity.ok(
+        PageResponse.from(queryService.listSellerItems(seller, status, pageable)));
+  }
+
+  @GetMapping("/items/{id}")
+  @PreAuthorize("hasRole('PHOTOGRAPHER')")
+  public ResponseEntity<ConsignmentItemDetailResponse> getItem(
+      @PathVariable("id") Long itemId, @AuthenticationPrincipal AuthenticatedAccount seller) {
+    return ResponseEntity.ok(queryService.getSellerItem(seller, itemId));
+  }
+
+  @GetMapping("/sales")
+  @PreAuthorize("hasRole('PHOTOGRAPHER')")
+  public ResponseEntity<PageResponse<SellerSaleSummaryResponse>> listSales(
+      @PageableDefault(size = 20) Pageable pageable,
+      @AuthenticationPrincipal AuthenticatedAccount seller) {
+    return ResponseEntity.ok(PageResponse.from(queryService.listSellerSales(seller, pageable)));
   }
 }

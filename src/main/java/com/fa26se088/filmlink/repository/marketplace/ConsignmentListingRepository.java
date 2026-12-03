@@ -3,6 +3,8 @@ package com.fa26se088.filmlink.repository.marketplace;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentListing;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentListingStatus;
 import jakarta.persistence.LockModeType;
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -24,4 +26,6 @@ public interface ConsignmentListingRepository extends JpaRepository<ConsignmentL
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT l FROM ConsignmentListing l WHERE l.id = :id")
   Optional<ConsignmentListing> findByIdForUpdate(@Param("id") Long id);
+
+  List<ConsignmentListing> findByConsignmentItemIdIn(Collection<Long> consignmentItemIds);
 }

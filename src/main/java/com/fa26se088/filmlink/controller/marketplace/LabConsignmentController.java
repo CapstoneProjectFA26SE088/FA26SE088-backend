@@ -1,30 +1,47 @@
 package com.fa26se088.filmlink.controller.marketplace;
 
+import com.fa26se088.filmlink.dto.common.PageResponse;
 import com.fa26se088.filmlink.dto.marketplace.request.CreatePriceOfferRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.PublishConsignmentListingRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.RecordConditionReportRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.RecordConsignmentHandoverRequest;
 import com.fa26se088.filmlink.dto.marketplace.response.ConditionReportResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentBookingResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemDetailResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemOverviewResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentListingDetailResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentSaleResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.LabBookingSummaryResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.LabSaleSummaryResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.PriceOfferResponse;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentBookingStatus;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentItemStatus;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentSaleStatus;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentInspectionService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentListingService;
+import com.fa26se088.filmlink.service.marketplace.ConsignmentQueryService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentSaleService;
 import jakarta.validation.Valid;
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.web.PageableDefault;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
@@ -37,7 +54,11 @@ public class LabConsignmentController {
 
   private final ConsignmentInspectionService inspectionService;
   private final ConsignmentListingService listingService;
+  private static final ZoneId VIETNAM_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
   private final ConsignmentSaleService saleService;
+  private final ConsignmentQueryService queryService;
+  private final Clock clock;
 
   /** Check-in lịch hẹn khi người bán mang thiết bị tới quầy Lab. */
   @PostMapping("/bookings/{id}/check-in")
@@ -92,5 +113,41 @@ public class LabConsignmentController {
       @RequestPart(value = "photos", required = false) List<MultipartFile> photos,
       @AuthenticationPrincipal AuthenticatedAccount owner) {
     return ResponseEntity.ok(saleService.recordHandover(saleId, data, photos, owner));
+  }
+
+  @GetMapping("/bookings")
+  @PreAuthorize("hasRole('FILM_LAB_OWNER')")
+  public ResponseEntity<List<LabBookingSummaryResponse>> listBookings(
+      @RequestParam(value = "date", required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
+          LocalDate date,
+      @RequestParam(value = "status", required = false) ConsignmentBookingStatus status,
+      @AuthenticationPrincipal AuthenticatedAccount owner) {
+    LocalDate day = date != null ? date : LocalDate.now(clock.withZone(VIETNAM_ZONE));
+    return ResponseEntity.ok(queryService.listLabBookings(owner, day, status));
+  }
+
+  @GetMapping("/items")
+  @PreAuthorize("hasRole('FILM_LAB_OWNER')")
+  public ResponseEntity<PageResponse<ConsignmentItemOverviewResponse>> listItems(
+      @RequestParam(value = "status", required = false) ConsignmentItemStatus status,
+      @PageableDefault(size = 20) Pageable pageable,
+      @AuthenticationPrincipal AuthenticatedAccount owner) {
+    return ResponseEntity.ok(PageResponse.from(queryService.listLabItems(owner, status, pageable)));
+  }
+
+  @GetMapping("/items/{id}")
+  @PreAuthorize("hasRole('FILM_LAB_OWNER')")
+  public ResponseEntity<ConsignmentItemDetailResponse> getItem(
+      @PathVariable("id") Long itemId, @AuthenticationPrincipal AuthenticatedAccount owner) {
+    return ResponseEntity.ok(queryService.getLabItem(owner, itemId));
+  }
+
+  @GetMapping("/sales")
+  @PreAuthorize("hasRole('FILM_LAB_OWNER')")
+  public ResponseEntity<PageResponse<LabSaleSummaryResponse>> listSales(
+      @RequestParam(value = "status", required = false) ConsignmentSaleStatus status,
+      @PageableDefault(size = 20) Pageable pageable,
+      @AuthenticationPrincipal AuthenticatedAccount owner) {
+    return ResponseEntity.ok(PageResponse.from(queryService.listLabSales(owner, status, pageable)));
   }
 }
