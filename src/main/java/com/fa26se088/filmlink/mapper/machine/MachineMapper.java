@@ -1,5 +1,6 @@
 package com.fa26se088.filmlink.mapper.machine;
 
+import com.fa26se088.filmlink.dto.machine.response.MachineIncidentResponse;
 import com.fa26se088.filmlink.dto.machine.response.MachineResponse;
 import com.fa26se088.filmlink.dto.machine.response.MachineWorkingHourResponse;
 import com.fa26se088.filmlink.entity.BaseEntity;
@@ -27,6 +28,14 @@ public class MachineMapper {
    * Chuyển đổi entity máy tráng/scan sang DTO phản hồi kèm công suất tính toán theo ngày.
    */
   public MachineResponse toResponse(Machine machine) {
+    return toResponse(machine, List.of());
+  }
+
+  /**
+   * Chuyển đổi entity máy tráng/scan sang DTO phản hồi kèm công suất tính toán theo ngày và danh
+   * sách sự cố đang mở.
+   */
+  public MachineResponse toResponse(Machine machine, List<MachineIncidentResponse> openIncidents) {
     List<MachineWorkingHourResponse> workingHourResponses =
         machine.getWorkingHours().stream()
             .sorted(Comparator.comparing(MachineWorkingHour::getDayOfWeek))
@@ -54,6 +63,7 @@ public class MachineMapper {
         machine.getFilmProcesses().stream().map(BaseEntity::getId).collect(Collectors.toSet()),
         machine.getFilmFormats().stream().map(BaseEntity::getId).collect(Collectors.toSet()),
         workingHourResponses,
+        openIncidents != null ? List.copyOf(openIncidents) : List.of(),
         machine.getCreatedAt(),
         machine.getUpdatedAt());
   }

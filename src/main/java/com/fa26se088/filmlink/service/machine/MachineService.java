@@ -17,12 +17,23 @@ public interface MachineService {
 
   /**
    * Lấy danh sách toàn bộ máy của lab thuộc chủ tài khoản đang đăng nhập kèm công suất tính toán
-   * theo ngày (UC68).
+   * theo ngày và danh sách sự cố đang mở (UC68, UC70).
    *
    * @param ownerAccountId ID tài khoản FILM_LAB_OWNER đang đăng nhập
    * @return danh sách máy của lab sắp xếp theo ID tăng dần
    */
   List<MachineResponse> getMyMachines(Long ownerAccountId);
+
+  /**
+   * Lấy danh sách sự cố của một máy thuộc lab (UC70).
+   *
+   * @param ownerAccountId ID tài khoản FILM_LAB_OWNER đang đăng nhập
+   * @param machineId ID của máy cần tra cứu sự cố
+   * @param openOnly {@code true} chỉ trả sự cố chưa khắc phục; {@code false} trả toàn bộ lịch sử
+   * @return danh sách sự cố sắp xếp mới nhất trước
+   */
+  List<MachineIncidentResponse> getMachineIncidents(
+      Long ownerAccountId, Long machineId, boolean openOnly);
 
   /**
    * Khai báo máy tráng (PROCESSOR) hoặc máy scan (SCANNER) mới cho lab của chủ tài khoản đang đăng
