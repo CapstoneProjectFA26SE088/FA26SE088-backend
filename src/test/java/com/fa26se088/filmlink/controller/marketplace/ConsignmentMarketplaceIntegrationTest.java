@@ -732,6 +732,90 @@ class ConsignmentMarketplaceIntegrationTest {
         .andExpect(jsonPath("$.totalElements").value(0));
   }
 
+  @Test
+  @DisplayName("P-06 returnUrl ngoài allowlist trả 400 và tin vẫn ON_SALE")
+  void returnUrlOutsideAllowlistReturns400() throws Exception {
+    long listingId = onSaleListingId();
+    when(paymentGatewayClient.isAllowedReturnUrl(anyString())).thenReturn(false);
+
+    mockMvc
+        .perform(
+            post("/api/v1/consignment-listings/" + listingId + "/purchases")
+                .header(HttpHeaders.AUTHORIZATION, bearer(buyer))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(purchaseBody("https://evil.example.test/steal")))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"))
+        .andExpect(jsonPath("$.errors[0].field").value("returnUrl"));
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM consignment_listings WHERE id = ?", String.class, listingId))
+        .isEqualTo("ON_SALE");
+  }
+
+  @Test
+  @DisplayName("P-06 returnUrl trong allowlist được đưa vào link thanh toán")
+  void allowedReturnUrlIsPassedToGateway() throws Exception {
+    long listingId = onSaleListingId();
+    String webReturn = "https://web.example.test/payments/vnpay-return";
+    when(paymentGatewayClient.isAllowedReturnUrl(webReturn)).thenReturn(true);
+    when(paymentGatewayClient.buildPaymentUrl(
+            anyString(), anyLong(), anyString(), any(), anyString(), anyString(), anyString()))
+        .thenAnswer(i -> "https://sandbox.vnpayment.vn/pay?vnp_ReturnUrl=" + i.getArgument(6));
+
+    mockMvc
+        .perform(
+            post("/api/v1/consignment-listings/" + listingId + "/purchases")
+                .header(HttpHeaders.AUTHORIZATION, bearer(buyer))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(purchaseBody(webReturn)))
+        .andExpect(status().isCreated())
+        .andExpect(
+            jsonPath("$.paymentLink.paymentUrl")
+                .value("https://sandbox.vnpayment.vn/pay?vnp_ReturnUrl=" + webReturn));
+  }
+
+  private String purchaseBody(String returnUrl) {
+    return """
+        {
+          "idempotencyKey": "%s",
+          "paymentMethod": "ONLINE",
+          "handoverMethod": "PICKUP_AT_LAB",
+          "returnUrl": "%s"
+        }
+        """
+        .formatted(UUID.randomUUID(), returnUrl);
+  }
+
+  private long onSaleListingId() throws Exception {
+    long itemId = createInspectedItem();
+    long offerId =
+        ((Number)
+                JsonPath.read(
+                    offerPrice(itemId, 3_000_000L)
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(StandardCharsets.UTF_8),
+                    "$.id"))
+            .longValue();
+    mockMvc
+        .perform(
+            post("/api/v1/consignments/offers/" + offerId + "/accept")
+                .header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(status().isOk());
+    return ((Number)
+            JsonPath.read(
+                publishListing(itemId)
+                    .andExpect(status().isCreated())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString(StandardCharsets.UTF_8),
+                "$.id"))
+        .longValue();
+  }
+
   private String saleStatus(long saleId) {
     return jdbcTemplate.queryForObject(
         "SELECT status FROM consignment_sales WHERE id = ?", String.class, saleId);

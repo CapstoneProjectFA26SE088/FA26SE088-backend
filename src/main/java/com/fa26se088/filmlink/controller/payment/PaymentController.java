@@ -1,5 +1,6 @@
 package com.fa26se088.filmlink.controller.payment;
 
+import com.fa26se088.filmlink.dto.payment.request.CreatePaymentLinkRequest;
 import com.fa26se088.filmlink.dto.payment.request.CreateVnPayPaymentUrlRequest;
 import com.fa26se088.filmlink.dto.payment.response.PaymentLink;
 import com.fa26se088.filmlink.dto.payment.response.PaymentResponse;
@@ -95,10 +96,12 @@ public class PaymentController {
               + " hạn / thất bại.")
   public PaymentLink recreateOrderPaymentUrl(
       @PathVariable Long serviceOrderId,
+      @Valid @RequestBody(required = false) CreatePaymentLinkRequest request,
       @AuthenticationPrincipal AuthenticatedAccount account,
       HttpServletRequest httpRequest) {
+    String returnUrl = request != null ? request.returnUrl() : null;
     return paymentService.recreateOrderPaymentLink(
-        serviceOrderId, account, httpRequest.getRemoteAddr());
+        serviceOrderId, account, httpRequest.getRemoteAddr(), returnUrl);
   }
 
   @PostMapping("/vnpay/sandbox-url")

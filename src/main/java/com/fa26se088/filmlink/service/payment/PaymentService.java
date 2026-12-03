@@ -34,6 +34,17 @@ public interface PaymentService {
   PaymentLink createSalePayment(
       Long consignmentSaleId, Long buyerAccountId, long amountVnd, String clientIp);
 
+  /**
+   * Như trên; {@code returnUrl} do FE gửi phải nằm trong allowlist ({@code VALIDATION_ERROR} nếu
+   * không), {@code null} thì dùng URL cấu hình.
+   */
+  PaymentLink createSalePayment(
+      Long consignmentSaleId,
+      Long buyerAccountId,
+      long amountVnd,
+      String clientIp,
+      String returnUrl);
+
   /** Sum of SUCCEEDED payments IN minus OUT for the order. */
   long netPaidForOrder(Long serviceOrderId);
 
@@ -52,6 +63,13 @@ public interface PaymentService {
   /** UC30: tạo lại hoặc lấy lại link thanh toán VNPay cho đơn đang chờ thanh toán trực tuyến. */
   PaymentLink recreateOrderPaymentLink(
       Long serviceOrderId, AuthenticatedAccount currentAccount, String clientIp);
+
+  /** Như trên; {@code returnUrl} do FE gửi phải nằm trong allowlist, {@code null} thì dùng mặc định. */
+  PaymentLink recreateOrderPaymentLink(
+      Long serviceOrderId,
+      AuthenticatedAccount currentAccount,
+      String clientIp,
+      String returnUrl);
 
   /**
    * Xử lý IPN (server-to-server) từ VNPay (UC30). Idempotent: IPN lặp lại không đổi trạng thái

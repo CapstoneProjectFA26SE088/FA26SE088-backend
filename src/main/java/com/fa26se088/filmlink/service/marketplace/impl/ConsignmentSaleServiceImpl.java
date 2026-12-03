@@ -125,7 +125,7 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
         saleRepository.findByBuyerAccountIdAndIdempotencyKey(
             buyerAccount.id(), request.idempotencyKey());
     if (idempotent.isPresent()) {
-      return buildExistingSaleResponse(idempotent.get(), clientIp);
+      return buildExistingSaleResponse(idempotent.get(), clientIp, request.returnUrl());
     }
 
     ConsignmentListing listing =
@@ -194,8 +194,12 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
 
     ConsignmentSale savedSale = saleRepository.save(sale);
     PaymentLink link =
-        paymentService.createSalePayment(
-            savedSale.getId(), buyerAccount.id(), savedSale.getTotalVnd(), clientIp);
+        createSaleLink(
+            savedSale.getId(),
+            buyerAccount.id(),
+            savedSale.getTotalVnd(),
+            clientIp,
+            request.returnUrl());
 
     auditLogService.recordSuccess(
         new AuditEntry(
@@ -489,8 +493,16 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
     return overdue.size();
   }
 
+  private PaymentLink createSaleLink(
+      Long saleId, Long buyerId, long amountVnd, String clientIp, String returnUrl) {
+    if (returnUrl == null || returnUrl.isBlank()) {
+      return paymentService.createSalePayment(saleId, buyerId, amountVnd, clientIp);
+    }
+    return paymentService.createSalePayment(saleId, buyerId, amountVnd, clientIp, returnUrl);
+  }
+
   private ConsignmentSaleResponse buildExistingSaleResponse(
-      ConsignmentSale sale, String clientIp) {
+      ConsignmentSale sale, String clientIp, String returnUrl) {
     ConsignmentListing listing =
         listingRepository
             .findById(sale.getConsignmentListingId())
@@ -508,8 +520,8 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
                         ErrorCode.CONSIGNMENT_ITEM_NOT_FOUND, "Không tìm thấy thiết bị ký gửi."));
     PaymentLink link =
         sale.getStatus() == ConsignmentSaleStatus.AWAITING_PAYMENT
-            ? paymentService.createSalePayment(
-                sale.getId(), sale.getBuyerAccountId(), sale.getTotalVnd(), clientIp)
+            ? createSaleLink(
+                sale.getId(), sale.getBuyerAccountId(), sale.getTotalVnd(), clientIp, returnUrl)
             : null;
     ConsignmentHandoverResponse handoverDto =
         handoverRepository
