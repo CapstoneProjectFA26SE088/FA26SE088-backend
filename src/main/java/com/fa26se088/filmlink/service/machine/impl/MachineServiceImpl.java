@@ -346,7 +346,10 @@ public class MachineServiceImpl implements MachineService {
     validateIncidentRequest(request, description);
 
     MachineStatus statusBefore = machine.getStatus();
-    MachineStatus statusAfter = request.expectedAvailableAt() != null ? MachineStatus.MAINTENANCE : MachineStatus.DOWN;
+    MachineStatus statusAfter =
+        (statusBefore == MachineStatus.DOWN || request.expectedAvailableAt() == null)
+            ? MachineStatus.DOWN
+            : MachineStatus.MAINTENANCE;
 
     MachineIncident incident = new MachineIncident();
     incident.setMachineId(machine.getId());

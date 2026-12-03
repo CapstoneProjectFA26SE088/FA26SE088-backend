@@ -611,6 +611,45 @@ class MachineServiceImplTest {
   }
 
   @Test
+  @DisplayName(
+      "Khai báo thêm sự cố có expectedAvailableAt khi máy đang DOWN -> giữ nguyên trạng thái DOWN")
+  void reportIncident_whenMachineAlreadyDownWithExpectedAvailableAt_keepsStatusDown() {
+    FilmLab lab = createLab(10L, 100L);
+    when(labAccessService.requireOwnedLab(100L)).thenReturn(lab);
+
+    Machine p1 = new Machine();
+    ReflectionTestUtils.setField(p1, "id", 1L);
+    p1.setFilmLabId(10L);
+    p1.setMachineCode("P1");
+    p1.setMachineType(MachineType.PROCESSOR);
+    p1.setCapacityPerHour(2);
+    p1.setStatus(MachineStatus.DOWN);
+    when(machineRepository.findByIdAndFilmLabId(1L, 10L)).thenReturn(Optional.of(p1));
+    when(machineRepository.saveAndFlush(any(Machine.class))).thenAnswer(inv -> inv.getArgument(0));
+    when(machineIncidentRepository.saveAndFlush(any(MachineIncident.class)))
+        .thenAnswer(
+            inv -> {
+              MachineIncident inc = inv.getArgument(0);
+              ReflectionTestUtils.setField(inc, "id", 90L);
+              return inc;
+            });
+    when(orderCapacityAllocationRepository.findByFilmLabIdAndWorkDateGreaterThanEqual(any(), any()))
+        .thenReturn(List.of());
+
+    ReportMachineIncidentRequest request =
+        new ReportMachineIncidentRequest(
+            MachineIncidentCause.CHEMICALS_RUN_OUT,
+            "Hết hóa chất C-41 trong lúc máy vẫn đang DOWN",
+            Instant.parse("2026-11-18T02:00:00Z"),
+            Instant.parse("2026-11-18T08:00:00Z"));
+
+    MachineIncidentResponse response = machineService.reportIncident(100L, 1L, request);
+
+    assertThat(response.machineStatusAfter()).isEqualTo(MachineStatus.DOWN);
+    assertThat(p1.getStatus()).isEqualTo(MachineStatus.DOWN);
+  }
+
+  @Test
   @DisplayName("Khai báo sự cố cause = OTHER nhưng thiếu mô tả -> ném 400 VALIDATION_ERROR")
   void reportIncident_causeOtherWithoutDescription_throwsValidationError() {
     FilmLab lab = createLab(10L, 100L);
