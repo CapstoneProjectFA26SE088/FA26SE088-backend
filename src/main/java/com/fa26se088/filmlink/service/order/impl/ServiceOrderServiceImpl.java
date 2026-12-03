@@ -3,6 +3,9 @@ package com.fa26se088.filmlink.service.order.impl;
 import com.fa26se088.filmlink.client.storage.StorageClient;
 import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
 import com.fa26se088.filmlink.dto.common.PageResponse;
+import com.fa26se088.filmlink.dto.common.profile.ProfileSource;
+import com.fa26se088.filmlink.dto.common.profile.ProfileValidator;
+import com.fa26se088.filmlink.dto.common.profile.ScanPrintProfile;
 import com.fa26se088.filmlink.dto.delivery.response.FilmHandoverResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
 import com.fa26se088.filmlink.dto.lab.response.OrderingFilmLabResponse;
@@ -16,6 +19,7 @@ import com.fa26se088.filmlink.dto.masterdata.response.PrintSizeResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.ServiceTypeResponse;
 import com.fa26se088.filmlink.dto.order.request.AnswerScheduleChangeRequest;
 import com.fa26se088.filmlink.dto.order.request.CancelServiceOrderRequest;
+import com.fa26se088.filmlink.dto.order.request.ConfirmedProfileRequest;
 import com.fa26se088.filmlink.dto.order.request.CreateServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.request.FilmRollRequest;
 import com.fa26se088.filmlink.dto.order.request.PrintLineRequest;
@@ -276,6 +280,12 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
    *   <li>BR-17: ONLINE → {@code AWAITING_PAYMENT}; PAY_AT_LAB → {@code AWAITING_LAB_CONFIRMATION},
    *       {@code lab_response_due_at = now + LAB_RESPONSE_LIMIT_HOURS}, báo chủ lab.
    *   <li>BR-32: ghi audit log.
+   *   <li>UC77, BR-71: có {@code profile} thì kẹp lại phía server ({@link ProfileValidator#clamp},
+   *       không tin client), chép {@code scan} vào <b>mọi</b> cuộn và {@code print} vào <b>mọi</b>
+   *       dòng in, cùng nguồn client gửi ({@code AI} giữ {@code AI} kể cả khi đã chỉnh slider).
+   *       Đơn không có dòng in thì phần {@code print} không được lưu ở đâu. Profile là bản chép:
+   *       lab đổi profile mặc định sau đó không đổi đơn. BR-63: profile không đổi giá. Audit {@code
+   *       ORDER_CREATED} có {@code profileSource} ({@code null} khi không dùng).
    * </ul>
    */
   @Override
@@ -330,15 +340,30 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     }
     serviceOrderRepository.saveAndFlush(order);
 
+    ConfirmedProfileRequest confirmedProfile = request.profile();
+    ScanPrintProfile profile =
+        confirmedProfile == null ? null : ProfileValidator.clamp(confirmedProfile.profile());
+    ProfileSource profileSource = confirmedProfile == null ? null : confirmedProfile.source();
+
     List<FilmRoll> rolls = new ArrayList<>(pricing.rolls().size());
     for (PricedRoll priced : pricing.rolls()) {
-      rolls.add(toFilmRoll(order.getId(), priced));
+      FilmRoll roll = toFilmRoll(order.getId(), priced);
+      if (profile != null) {
+        roll.setScanProfile(profile.scan());
+        roll.setScanProfileSource(profileSource);
+      }
+      rolls.add(roll);
     }
     filmRollRepository.saveAllAndFlush(rolls);
 
     List<OrderPrintLine> printLines = new ArrayList<>(pricing.printLines().size());
     for (PricedPrintLine priced : pricing.printLines()) {
-      printLines.add(toOrderPrintLine(order.getId(), priced, rolls));
+      OrderPrintLine line = toOrderPrintLine(order.getId(), priced, rolls);
+      if (profile != null) {
+        line.setPrintProfile(profile.print());
+        line.setPrintProfileSource(profileSource);
+      }
+      printLines.add(line);
     }
     if (!printLines.isEmpty()) {
       orderPrintLineRepository.saveAllAndFlush(printLines);
@@ -353,6 +378,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     after.put("rollCount", rolls.size());
     after.put("printLineCount", printLines.size());
     after.put("printSubtotalVnd", pricing.printSubtotalVnd());
+    after.put("profileSource", profileSource == null ? null : profileSource.name());
     auditLogService.recordSuccess(
         new AuditEntry(
             AuditAction.ORDER_CREATED,

@@ -1,9 +1,11 @@
 package com.fa26se088.filmlink.service.lab;
 
+import com.fa26se088.filmlink.dto.common.profile.ScanPrintProfile;
 import com.fa26se088.filmlink.dto.lab.request.UpdateFilmLabAcceptingOrdersRequest;
 import com.fa26se088.filmlink.dto.lab.request.UpdateFilmLabOpeningHoursRequest;
 import com.fa26se088.filmlink.dto.lab.request.UpdateFilmLabProfileRequest;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
+import com.fa26se088.filmlink.dto.lab.response.FilmLabDefaultProfileResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabImageResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabProfileResponse;
 import com.fa26se088.filmlink.dto.lab.response.OrderingFilmLabResponse;
@@ -12,6 +14,7 @@ import com.fa26se088.filmlink.dto.lab.response.ServicePackageResponse;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
@@ -81,4 +84,20 @@ public interface FilmLabService {
    * khổ in; bên gọi tự kiểm khổ còn ACTIVE.
    */
   Map<Long, List<PrintPriceTierResponse>> getPrintPricesForOrdering(Long filmLabId);
+
+  /** UC77, BR-71: profile scan + in mặc định của lab mình ({@code profile = null} nếu chưa đặt). */
+  FilmLabDefaultProfileResponse getMyDefaultProfile(Long ownerAccountId);
+
+  /**
+   * UC77, BR-71: đặt / thay profile mặc định của lab mình. Lab nhập tay nên giá trị ngoài khoảng bị
+   * từ chối 400 (không kẹp âm thầm). BR-32: ghi audit {@code LAB_DEFAULT_PROFILE_UPDATED}.
+   */
+  FilmLabDefaultProfileResponse updateMyDefaultProfile(
+      Long ownerAccountId, ScanPrintProfile profile);
+
+  /**
+   * UC77, BR-71: profile mặc định của lab cho domain ai khi AI không khả dụng (R4: ai không inject
+   * repository của lab). Lab không có mặc định hoặc không tồn tại → rỗng.
+   */
+  Optional<ScanPrintProfile> getDefaultProfile(Long filmLabId);
 }

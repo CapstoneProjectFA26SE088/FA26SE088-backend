@@ -109,6 +109,16 @@ public class OpenAiLlmClient implements LlmClient {
 
   @Override
   public ChatResult chat(List<ChatMessage> messages) {
+    return chat(messages, ChatOptions.DEFAULT);
+  }
+
+  /**
+   * {@code options.jsonObject()} thì gửi thêm {@code "response_format": {"type": "json_object"}};
+   * {@code options.temperature()} khác {@code null} thì thay {@value #CHAT_TEMPERATURE}; {@code
+   * options.maxTokens()} khác {@code null} thì gửi {@code "max_tokens"}.
+   */
+  @Override
+  public ChatResult chat(List<ChatMessage> messages, ChatOptions options) {
     if (messages == null || messages.isEmpty()) {
       throw new IllegalArgumentException("messages must not be empty");
     }
@@ -120,7 +130,16 @@ public class OpenAiLlmClient implements LlmClient {
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("model", properties.chatModel());
     body.put("messages", payloadMessages);
-    body.put("temperature", CHAT_TEMPERATURE);
+    ChatOptions effective = options == null ? ChatOptions.DEFAULT : options;
+    body.put(
+        "temperature",
+        effective.temperature() == null ? CHAT_TEMPERATURE : effective.temperature());
+    if (effective.maxTokens() != null) {
+      body.put("max_tokens", effective.maxTokens());
+    }
+    if (effective.jsonObject()) {
+      body.put("response_format", Map.of("type", "json_object"));
+    }
     JsonNode root = post("/chat/completions", body);
 
     JsonNode content = root.path("choices").path(0).path("message").path("content");

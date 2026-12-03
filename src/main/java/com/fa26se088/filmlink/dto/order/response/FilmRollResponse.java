@@ -1,5 +1,7 @@
 package com.fa26se088.filmlink.dto.order.response;
 
+import com.fa26se088.filmlink.dto.common.profile.ProfileSource;
+import com.fa26se088.filmlink.dto.common.profile.ScanProfile;
 import com.fa26se088.filmlink.entity.order.enums.FilmRollStatus;
 import java.util.List;
 
@@ -14,6 +16,8 @@ import java.util.List;
  * @param archiveRollId Photographer: id cuộn trong Digital Film Archive, khi đơn đã giao scan
  * @param previewScanCount Film Lab Owner: số ảnh xem trước hiện hành của cuộn
  * @param fullResolutionLink Film Lab Owner: link file gốc đã kiểm (nếu đã gửi)
+ * @param scanProfile UC77, BR-71: giá trị scan đã xác nhận lúc tạo đơn; {@code null} nếu không dùng
+ * @param scanProfileSource nguồn của {@code scanProfile}; {@code null} nếu không dùng
  */
 public record FilmRollResponse(
     Long id,
@@ -36,4 +40,6 @@ public record FilmRollResponse(
     List<FilmRollDamagePhotoResponse> damagePhotos,
     Long archiveRollId,
     Long previewScanCount,
-    String fullResolutionLink) {}
+    String fullResolutionLink,
+    ScanProfile scanProfile,
+    ProfileSource scanProfileSource) {}

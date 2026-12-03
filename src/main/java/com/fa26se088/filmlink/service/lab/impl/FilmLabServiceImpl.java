@@ -3,11 +3,16 @@ package com.fa26se088.filmlink.service.lab.impl;
 import com.fa26se088.filmlink.client.storage.StorageClient;
 import com.fa26se088.filmlink.client.storage.StoragePurpose;
 import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
+import com.fa26se088.filmlink.dto.common.profile.PrintProfile;
+import com.fa26se088.filmlink.dto.common.profile.ProfileValidator;
+import com.fa26se088.filmlink.dto.common.profile.ScanPrintProfile;
+import com.fa26se088.filmlink.dto.common.profile.ScanProfile;
 import com.fa26se088.filmlink.dto.lab.request.FilmLabOpeningHourRequest;
 import com.fa26se088.filmlink.dto.lab.request.UpdateFilmLabAcceptingOrdersRequest;
 import com.fa26se088.filmlink.dto.lab.request.UpdateFilmLabOpeningHoursRequest;
 import com.fa26se088.filmlink.dto.lab.request.UpdateFilmLabProfileRequest;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
+import com.fa26se088.filmlink.dto.lab.response.FilmLabDefaultProfileResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabImageResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabProfileResponse;
 import com.fa26se088.filmlink.dto.lab.response.OrderingFilmLabResponse;
@@ -23,6 +28,7 @@ import com.fa26se088.filmlink.entity.lab.ServicePackage;
 import com.fa26se088.filmlink.entity.lab.ServicePackageScanOption;
 import com.fa26se088.filmlink.exception.BusinessException;
 import com.fa26se088.filmlink.exception.ErrorCode;
+import com.fa26se088.filmlink.exception.GlobalExceptionHandler.FieldViolation;
 import com.fa26se088.filmlink.mapper.lab.FilmLabMapper;
 import com.fa26se088.filmlink.mapper.lab.ServicePackageMapper;
 import com.fa26se088.filmlink.repository.lab.FilmLabImageRepository;
@@ -44,6 +50,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -362,6 +369,76 @@ public class FilmLabServiceImpl implements FilmLabService {
                     servicePackage,
                     optionsByPackage.getOrDefault(servicePackage.getId(), List.of())))
         .toList();
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public FilmLabDefaultProfileResponse getMyDefaultProfile(Long ownerAccountId) {
+    FilmLab lab = labAccessService.requireOwnedLab(ownerAccountId);
+    return new FilmLabDefaultProfileResponse(lab.getDefaultScanPrintProfile());
+  }
+
+  /**
+   * UC77, BR-71: kiểm bằng {@link ProfileValidator#violations}; ngoài khoảng / thiếu trường → 400
+   * {@code VALIDATION_ERROR} kèm {@code errors[]} (field dạng {@code scan.temperature}). Hợp lệ thì
+   * lưu và ghi audit {@code LAB_DEFAULT_PROFILE_UPDATED} (BR-32). Đơn đã tạo không đổi vì profile
+   * đã được chép vào cuộn / dòng in.
+   */
+  @Override
+  @Transactional
+  public FilmLabDefaultProfileResponse updateMyDefaultProfile(
+      Long ownerAccountId, ScanPrintProfile profile) {
+    Map<String, String> violations = ProfileValidator.violations(profile);
+    if (!violations.isEmpty()) {
+      List<FieldViolation> errors =
+          violations.entrySet().stream()
+              .map(entry -> new FieldViolation(entry.getKey(), entry.getValue()))
+              .toList();
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR,
+          "Profile mặc định có giá trị ngoài khoảng cho phép.",
+          Map.of("errors", errors));
+    }
+    FilmLab lab = lockOwnedLab(ownerAccountId);
+    ScanPrintProfile before = lab.getDefaultScanPrintProfile();
+    lab.setDefaultScanPrintProfile(profile);
+    filmLabRepository.flush();
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.LAB_DEFAULT_PROFILE_UPDATED,
+            AuditTargetType.FILM_LAB,
+            lab.getId(),
+            null,
+            profileAudit(before),
+            profileAudit(profile)));
+    return new FilmLabDefaultProfileResponse(profile);
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public Optional<ScanPrintProfile> getDefaultProfile(Long filmLabId) {
+    return filmLabRepository.findById(filmLabId).map(FilmLab::getDefaultScanPrintProfile);
+  }
+
+  /** Audit chỉ chứa giá trị đơn giản: phẳng hoá profile; {@code null} khi chưa có profile. */
+  private static Map<String, Object> profileAudit(ScanPrintProfile profile) {
+    if (profile == null) {
+      return null;
+    }
+    ScanProfile scan = profile.scan();
+    PrintProfile print = profile.print();
+    Map<String, Object> data = new LinkedHashMap<>();
+    data.put(ProfileValidator.TEMPERATURE, scan.temperature());
+    data.put(ProfileValidator.TINT, scan.tint());
+    data.put(ProfileValidator.SATURATION, scan.saturation());
+    data.put(ProfileValidator.CONTRAST, scan.contrast());
+    data.put(ProfileValidator.DENSITY, scan.density().toPlainString());
+    data.put(ProfileValidator.BRIGHTNESS, print.brightness());
+    data.put(ProfileValidator.CYAN, print.cyan());
+    data.put(ProfileValidator.MAGENTA, print.magenta());
+    data.put(ProfileValidator.YELLOW, print.yellow());
+    data.put(ProfileValidator.PAPER_SURFACE, print.paperSurface().name());
+    return data;
   }
 
   /** BR-57, BR-34: ném {@code LAB_MACHINES_NOT_READY} nếu lab chưa đủ điều kiện nhận đơn. */

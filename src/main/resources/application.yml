@@ -65,6 +65,9 @@ filmlink:
       chat-model: ${OPENAI_CHAT_MODEL:gpt-4o-mini}
       base-url: ${OPENAI_BASE_URL:https://api.openai.com/v1}
       timeout: 20s
+    # UC77 / F-26: thời gian chờ LLM tối đa khi đề xuất profile scan + in (quá thì dùng profile dự phòng).
+    profile:
+      timeout: 5s
   # Bật @Scheduled (config/SchedulingConfig). Test đặt false.
   scheduling:
     enabled: true

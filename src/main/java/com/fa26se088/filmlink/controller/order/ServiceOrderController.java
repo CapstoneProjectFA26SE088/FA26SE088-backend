@@ -84,7 +84,7 @@ public class ServiceOrderController {
               + " không có giá → 422 ORDER_PRINT_SIZE_NOT_OFFERED. subtotalVnd = tiền cuộn;"
               + " printSubtotalVnd = tiền in;"
               + " estimatedTotalVnd = subtotalVnd + printSubtotalVnd + expressSurchargeVnd +"
-              + " deliveryFeeVnd.")
+              + " deliveryFeeVnd. profile (UC77) bị bỏ qua: profile không đổi giá (BR-63).")
   public ServiceOrderQuoteResponse quote(
       @AuthenticationPrincipal AuthenticatedAccount account,
       @Valid @RequestBody CreateServiceOrderRequest request) {
@@ -102,7 +102,12 @@ public class ServiceOrderController {
               + " minQuantity lớn nhất ≤ quantity trong bảng giá in của lab (BR-63); amount ="
               + " quantity × đơn giá. rollSequence vượt số cuộn → 400; khổ không ACTIVE hoặc lab"
               + " không có giá → 422 ORDER_PRINT_SIZE_NOT_OFFERED. Giá in được chụp vào đơn lúc tạo;"
-              + " lab đổi bảng giá sau đó không ảnh hưởng đơn.")
+              + " lab đổi bảng giá sau đó không ảnh hưởng đơn. "
+              + "profile (tuỳ chọn, UC77, BR-71): {profile: {scan, print}, source: AI | LAB_DEFAULT"
+              + " | NEUTRAL | MANUAL} lấy từ POST /api/v1/ai/scan-print-profiles; server kẹp lại"
+              + " vào khoảng, chép scan vào mọi cuộn (scanProfile) và print vào mọi dòng in"
+              + " (printProfile); đơn không có dòng in thì phần print không được lưu. Không đổi"
+              + " giá (BR-63). Profile mặc định của lab đổi sau đó không ảnh hưởng đơn.")
   public ResponseEntity<ServiceOrderResponse> create(
       @AuthenticationPrincipal AuthenticatedAccount account,
       @Valid @RequestBody CreateServiceOrderRequest request,

@@ -245,7 +245,9 @@ public class ServiceOrderMapper {
         line.getQuantity(),
         line.getUnitPriceVnd(),
         line.getAmountVnd(),
-        billable);
+        billable,
+        line.getPrintProfile(),
+        line.getPrintProfileSource());
   }
 
   /** BR-25: bàn giao cho Photographer, không có {@code performedByAccountId} / {@code Name}. */
@@ -378,6 +380,8 @@ public class ServiceOrderMapper {
         damagePhotos == null ? List.of() : damagePhotos,
         archiveRollId,
         previewScanCount,
-        fullResolutionLink);
+        fullResolutionLink,
+        roll.getScanProfile(),
+        roll.getScanProfileSource());
   }
 }
