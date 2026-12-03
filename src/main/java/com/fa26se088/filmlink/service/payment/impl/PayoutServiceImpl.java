@@ -334,6 +334,13 @@ public class PayoutServiceImpl implements PayoutService {
 
   @Override
   @Transactional(readOnly = true)
+  public Page<PayoutResponse> getMySellerPayouts(
+      Pageable pageable, AuthenticatedAccount account) {
+    return mapPageWithItems(payoutRepository.findByRecipientAccountId(account.id(), pageable));
+  }
+
+  @Override
+  @Transactional(readOnly = true)
   public Page<PayoutResponse> getAllPayouts(
       PayoutStatus status, Pageable pageable, AuthenticatedAccount adminAccount) {
     requireAdmin(adminAccount);

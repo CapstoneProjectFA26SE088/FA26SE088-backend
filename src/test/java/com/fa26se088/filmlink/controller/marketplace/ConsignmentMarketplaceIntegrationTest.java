@@ -7,6 +7,9 @@ import static org.hamcrest.Matchers.notNullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -19,6 +22,7 @@ import com.fa26se088.filmlink.client.payment.PaymentGatewayClient;
 import com.fa26se088.filmlink.client.storage.StorageClient;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
 import com.fa26se088.filmlink.entity.account.UserAccount;
+import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.repository.account.UserAccountRepository;
 import com.fa26se088.filmlink.scheduler.PayoutGenerationJob;
 import com.fa26se088.filmlink.security.JwtTokenProvider;
@@ -464,6 +468,57 @@ class ConsignmentMarketplaceIntegrationTest {
     assertThat(sellerPayout.get("status")).isEqualTo("PENDING");
     assertThat(((Number) sellerPayout.get("amount_vnd")).longValue()).isEqualTo(2_550_000L);
     assertThat(sellerPayout.get("bank_account_number")).isEqualTo("1903999888777");
+
+    // 7. Seller thấy payout PENDING ở danh sách payout và danh sách giao dịch của mình
+    mockMvc
+        .perform(get("/api/v1/me/payouts").header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.content[0].status").value("PENDING"))
+        .andExpect(jsonPath("$.content[0].amountVnd").value(2_550_000));
+    mockMvc
+        .perform(get("/api/v1/me/payouts").header(HttpHeaders.AUTHORIZATION, bearer(buyer)))
+        .andExpect(jsonPath("$.totalElements").value(0));
+    mockMvc
+        .perform(
+            get("/api/v1/consignments/sales").header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(jsonPath("$.content[0].status").value("COMPLETED"))
+        .andExpect(jsonPath("$.content[0].payoutStatus").value("PENDING"));
+
+    // 8. Admin ghi nhận đã chuyển khoản kèm biên lai -> payout PAID, seller được thông báo
+    UserAccount admin = fixture.createAccount(UserAccountRole.ADMIN);
+    long payoutId =
+        jdbcTemplate.queryForObject(
+            "SELECT payout_id FROM payout_items WHERE consignment_sale_id = ?", Long.class, saleId);
+    mockMvc
+        .perform(
+            multipart("/api/v1/admin/payouts/" + payoutId + "/paid")
+                .file(new MockMultipartFile("receipt", "bill.jpg", "image/jpeg", sampleJpeg(99)))
+                .header(HttpHeaders.AUTHORIZATION, bearer(admin)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("PAID"));
+    mockMvc
+        .perform(get("/api/v1/me/payouts").header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(jsonPath("$.content[0].status").value("PAID"));
+    mockMvc
+        .perform(
+            get("/api/v1/consignments/sales").header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(jsonPath("$.content[0].payoutStatus").value("PAID"));
+
+    // 9. Các bên đều được thông báo dọc theo luồng
+    verify(notificationService, atLeastOnce())
+        .notify(eq(seller.getId()), eq(NotificationType.MARKETPLACE), anyString(), anyString(), any());
+    verify(notificationService, atLeastOnce())
+        .notify(eq(owner.getId()), eq(NotificationType.MARKETPLACE), anyString(), anyString(), any());
+    verify(notificationService, atLeastOnce())
+        .notify(eq(seller.getId()), eq(NotificationType.PAYMENT), anyString(), anyString(), any());
+
+    String receiptKey =
+        jdbcTemplate.queryForObject(
+            "SELECT receipt_blob_key FROM payouts WHERE id = ?", String.class, payoutId);
+    if (receiptKey != null) {
+      storageClient.delete(receiptKey);
+    }
   }
 
   @Test

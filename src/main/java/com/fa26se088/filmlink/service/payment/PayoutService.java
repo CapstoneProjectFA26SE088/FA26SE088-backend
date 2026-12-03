@@ -49,6 +49,9 @@ public interface PayoutService {
   /** Lịch sử chi trả của lab mà chủ lab đang đăng nhập sở hữu. */
   Page<PayoutResponse> getMyLabPayouts(Pageable pageable, AuthenticatedAccount ownerAccount);
 
+  /** UC64: người bán ký gửi xem các đợt chi trả dành cho mình, mới nhất trước. */
+  Page<PayoutResponse> getMySellerPayouts(Pageable pageable, AuthenticatedAccount account);
+
   /** UC36: Admin giám sát toàn bộ đợt chi trả, lọc theo trạng thái. */
   Page<PayoutResponse> getAllPayouts(
       PayoutStatus status, Pageable pageable, AuthenticatedAccount adminAccount);
