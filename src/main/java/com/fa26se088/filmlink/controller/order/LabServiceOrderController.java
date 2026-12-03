@@ -197,7 +197,12 @@ public class LabServiceOrderController {
               + " STORAGE_FILE_TOO_LARGE; JPEG hỏng / quá 2048 px → 422 ARCHIVE_PREVIEW_INVALID;"
               + " quá 100 ảnh → 422 ARCHIVE_PREVIEW_LIMIT_REACHED. Một file lỗi thì không file nào"
               + " được lưu. Cuộn không thuộc đơn / chưa nhận → 404 ORDER_ROLL_NOT_FOUND; đơn không"
-              + " IN_PROCESSING → 409 ORDER_STATUS_CONFLICT.")
+              + " IN_PROCESSING → 409 ORDER_STATUS_CONFLICT. BR-69: mỗi ảnh được đóng watermark"
+              + " `© <tên Photographer> · FilmLink` ở góc dưới phải và ghi metadata tác giả (EXIF"
+              + " Artist/Copyright, XMP dc:creator/dc:rights); metadata gốc (kể cả GPS) bị bỏ."
+              + " `checksumSha256`, `sizeBytes` là của file sau khi đóng dấu (file tải về khớp"
+              + " hash); `createdAt` là thời điểm upload. Không decode được → 422"
+              + " ARCHIVE_PREVIEW_INVALID; sau khi đóng dấu vẫn > 5 MB → 400 VALIDATION_ERROR.")
   public List<ScanFileResponse> addPreviewScans(
       @AuthenticationPrincipal AuthenticatedAccount account,
       @PathVariable Long id,

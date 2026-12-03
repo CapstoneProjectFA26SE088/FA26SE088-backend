@@ -17,16 +17,17 @@ import com.fa26se088.filmlink.repository.archive.ArchiveRollRepository;
 import com.fa26se088.filmlink.repository.archive.ScanFileRepository;
 import com.fa26se088.filmlink.repository.archive.ScanFileRepository.PreviewCountRow;
 import com.fa26se088.filmlink.service.archive.ArchiveService;
+import com.fa26se088.filmlink.service.archive.impl.CopyrightStamper.StampedImage;
+import com.fa26se088.filmlink.service.archive.impl.CopyrightStamper.UnstampableImageException;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.Year;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -64,6 +65,12 @@ public class ArchiveServiceImpl implements ArchiveService {
 
   private static final byte[] JPEG_MAGIC = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF};
 
+  /** BR-69: tên dùng khi đơn không có tên Photographer (chuỗi rỗng). */
+  static final String FALLBACK_COPYRIGHT_HOLDER = "FilmLink Photographer";
+
+  /** BR-69: năm trong chuỗi Copyright tính theo giờ Việt Nam (CR-04). */
+  private static final ZoneId COPYRIGHT_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
   /** UC28: giao scan mới nhất trước; {@code id} để thứ tự ổn định. */
   private static final Sort NEWEST_DELIVERED_FIRST =
       Sort.by(Sort.Order.desc("deliveredAt"), Sort.Order.desc("id"));
@@ -73,10 +80,11 @@ public class ArchiveServiceImpl implements ArchiveService {
   private final StorageClient storageClient;
   private final FullResolutionLinkVerifier fullResolutionLinkVerifier;
   private final ArchiveMapper archiveMapper;
+  private final CopyrightStamper copyrightStamper;
   private final Clock clock;
 
   /**
-   * UC26, BR-08: thêm ảnh xem trước.
+   * UC26, BR-08, BR-69: thêm ảnh xem trước, đóng bằng chứng bản quyền trước khi lưu.
    *
    * <ul>
    *   <li>1–{@value ArchiveService#MAX_FILES_PER_UPLOAD} file mỗi lần; khác → 400 {@code
@@ -84,18 +92,29 @@ public class ArchiveServiceImpl implements ArchiveService {
    *   <li>Tổng ảnh hiện hành của cuộn sau khi thêm ≤ {@value ArchiveService#MAX_PREVIEWS_PER_ROLL};
    *       số khung tiếp theo số lớn nhất đã có (bắt đầu 1) và không vượt 100 → khác thì 422 {@code
    *       ARCHIVE_PREVIEW_LIMIT_REACHED}.
-   *   <li>Kiểm <b>mọi</b> file trước khi upload file nào: magic bytes JPEG (không tin {@code
-   *       Content-Type}), ≤ 5 MB, đọc kích thước bằng {@link ImageReader} (chỉ đọc header, không
-   *       decode ảnh), cạnh dài ≤ {@value #MAX_EDGE_PX} px; tính SHA-256 (NFR-CAP-03).
-   *   <li>Upload qua {@link StorageClient} ({@link StoragePurpose#PREVIEW_SCAN}); lỗi giữa chừng →
-   *       xoá các file đã upload của lần này; transaction rollback sau đó (kể cả ở domain gọi) cũng
-   *       xoá file.
+   *   <li>Kiểm <b>mọi file gốc</b> trước khi xử lý file nào: magic bytes JPEG (không tin {@code
+   *       Content-Type}), ≤ 5 MB, đọc kích thước bằng {@link ImageReader} (chỉ đọc header), cạnh dài
+   *       ≤ {@value #MAX_EDGE_PX} px.
+   *   <li>BR-69: đóng dấu mọi file bằng {@link CopyrightStamper} theo thứ tự decode → watermark
+   *       {@code © <tên> · FilmLink} góc dưới phải → encode JPEG (bỏ metadata gốc, kể cả GPS) →
+   *       EXIF {@code Artist}/{@code Copyright} → XMP {@code dc:creator}/{@code dc:rights} → SHA-256
+   *       của byte cuối. Không decode được → 422 {@code ARCHIVE_PREVIEW_INVALID}; vẫn > 5 MB sau
+   *       khi giảm chất lượng → 400 {@code VALIDATION_ERROR}.
+   *   <li>Upload <b>file đã đóng dấu</b> qua {@link StorageClient} ({@link
+   *       StoragePurpose#PREVIEW_SCAN}); {@code size_bytes}, {@code width_px}, {@code height_px},
+   *       {@code checksum_sha256} là của file đó (NFR-CAP-03: file tải về khớp hash đã lưu); {@code
+   *       created_at} là thời điểm upload và đóng dấu. Lỗi giữa chừng → xoá các file đã upload của
+   *       lần này; transaction rollback sau đó (kể cả ở domain gọi) cũng xoá file.
    * </ul>
+   *
+   * @param copyrightHolderName tên Photographer chủ đơn; rỗng → {@value #FALLBACK_COPYRIGHT_HOLDER}
    */
   @Override
   @Transactional
-  public List<ScanFileResponse> addPreviewScans(Long filmRollId, List<MultipartFile> files) {
+  public List<ScanFileResponse> addPreviewScans(
+      Long filmRollId, List<MultipartFile> files, String copyrightHolderName) {
     Objects.requireNonNull(filmRollId, "filmRollId");
+    Objects.requireNonNull(copyrightHolderName, "copyrightHolderName");
     List<MultipartFile> fileList = files == null ? List.of() : files;
     if (fileList.isEmpty() || fileList.size() > MAX_FILES_PER_UPLOAD) {
       throw new BusinessException(
@@ -126,25 +145,38 @@ public class ArchiveServiceImpl implements ArchiveService {
           Map.of("currentCount", currentCount, "max", MAX_PREVIEWS_PER_ROLL));
     }
 
-    List<PreviewImage> images = new ArrayList<>(fileList.size());
+    List<byte[]> originals = new ArrayList<>(fileList.size());
     for (int i = 0; i < fileList.size(); i++) {
-      images.add(inspect(fileList.get(i), i + 1));
+      originals.add(inspect(fileList.get(i), i + 1));
     }
 
-    List<String> blobKeys = uploadAll(fileList, images);
+    String holderName = copyrightHolderName.strip();
+    if (holderName.isEmpty()) {
+      log.warn("Film roll {} has no photographer name; using fallback holder", filmRollId);
+      holderName = FALLBACK_COPYRIGHT_HOLDER;
+    }
+    Year year = Year.now(clock.withZone(COPYRIGHT_ZONE));
+    List<StampedImage> stamped = new ArrayList<>(originals.size());
+    for (int i = 0; i < originals.size(); i++) {
+      String label = fileLabel(fileList.get(i), i + 1);
+      stamped.add(stamp(originals.get(i), holderName, year, label, i + 1));
+      originals.set(i, null);
+    }
+
+    List<String> blobKeys = uploadAll(fileList, stamped);
     registerRollbackCleanup(blobKeys);
 
-    List<ScanFile> rows = new ArrayList<>(images.size());
-    for (int i = 0; i < images.size(); i++) {
-      PreviewImage image = images.get(i);
+    List<ScanFile> rows = new ArrayList<>(stamped.size());
+    for (int i = 0; i < stamped.size(); i++) {
+      StampedImage image = stamped.get(i);
       ScanFile scan = new ScanFile();
       scan.setFilmRollId(filmRollId);
       scan.setFrameNumber((short) (firstFrame + i));
       scan.setBlobKey(blobKeys.get(i));
-      scan.setSizeBytes(image.sizeBytes());
+      scan.setSizeBytes(image.bytes().length);
       scan.setWidthPx((short) image.width());
       scan.setHeightPx((short) image.height());
-      scan.setChecksumSha256(image.checksumSha256());
+      scan.setChecksumSha256(image.sha256Hex());
       rows.add(scan);
     }
     scanFileRepository.saveAll(rows);
@@ -299,12 +331,12 @@ public class ArchiveServiceImpl implements ArchiveService {
   }
 
   /**
-   * UC26: đọc file (≤ 5 MB) một lần, kiểm JPEG + kích thước, tính SHA-256. Không giữ nội dung file
-   * sau khi kiểm (upload đọc lại stream).
+   * UC26: đọc file gốc (≤ 5 MB) một lần, kiểm JPEG + kích thước.
    *
    * @param position thứ tự file trong request (1..n), để báo lỗi rõ file nào
+   * @return nội dung file gốc, để đóng dấu
    */
-  PreviewImage inspect(MultipartFile file, int position) {
+  byte[] inspect(MultipartFile file, int position) {
     String label = fileLabel(file, position);
     if (file.getSize() > MAX_SIZE_BYTES) {
       throw tooLarge(label);
@@ -358,25 +390,47 @@ public class ArchiveServiceImpl implements ArchiveService {
               + " px.",
           position);
     }
-    return new PreviewImage(content.length, width, height, sha256Hex(content));
+    return content;
   }
 
-  /** UC26: upload lần lượt; một file lỗi thì xoá các file đã upload của lần này rồi ném lỗi. */
-  private List<String> uploadAll(List<MultipartFile> files, List<PreviewImage> images) {
-    List<String> blobKeys = new ArrayList<>(files.size());
+  /** BR-69: đóng dấu một file; lỗi đổi sang {@link BusinessException} nêu rõ file nào. */
+  private StampedImage stamp(
+      byte[] original, String holderName, Year year, String label, int position) {
     try {
-      for (int i = 0; i < files.size(); i++) {
-        MultipartFile file = files.get(i);
-        try (InputStream content = file.getInputStream()) {
+      return copyrightStamper.stamp(original, holderName, year);
+    } catch (UnstampableImageException ex) {
+      if (ex.reason() == UnstampableImageException.Reason.TOO_LARGE) {
+        throw new BusinessException(
+            ErrorCode.VALIDATION_ERROR,
+            label
+                + " sau khi đóng watermark và metadata vẫn vượt quá "
+                + MAX_SIZE_BYTES / (1024 * 1024)
+                + " MB; hãy giảm dung lượng ảnh.",
+            Map.of("field", "files", "position", position));
+      }
+      throw invalidPreview(
+          label + " không giải mã được để đóng watermark (JPEG CMYK hoặc hỏng).", position);
+    }
+  }
+
+  /**
+   * UC26, BR-69: upload lần lượt byte đã đóng dấu ({@code image/jpeg}); một file lỗi thì xoá các
+   * file đã upload của lần này rồi ném lỗi.
+   */
+  private List<String> uploadAll(List<MultipartFile> files, List<StampedImage> images) {
+    List<String> blobKeys = new ArrayList<>(images.size());
+    try {
+      for (int i = 0; i < images.size(); i++) {
+        byte[] bytes = images.get(i).bytes();
+        try (InputStream content = new ByteArrayInputStream(bytes)) {
           blobKeys.add(
               storageClient.upload(
                   StoragePurpose.PREVIEW_SCAN,
-                  file.getOriginalFilename(),
+                  files.get(i).getOriginalFilename(),
                   content,
-                  images.get(i).sizeBytes()));
+                  bytes.length));
         } catch (IOException ex) {
-          throw new BusinessException(
-              ErrorCode.VALIDATION_ERROR, "Không đọc được " + fileLabel(file, i + 1) + " gửi lên.");
+          throw new IllegalStateException("Không đọc được ảnh đã đóng dấu", ex);
         }
       }
     } catch (RuntimeException ex) {
@@ -411,14 +465,6 @@ public class ArchiveServiceImpl implements ArchiveService {
     }
   }
 
-  private static String sha256Hex(byte[] content) {
-    try {
-      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
-    } catch (NoSuchAlgorithmException ex) {
-      throw new IllegalStateException("JVM không có SHA-256", ex);
-    }
-  }
-
   private static String fileLabel(MultipartFile file, int position) {
     String name = file.getOriginalFilename();
     return name == null || name.isBlank()
@@ -436,7 +482,4 @@ public class ArchiveServiceImpl implements ArchiveService {
     return new BusinessException(
         ErrorCode.ARCHIVE_PREVIEW_INVALID, message, Map.of("field", "files", "position", position));
   }
-
-  /** Kết quả kiểm một ảnh xem trước. */
-  record PreviewImage(int sizeBytes, int width, int height, String checksumSha256) {}
 }

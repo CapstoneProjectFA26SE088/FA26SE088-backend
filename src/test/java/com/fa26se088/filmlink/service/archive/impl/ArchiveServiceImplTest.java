@@ -25,6 +25,7 @@ import com.fa26se088.filmlink.repository.archive.ScanFileRepository;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Clock;
@@ -35,8 +36,12 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import javax.imageio.ImageIO;
+import org.apache.commons.imaging.Imaging;
+import org.apache.commons.imaging.formats.jpeg.JpegImageMetadata;
+import org.apache.commons.imaging.formats.tiff.constants.TiffTagConstants;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -53,6 +58,7 @@ class ArchiveServiceImplTest {
 
   private static final Instant NOW = Instant.parse("2026-11-17T03:00:00Z");
   private static final long ROLL_ID = 7L;
+  private static final String HOLDER = "Nguyễn An";
 
   @Mock private ArchiveRollRepository archiveRollRepository;
   @Mock private ScanFileRepository scanFileRepository;
@@ -70,6 +76,7 @@ class ArchiveServiceImplTest {
             storageClient,
             verifier,
             new ArchiveMapper(),
+            new CopyrightStamper(),
             Clock.fixed(NOW, ZoneOffset.UTC));
   }
 
@@ -82,17 +89,28 @@ class ArchiveServiceImplTest {
 
   // --- addPreviewScans ---
 
-  /** UC26: kích thước, dung lượng, SHA-256, số khung tiếp theo số lớn nhất đã có. */
+  /**
+   * UC26, BR-69: kích thước, dung lượng, SHA-256 là của <b>file đã đóng dấu</b> (đúng byte được
+   * upload), số khung tiếp theo số lớn nhất đã có.
+   */
   @Test
+  @DisplayName("B1-07 size/SHA-256 lưu theo file đã đóng dấu được upload, số khung tăng tiếp")
   void addPreviewScans_savesMetadataChecksumAndContinuesFrameNumbers() throws Exception {
     byte[] first = jpeg(40, 30);
     byte[] second = jpeg(20, 2048);
     when(scanFileRepository.countCurrentByFilmRollId(ROLL_ID)).thenReturn(3L);
     when(scanFileRepository.findMaxFrameNumber(ROLL_ID)).thenReturn((short) 3);
+    List<byte[]> uploaded = new ArrayList<>();
+    List<Long> declaredSizes = new ArrayList<>();
     when(storageClient.upload(eq(StoragePurpose.PREVIEW_SCAN), anyString(), any(), anyLong()))
-        .thenReturn("preview-scan/k1", "preview-scan/k2");
+        .thenAnswer(
+            invocation -> {
+              uploaded.add(((InputStream) invocation.getArgument(2)).readAllBytes());
+              declaredSizes.add(invocation.getArgument(3));
+              return "preview-scan/k" + uploaded.size();
+            });
 
-    service.addPreviewScans(ROLL_ID, List.of(file("a.jpg", first), file("b.jpg", second)));
+    service.addPreviewScans(ROLL_ID, List.of(file("a.jpg", first), file("b.jpg", second)), HOLDER);
 
     @SuppressWarnings("unchecked")
     ArgumentCaptor<List<ScanFile>> saved = ArgumentCaptor.forClass(List.class);
@@ -105,10 +123,39 @@ class ArchiveServiceImplTest {
     assertThat(rows.get(0).getWidthPx()).isEqualTo((short) 40);
     assertThat(rows.get(0).getHeightPx()).isEqualTo((short) 30);
     assertThat(rows.get(1).getHeightPx()).isEqualTo((short) 2048);
-    assertThat(rows.get(0).getSizeBytes()).isEqualTo(first.length);
-    assertThat(rows.get(0).getChecksumSha256()).isEqualTo(sha256(first)).hasSize(64);
-    assertThat(rows.get(1).getChecksumSha256()).isEqualTo(sha256(second));
+    // Byte upload là file đã đóng dấu, khác file gốc; DB lưu theo đúng byte đó.
+    assertThat(uploaded.get(0)).isNotEqualTo(first);
+    assertThat(rows.get(0).getSizeBytes()).isEqualTo(uploaded.get(0).length);
+    assertThat(declaredSizes).containsExactly(
+        (long) uploaded.get(0).length, (long) uploaded.get(1).length);
+    assertThat(rows.get(0).getChecksumSha256()).isEqualTo(sha256(uploaded.get(0))).hasSize(64);
+    assertThat(rows.get(1).getChecksumSha256()).isEqualTo(sha256(uploaded.get(1)));
     assertThat(rows).allSatisfy(row -> assertThat(row.isCurrent()).isTrue());
+  }
+
+  /** BR-69: tên Photographer toàn khoảng trắng → metadata ghi tên mặc định. */
+  @Test
+  @DisplayName("B1-07 tên Photographer rỗng thì metadata dùng FilmLink Photographer")
+  void addPreviewScans_blankHolder_usesFallbackName() throws Exception {
+    List<byte[]> uploaded = new ArrayList<>();
+    when(storageClient.upload(any(), anyString(), any(), anyLong()))
+        .thenAnswer(
+            invocation -> {
+              uploaded.add(((InputStream) invocation.getArgument(2)).readAllBytes());
+              return "preview-scan/k1";
+            });
+
+    service.addPreviewScans(ROLL_ID, List.of(file("a.jpg", jpeg(64, 48))), "   ");
+
+    JpegImageMetadata metadata = (JpegImageMetadata) Imaging.getMetadata(uploaded.get(0));
+    assertThat(
+            metadata.findExifValueWithExactMatch(TiffTagConstants.TIFF_TAG_ARTIST).getStringValue())
+        .isEqualTo(ArchiveServiceImpl.FALLBACK_COPYRIGHT_HOLDER);
+    assertThat(
+            metadata
+                .findExifValueWithExactMatch(TiffTagConstants.TIFF_TAG_COPYRIGHT)
+                .getStringValue())
+        .isEqualTo("© 2026 " + ArchiveServiceImpl.FALLBACK_COPYRIGHT_HOLDER);
   }
 
   @Test
@@ -116,7 +163,7 @@ class ArchiveServiceImplTest {
     when(scanFileRepository.findMaxFrameNumber(ROLL_ID)).thenReturn(null);
     when(storageClient.upload(any(), anyString(), any(), anyLong())).thenReturn("preview-scan/k1");
 
-    service.addPreviewScans(ROLL_ID, List.of(file("a.jpg", jpeg(10, 10))));
+    service.addPreviewScans(ROLL_ID, List.of(file("a.jpg", jpeg(10, 10))), HOLDER);
 
     @SuppressWarnings("unchecked")
     ArgumentCaptor<List<ScanFile>> saved = ArgumentCaptor.forClass(List.class);
@@ -130,7 +177,7 @@ class ArchiveServiceImplTest {
     byte[] png = image(10, 10, "png");
 
     assertError(
-        () -> service.addPreviewScans(ROLL_ID, List.of(file("a.jpg", jpeg(10, 10)), file("b.png", png))),
+        () -> service.addPreviewScans(ROLL_ID, List.of(file("a.jpg", jpeg(10, 10)), file("b.png", png)), HOLDER),
         ErrorCode.STORAGE_FILE_TYPE_NOT_ALLOWED);
     verify(storageClient, never()).upload(any(), any(), any(), anyLong());
     verify(scanFileRepository, never()).saveAll(any());
@@ -139,7 +186,7 @@ class ArchiveServiceImplTest {
   @Test
   void addPreviewScans_longEdgeOver2048_rejected() throws Exception {
     assertError(
-        () -> service.addPreviewScans(ROLL_ID, List.of(file("big.jpg", jpeg(2049, 16)))),
+        () -> service.addPreviewScans(ROLL_ID, List.of(file("big.jpg", jpeg(2049, 16))), HOLDER),
         ErrorCode.ARCHIVE_PREVIEW_INVALID);
     verify(storageClient, never()).upload(any(), any(), any(), anyLong());
   }
@@ -149,7 +196,7 @@ class ArchiveServiceImplTest {
     byte[] corrupt = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 0x00, 0x01, 0x02, 0x03};
 
     assertError(
-        () -> service.addPreviewScans(ROLL_ID, List.of(file("x.jpg", corrupt))),
+        () -> service.addPreviewScans(ROLL_ID, List.of(file("x.jpg", corrupt)), HOLDER),
         ErrorCode.ARCHIVE_PREVIEW_INVALID);
     verify(storageClient, never()).upload(any(), any(), any(), anyLong());
   }
@@ -159,7 +206,7 @@ class ArchiveServiceImplTest {
     byte[] text = "không phải ảnh".getBytes(StandardCharsets.UTF_8);
 
     assertError(
-        () -> service.addPreviewScans(ROLL_ID, List.of(file("note.jpg", text))),
+        () -> service.addPreviewScans(ROLL_ID, List.of(file("note.jpg", text)), HOLDER),
         ErrorCode.STORAGE_FILE_TYPE_NOT_ALLOWED);
   }
 
@@ -171,19 +218,19 @@ class ArchiveServiceImplTest {
     big[2] = (byte) 0xFF;
 
     assertError(
-        () -> service.addPreviewScans(ROLL_ID, List.of(file("big.jpg", big))),
+        () -> service.addPreviewScans(ROLL_ID, List.of(file("big.jpg", big)), HOLDER),
         ErrorCode.STORAGE_FILE_TOO_LARGE);
   }
 
   @Test
   void addPreviewScans_zeroOrMoreThan40Files_validationError() throws Exception {
-    assertError(() -> service.addPreviewScans(ROLL_ID, List.of()), ErrorCode.VALIDATION_ERROR);
+    assertError(() -> service.addPreviewScans(ROLL_ID, List.of(), HOLDER), ErrorCode.VALIDATION_ERROR);
     List<MultipartFile> many = new ArrayList<>();
     byte[] jpeg = jpeg(8, 8);
     for (int i = 0; i < 41; i++) {
       many.add(file("f" + i + ".jpg", jpeg));
     }
-    assertError(() -> service.addPreviewScans(ROLL_ID, many), ErrorCode.VALIDATION_ERROR);
+    assertError(() -> service.addPreviewScans(ROLL_ID, many, HOLDER), ErrorCode.VALIDATION_ERROR);
   }
 
   /** {@code ck_scan_files_frame}: tối đa 100 ảnh mỗi cuộn. */
@@ -194,7 +241,7 @@ class ArchiveServiceImplTest {
     byte[] jpeg = jpeg(8, 8);
 
     assertError(
-        () -> service.addPreviewScans(ROLL_ID, List.of(file("a.jpg", jpeg), file("b.jpg", jpeg))),
+        () -> service.addPreviewScans(ROLL_ID, List.of(file("a.jpg", jpeg), file("b.jpg", jpeg)), HOLDER),
         ErrorCode.ARCHIVE_PREVIEW_LIMIT_REACHED);
     verify(storageClient, never()).upload(any(), any(), any(), anyLong());
   }
@@ -208,7 +255,7 @@ class ArchiveServiceImplTest {
         .thenThrow(new BusinessException(ErrorCode.STORAGE_UNAVAILABLE, "down"));
 
     assertError(
-        () -> service.addPreviewScans(ROLL_ID, List.of(file("a.jpg", jpeg), file("b.jpg", jpeg))),
+        () -> service.addPreviewScans(ROLL_ID, List.of(file("a.jpg", jpeg), file("b.jpg", jpeg)), HOLDER),
         ErrorCode.STORAGE_UNAVAILABLE);
     verify(storageClient).delete("preview-scan/k1");
     verify(scanFileRepository, never()).saveAll(any());
@@ -220,7 +267,7 @@ class ArchiveServiceImplTest {
     TransactionSynchronizationManager.initSynchronization();
     when(storageClient.upload(any(), anyString(), any(), anyLong())).thenReturn("preview-scan/k1");
 
-    service.addPreviewScans(ROLL_ID, List.of(file("a.jpg", jpeg(8, 8))));
+    service.addPreviewScans(ROLL_ID, List.of(file("a.jpg", jpeg(8, 8))), HOLDER);
     for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
       sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK);
     }
