@@ -5,7 +5,20 @@ import com.fa26se088.filmlink.dto.account.response.AccountNotificationPreference
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.service.account.UserAccountService;
 import com.fa26se088.filmlink.service.notification.NotificationService;
+import com.fa26se088.filmlink.dto.notification.response.NotificationResponse;
+import com.fa26se088.filmlink.entity.notification.Notification;
+import com.fa26se088.filmlink.exception.BusinessException;
+import com.fa26se088.filmlink.exception.ErrorCode;
+import com.fa26se088.filmlink.mapper.notification.NotificationMapper;
+import com.fa26se088.filmlink.repository.notification.NotificationRepository;
+import java.time.Clock;
 import java.util.Optional;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -32,6 +45,12 @@ public class NotificationServiceImpl implements NotificationService {
 
   private final UserAccountService userAccountService;
   private final EmailClient emailClient;
+  private final NotificationRepository notificationRepository;
+  private final NotificationMapper notificationMapper;
+  private final Clock clock;
+
+  private static final int MAX_TITLE_LENGTH = 150;
+  private static final int MAX_CONTENT_LENGTH = 500;
 
   /**
    * UC04: Gửi thông báo đến người dùng qua email.
@@ -47,6 +66,7 @@ public class NotificationServiceImpl implements NotificationService {
    * </ul>
    */
   @Override
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
   public void notify(Long accountId, NotificationType type, String title, String body, String link) {
     if (accountId == null) {
       log.warn("[Notification] Không thể gửi thông báo: accountId bị null. Type={}, Title={}", type, title);
@@ -67,6 +87,8 @@ public class NotificationServiceImpl implements NotificationService {
     }
 
     AccountNotificationPreferenceResponse preference = preferenceOpt.get();
+
+    saveInApp(accountId, type, title, body, link);
 
     // Kiểm tra trạng thái hoạt động của tài khoản
     if (!preference.active()) {
@@ -97,7 +119,73 @@ public class NotificationServiceImpl implements NotificationService {
         type,
         accountId,
         preference.email());
-    emailClient.send(preference.email(), emailSubject, emailBody);
+    try {
+      emailClient.send(preference.email(), emailSubject, emailBody);
+    } catch (RuntimeException ex) {
+      log.warn(
+          "[Notification] Gửi email thất bại cho accountId={}; thông báo trong app vẫn được giữ.",
+          accountId,
+          ex);
+    }
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public Page<NotificationResponse> list(Long accountId, boolean unreadOnly, Pageable pageable) {
+    Pageable sorted =
+        PageRequest.of(
+            pageable.getPageNumber(),
+            pageable.getPageSize(),
+            Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id")));
+    Page<Notification> page =
+        unreadOnly
+            ? notificationRepository.findByUserAccountIdAndReadFalse(accountId, sorted)
+            : notificationRepository.findByUserAccountId(accountId, sorted);
+    return page.map(notificationMapper::toResponse);
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public long unreadCount(Long accountId) {
+    return notificationRepository.countByUserAccountIdAndReadFalse(accountId);
+  }
+
+  @Override
+  @Transactional
+  public NotificationResponse markRead(Long notificationId, Long accountId) {
+    Notification notification =
+        notificationRepository
+            .findByIdAndUserAccountId(notificationId, accountId)
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.NOTIFICATION_NOT_FOUND, "Không tìm thấy thông báo."));
+    if (!notification.isRead()) {
+      notification.setRead(true);
+      notification.setReadAt(clock.instant());
+    }
+    return notificationMapper.toResponse(notification);
+  }
+
+  @Override
+  @Transactional
+  public int markAllRead(Long accountId) {
+    return notificationRepository.markAllRead(accountId, clock.instant());
+  }
+
+  private void saveInApp(
+      Long accountId, NotificationType type, String title, String body, String link) {
+    Notification notification = new Notification();
+    notification.setUserAccountId(accountId);
+    notification.setNotificationType(type);
+    notification.setTitle(truncate(title == null ? "" : title.strip(), MAX_TITLE_LENGTH));
+    notification.setContent(truncate(body == null ? "" : body.strip(), MAX_CONTENT_LENGTH));
+    notification.setLinkPath(link == null || link.isBlank() ? null : truncate(link.strip(), 500));
+    notificationRepository.saveAndFlush(notification);
+  }
+
+  private static String truncate(String value, int max) {
+    return value.length() <= max ? value : value.substring(0, max);
   }
 
   /**

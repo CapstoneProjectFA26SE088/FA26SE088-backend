@@ -170,6 +170,7 @@ public enum ErrorCode {
   DELIVERY_PROVIDER_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, null),
 
   // --- notification / email (client/notification) ---
+  NOTIFICATION_NOT_FOUND(HttpStatus.NOT_FOUND, null),
   /** UH-37: Lỗi gửi email qua SMTP hoặc dịch vụ mail không khả dụng. */
   EMAIL_SEND_FAILED(HttpStatus.SERVICE_UNAVAILABLE, null),
 
