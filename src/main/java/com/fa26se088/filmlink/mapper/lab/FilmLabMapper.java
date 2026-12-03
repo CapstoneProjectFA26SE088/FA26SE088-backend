@@ -3,6 +3,7 @@ package com.fa26se088.filmlink.mapper.lab;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabImageResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabOpeningHourResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabProfileResponse;
+import com.fa26se088.filmlink.dto.lab.response.PrintSizePriceResponse;
 import com.fa26se088.filmlink.dto.lab.response.PublicFilmLabResponse;
 import com.fa26se088.filmlink.dto.lab.response.PublicFilmLabSummaryResponse;
 import com.fa26se088.filmlink.dto.lab.response.PublicServicePackageResponse;
@@ -59,7 +60,8 @@ public class FilmLabMapper {
       FilmLab lab,
       List<FilmLabOpeningHour> openingHours,
       List<FilmLabImageResponse> images,
-      List<PublicServicePackageResponse> packages) {
+      List<PublicServicePackageResponse> packages,
+      List<PrintSizePriceResponse> printPrices) {
     return new PublicFilmLabResponse(
         lab.getId(),
         lab.getLabName(),
@@ -71,7 +73,8 @@ public class FilmLabMapper {
         lab.getLongitude(),
         openingHours.stream().map(this::toOpeningHourResponse).toList(),
         images,
-        packages);
+        packages,
+        printPrices);
   }
 
   /** UC17: một dòng kết quả tìm lab; khoảng cách làm tròn 2 chữ số thập phân. */

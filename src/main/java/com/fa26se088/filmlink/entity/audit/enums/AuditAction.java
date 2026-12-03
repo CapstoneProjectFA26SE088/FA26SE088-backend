@@ -51,6 +51,9 @@ public enum AuditAction {
   /** UC13: Film Lab Owner mở bán / ngừng bán Service Package; before/after ghi {@code status}. */
   LAB_SERVICE_PACKAGE_STATUS_CHANGED,
 
+  /** UC13, BR-63: Film Lab Owner thay bảng giá in; before/after ghi số khổ và số bậc giá. */
+  LAB_PRINT_PRICES_UPDATED,
+
   // --- machine (UC68) ---
   /** UC68: Film Lab Owner khai báo máy tráng / máy scan mới; after ghi mã máy, loại máy, trạng thái. */
   MACHINE_CREATED,

@@ -65,14 +65,26 @@ public class ServiceOrderController {
       summary = "Chi tiết đơn của tôi: lab, cuộn, dòng thời gian công đoạn, bàn giao (UC25)",
       description =
           "Đơn không tồn tại hoặc của người khác → 404 ORDER_NOT_FOUND. Trường payment chứa tóm"
-              + " tắt thanh toán nếu đơn có giao dịch trực tuyến.")
+              + " tắt thanh toán nếu đơn có giao dịch trực tuyến. printLines: dòng in (giá đã chụp,"
+              + " billable = false khi cuộn không nhận / hỏng); printSubtotalVnd = tổng dòng"
+              + " billable.")
   public ServiceOrderDetailResponse getMyOrder(
       @AuthenticationPrincipal AuthenticatedAccount account, @PathVariable Long id) {
     return serviceOrderService.getMyOrder(account.id(), id);
   }
 
   @PostMapping("/quote")
-  @Operation(summary = "Báo giá từng cuộn, tổng tạm tính và ngày dự kiến trả; không ghi DB")
+  @Operation(
+      summary = "Báo giá từng cuộn, dòng in, tổng tạm tính và ngày dự kiến trả; không ghi DB",
+      description =
+          "printLines (tuỳ chọn, tối đa 20): mỗi dòng printSizeId, quantity 1..500,"
+              + " rollSequence (1-based theo thứ tự rolls; null = in cả đơn). Đơn giá in = bậc có"
+              + " minQuantity lớn nhất ≤ quantity trong bảng giá in của lab (BR-63); amount ="
+              + " quantity × đơn giá. rollSequence vượt số cuộn → 400; khổ không ACTIVE hoặc lab"
+              + " không có giá → 422 ORDER_PRINT_SIZE_NOT_OFFERED. subtotalVnd = tiền cuộn;"
+              + " printSubtotalVnd = tiền in;"
+              + " estimatedTotalVnd = subtotalVnd + printSubtotalVnd + expressSurchargeVnd +"
+              + " deliveryFeeVnd.")
   public ServiceOrderQuoteResponse quote(
       @AuthenticationPrincipal AuthenticatedAccount account,
       @Valid @RequestBody CreateServiceOrderRequest request) {
@@ -84,7 +96,13 @@ public class ServiceOrderController {
       summary = "Tạo đơn (201); gửi lại cùng idempotencyKey thì trả đơn đã có (200)",
       description =
           "ONLINE → AWAITING_PAYMENT kèm link thanh toán VNPay trong trường payment; PAY_AT_LAB →"
-              + " AWAITING_LAB_CONFIRMATION (payment = null).")
+              + " AWAITING_LAB_CONFIRMATION (payment = null). "
+              + "printLines (tuỳ chọn, tối đa 20): mỗi dòng printSizeId, quantity 1..500,"
+              + " rollSequence (1-based theo thứ tự rolls; null = in cả đơn). Đơn giá in = bậc có"
+              + " minQuantity lớn nhất ≤ quantity trong bảng giá in của lab (BR-63); amount ="
+              + " quantity × đơn giá. rollSequence vượt số cuộn → 400; khổ không ACTIVE hoặc lab"
+              + " không có giá → 422 ORDER_PRINT_SIZE_NOT_OFFERED. Giá in được chụp vào đơn lúc tạo;"
+              + " lab đổi bảng giá sau đó không ảnh hưởng đơn.")
   public ResponseEntity<ServiceOrderResponse> create(
       @AuthenticationPrincipal AuthenticatedAccount account,
       @Valid @RequestBody CreateServiceOrderRequest request,
