@@ -9,6 +9,7 @@ import com.fa26se088.filmlink.dto.order.response.ServiceOrderDetailResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderSummaryResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderCreationResult;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderQuoteResponse;
+import com.fa26se088.filmlink.entity.order.enums.SystemCancellationReason;
 
 /**
  * UC20: Photographer báo giá và tạo Service Order. Mọi method nhận {@code photographerAccountId}
@@ -32,12 +33,12 @@ public interface ServiceOrderService {
   }
 
   /**
-   * UC72: Photographer trả lời thay đổi lịch do sự cố máy của đơn mình. Giai đoạn này chỉ {@code
-   * WAIT}.
+   * UC72: Photographer trả lời thay đổi lịch do sự cố máy của đơn mình. {@code WAIT}: giữ đơn với
+   * ngày hẹn mới; {@code CANCEL}: huỷ đơn và hoàn 100% (qua {@link #cancelBySystem} với {@link
+   * SystemCancellationReason#SCHEDULE_CHANGE_DECLINED}, cùng transaction).
    *
    * @throws com.fa26se088.filmlink.exception.BusinessException {@code ORDER_NOT_FOUND} (404) khi
-   *     đơn không thuộc Photographer, {@code ORDER_OPTION_NOT_SUPPORTED} (422) với {@code CANCEL} /
-   *     {@code TRANSFER}
+   *     đơn không thuộc Photographer, {@code ORDER_OPTION_NOT_SUPPORTED} (422) với {@code TRANSFER}
    */
   void answerScheduleChange(
       Long photographerAccountId,
@@ -77,4 +78,12 @@ public interface ServiceOrderService {
    */
   ServiceOrderDetailResponse cancel(
       Long photographerAccountId, Long orderId, CancelServiceOrderRequest request);
+
+  /**
+   * Huỷ đơn do hệ thống hoặc do sự kiện của domain khác (job, sự cố máy, lab không phản hồi…).
+   * Hoàn 100% số đã trả, nhả công suất đã phân bổ, ghi audit, báo Photographer và chủ lab.
+   * Idempotent: đơn đã CANCELLED thì không làm gì. Đơn DELIVERED / CLOSED → 409 ORDER_STATUS_CONFLICT.
+   * Tham gia transaction đang mở hoặc tự mở (REQUIRED) — gọi được từ job lẫn từ listener.
+   */
+  void cancelBySystem(Long serviceOrderId, SystemCancellationReason reason, String note);
 }

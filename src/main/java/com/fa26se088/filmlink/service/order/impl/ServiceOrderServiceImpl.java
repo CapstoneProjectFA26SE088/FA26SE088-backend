@@ -37,6 +37,7 @@ import com.fa26se088.filmlink.entity.order.enums.FilmHandoverMethod;
 import com.fa26se088.filmlink.entity.order.enums.FilmRollStatus;
 import com.fa26se088.filmlink.entity.order.enums.PaymentMethod;
 import com.fa26se088.filmlink.entity.order.enums.ServiceOrderStatus;
+import com.fa26se088.filmlink.entity.order.enums.SystemCancellationReason;
 import com.fa26se088.filmlink.entity.payment.enums.PaymentPurpose;
 import com.fa26se088.filmlink.exception.BusinessException;
 import com.fa26se088.filmlink.exception.ErrorCode;
@@ -51,8 +52,10 @@ import com.fa26se088.filmlink.service.archive.ArchiveService;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.delivery.FilmHandoverService;
 import com.fa26se088.filmlink.service.lab.FilmLabService;
+import com.fa26se088.filmlink.service.machine.CapacitySchedulingService;
 import com.fa26se088.filmlink.service.machine.ScheduleChangeService;
 import com.fa26se088.filmlink.service.machine.event.PromisedDateChangedEvent;
+import com.fa26se088.filmlink.service.machine.event.ScheduleChangeCancelledEvent;
 import com.fa26se088.filmlink.service.masterdata.MasterdataService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
@@ -72,6 +75,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -110,8 +114,11 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
   private static final String ERRORS = "errors";
   private static final String ROLLS = "rolls";
 
-  /** UC72: lựa chọn Chờ; giá trị của {@code schedule_changes.customer_choice}. */
-  static final String SCHEDULE_CHANGE_WAIT = "WAIT";
+  /** UC72: lựa chọn Chuyển lab; giá trị của {@code schedule_changes.customer_choice}. */
+  static final String SCHEDULE_CHANGE_TRANSFER = "TRANSFER";
+
+  /** {@code service_orders.cancellation_reason} là {@code varchar(500)}. */
+  private static final int CANCELLATION_REASON_MAX_LENGTH = 500;
 
   /** UC71: đơn ở các trạng thái này không còn đổi ngày hẹn trả. */
   private static final Set<ServiceOrderStatus> PROMISED_DATE_FINAL_STATUSES =
@@ -151,6 +158,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
   private final StorageClient storageClient;
   private final CommissionService commissionService;
   private final PaymentService paymentService;
+  private final CapacitySchedulingService capacitySchedulingService;
   private final Clock clock;
 
   /**
@@ -526,8 +534,11 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
    *
    * <ul>
    *   <li>CR-14: đơn không tồn tại hoặc không thuộc Photographer → 404 {@code ORDER_NOT_FOUND}.
-   *   <li>Giai đoạn này chỉ {@code WAIT}; {@code CANCEL} (huỷ + hoàn tiền 100%) và {@code
-   *       TRANSFER} (chuyển lab) là Later → 422 {@code ORDER_OPTION_NOT_SUPPORTED}.
+   *   <li>{@code WAIT}, {@code CANCEL}: chuyển cho {@link ScheduleChangeService#answer}. Với
+   *       {@code CANCEL}, domain machine phát {@link ScheduleChangeCancelledEvent} và {@link
+   *       #onScheduleChangeCancelled} huỷ đơn + hoàn 100% trong cùng transaction.
+   *   <li>{@code TRANSFER} (chuyển lab) chưa hỗ trợ → 422 {@code ORDER_OPTION_NOT_SUPPORTED}. Giá
+   *       trị khác bị Bean Validation chặn (400).
    *   <li>Việc kiểm {@code scheduleChangeId} thuộc đơn, còn chờ trả lời và ghi câu trả lời thuộc
    *       domain machine ({@link ScheduleChangeService#answer}); order không đọc {@code
    *       schedule_changes}.
@@ -547,12 +558,10 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
                 () ->
                     new BusinessException(
                         ErrorCode.ORDER_NOT_FOUND, "Không tìm thấy đơn dịch vụ."));
-    if (!SCHEDULE_CHANGE_WAIT.equals(request.choice())) {
+    if (SCHEDULE_CHANGE_TRANSFER.equals(request.choice())) {
       throw new BusinessException(
           ErrorCode.ORDER_OPTION_NOT_SUPPORTED,
-          "Chưa hỗ trợ lựa chọn "
-              + request.choice()
-              + " (huỷ đơn hoặc chuyển lab sẽ có ở giai đoạn sau). Hiện chỉ chọn được Chờ (WAIT).");
+          "Chuyển lab chưa được hỗ trợ. Vui lòng chọn Chờ hoặc Huỷ, hoặc liên hệ Admin.");
     }
     scheduleChangeService.answer(scheduleChangeId, order.getId(), request.choice(), request.note());
   }
@@ -740,21 +749,9 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     order.setCancelledByAccountId(photographerAccountId);
     order.setCancellationReason(reason);
     order.setCancellationFeeVnd(0L);
-    try {
-      order = serviceOrderRepository.saveAndFlush(order);
-    } catch (OptimisticLockingFailureException ex) {
-      throw new BusinessException(
-          ErrorCode.ORDER_STATUS_CONFLICT,
-          "Đơn đã bị thay đổi bởi người khác. Vui lòng tải lại trang và thử lại.");
-    }
+    order = saveCancelledOrder(order);
 
-    if (before == ServiceOrderStatus.AWAITING_PAYMENT) {
-      paymentService.cancelPendingOrderPayments(order.getId(), reason);
-    }
-    long netPaid = paymentService.netPaidForOrder(order.getId());
-    if (netPaid > 0) {
-      paymentService.createOrderRefund(order.getId(), netPaid, reason);
-    }
+    refundOnCancel(order.getId(), before, reason);
     // TODO(P-09): đơn PICKUP ở AWAITING_FILM — huỷ shipment lấy phim nếu đã tạo (hiện chưa tạo)
 
     Map<String, Object> auditAfter = new LinkedHashMap<>();
@@ -770,19 +767,181 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
             Map.of("status", before.name()),
             auditAfter));
     if (before != ServiceOrderStatus.AWAITING_PAYMENT) {
-      notifyLabOwnerCancelled(filmLabService.getLabForOrdering(order.getFilmLabId()), order);
+      notifyLabOwnerCancelled(
+          filmLabService.getLabForOrdering(order.getFilmLabId()), order, "Photographer");
     }
     return toDetailResponse(order);
   }
 
-  /** UC60, UC04: báo chủ lab Photographer đã huỷ đơn, kèm lý do (gửi sau khi commit). */
-  private void notifyLabOwnerCancelled(OrderingFilmLabResponse lab, ServiceOrder order) {
+  /**
+   * Huỷ đơn do hệ thống (job, sự cố máy, lab không phản hồi, khách chọn huỷ khi đổi lịch…).
+   *
+   * <ul>
+   *   <li>Đọc đơn bằng {@code SELECT ... FOR UPDATE}; không có → 404 {@code ORDER_NOT_FOUND}.
+   *   <li>Idempotent: đơn đã {@code CANCELLED} → chỉ ghi log. {@code DELIVERED} / {@code CLOSED} →
+   *       409 {@code ORDER_STATUS_CONFLICT}.
+   *   <li>{@code cancelled_by_account_id = null} (System), {@code cancellation_fee_vnd = 0} (hoàn
+   *       100%), {@code cancellation_reason} = {@link SystemCancellationReason#label()} + ghi chú,
+   *       cắt còn 500 ký tự ({@code ck_service_orders_cancel} bắt buộc có lý do).
+   *   <li>Tiền như {@link #cancel}: huỷ payment PENDING nếu đơn còn {@code AWAITING_PAYMENT}; hoàn
+   *       toàn bộ số đã trả ({@code ORDER_REFUND}).
+   *   <li>Nhả công suất ({@link CapacitySchedulingService#release}).
+   *   <li>BR-32: audit {@code ORDER_CANCELLED}. UC04: báo Photographer; báo chủ lab khi đơn đã tới
+   *       lab (trạng thái trước khác {@code AWAITING_PAYMENT}).
+   * </ul>
+   *
+   * <p>{@code REQUIRED}: gọi qua proxy (job) thì tự mở transaction; gọi nội bộ trong bean (listener
+   * {@link #onScheduleChangeCancelled}) thì chạy trong transaction của bên gọi.
+   */
+  @Override
+  @Transactional
+  public void cancelBySystem(Long serviceOrderId, SystemCancellationReason reason, String note) {
+    Objects.requireNonNull(reason, "reason");
+    ServiceOrder order =
+        serviceOrderRepository
+            .findByIdForUpdate(serviceOrderId)
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.ORDER_NOT_FOUND, "Không tìm thấy đơn dịch vụ."));
+    ServiceOrderStatus before = order.getStatus();
+    if (before == ServiceOrderStatus.CANCELLED) {
+      log.info(
+          "cancelBySystem({}) for service order {} already CANCELLED, skipping",
+          reason,
+          order.getId());
+      return;
+    }
+    if (before == ServiceOrderStatus.DELIVERED || before == ServiceOrderStatus.CLOSED) {
+      throw new BusinessException(
+          ErrorCode.ORDER_STATUS_CONFLICT,
+          "Đơn "
+              + order.getOrderCode()
+              + " đang ở trạng thái "
+              + before.name()
+              + ", không thể huỷ.");
+    }
+
+    String cancellationReason = systemCancellationReason(reason, note);
+    order.setStatus(ServiceOrderStatus.CANCELLED);
+    order.setCancelledAt(clock.instant());
+    order.setCancelledByAccountId(null);
+    order.setCancellationReason(cancellationReason);
+    order.setCancellationFeeVnd(0L);
+    order = saveCancelledOrder(order);
+
+    long refundVnd = refundOnCancel(order.getId(), before, cancellationReason);
+    capacitySchedulingService.release(order.getId());
+    // TODO(T-SHIPMENT): gọi ShipmentService.cancelShipmentsForOrder(orderId, lý do) khi Phát merge P-16
+    // TODO(B1-04): đơn đã nhận phim (AWAITING_MACHINE_ASSIGNMENT, IN_PROCESSING, …) cần tạo phiếu trả phim cho khách
+
+    Map<String, Object> auditAfter = new LinkedHashMap<>();
+    auditAfter.put("status", order.getStatus().name());
+    auditAfter.put("reason", cancellationReason);
+    auditAfter.put("refundVnd", refundVnd);
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.ORDER_CANCELLED,
+            AuditTargetType.SERVICE_ORDER,
+            order.getId(),
+            "System: " + reason.name(),
+            Map.of("status", before.name()),
+            auditAfter));
+    notifyPhotographerCancelled(order, refundVnd > 0);
+    if (before != ServiceOrderStatus.AWAITING_PAYMENT) {
+      notifyLabOwnerCancelled(
+          filmLabService.getLabForOrdering(order.getFilmLabId()), order, "Hệ thống");
+    }
+  }
+
+  /**
+   * UC72: khách chọn Huỷ khi ngày hẹn trả mới vượt cam kết (domain machine phát {@link
+   * ScheduleChangeCancelledEvent} trong {@code ScheduleChangeService#answer}) → huỷ đơn, hoàn 100%.
+   *
+   * <p>{@code MANDATORY}: chạy trong transaction của bên phát ({@link #answerScheduleChange} →
+   * {@code answer} → publish). {@link #cancelBySystem} được gọi nội bộ trong cùng bean nên không qua
+   * proxy: dùng luôn transaction đó, huỷ đơn lỗi thì lựa chọn của khách cũng rollback.
+   */
+  @EventListener
+  @Transactional(propagation = Propagation.MANDATORY)
+  public void onScheduleChangeCancelled(ScheduleChangeCancelledEvent event) {
+    cancelBySystem(
+        event.serviceOrderId(),
+        SystemCancellationReason.SCHEDULE_CHANGE_DECLINED,
+        "Thay đổi lịch #" + event.scheduleChangeId());
+  }
+
+  /** {@code saveAndFlush} đơn vừa huỷ; xung đột optimistic lock → 409. */
+  private ServiceOrder saveCancelledOrder(ServiceOrder order) {
+    try {
+      return serviceOrderRepository.saveAndFlush(order);
+    } catch (OptimisticLockingFailureException ex) {
+      throw new BusinessException(
+          ErrorCode.ORDER_STATUS_CONFLICT,
+          "Đơn đã bị thay đổi bởi người khác. Vui lòng tải lại trang và thử lại.");
+    }
+  }
+
+  /**
+   * BR-38: tiền khi huỷ đơn không mất phí. Đơn còn {@code AWAITING_PAYMENT} → huỷ các payment
+   * PENDING; số đã trả ròng > 0 → tạo {@code ORDER_REFUND} toàn bộ.
+   *
+   * @return số tiền hoàn (0 nếu chưa trả gì)
+   */
+  private long refundOnCancel(Long orderId, ServiceOrderStatus before, String reason) {
+    if (before == ServiceOrderStatus.AWAITING_PAYMENT) {
+      paymentService.cancelPendingOrderPayments(orderId, reason);
+    }
+    long netPaid = paymentService.netPaidForOrder(orderId);
+    if (netPaid > 0) {
+      paymentService.createOrderRefund(orderId, netPaid, reason);
+      return netPaid;
+    }
+    return 0L;
+  }
+
+  private static String systemCancellationReason(SystemCancellationReason reason, String note) {
+    String text =
+        note == null || note.isBlank() ? reason.label() : reason.label() + " — " + note.strip();
+    return text.length() > CANCELLATION_REASON_MAX_LENGTH
+        ? text.substring(0, CANCELLATION_REASON_MAX_LENGTH)
+        : text;
+  }
+
+  /** UC04: báo Photographer đơn bị hệ thống huỷ, kèm lý do (gửi sau khi commit). */
+  private void notifyPhotographerCancelled(ServiceOrder order, boolean refunded) {
+    String body =
+        "Đơn "
+            + order.getOrderCode()
+            + " đã bị huỷ. Lý do: "
+            + order.getCancellationReason()
+            + ".";
+    if (refunded) {
+      body += " Số tiền đã thanh toán sẽ được hoàn lại.";
+    }
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            order.getPhotographerAccountId(),
+            NotificationType.ORDER_STATUS,
+            "Đơn " + order.getOrderCode() + " đã bị huỷ",
+            body,
+            null));
+  }
+
+  /**
+   * UC60, UC04: báo chủ lab đơn đã bị huỷ, kèm lý do (gửi sau khi commit).
+   *
+   * @param cancelledBy chủ thể huỷ hiển thị đầu câu ({@code Photographer}, {@code Hệ thống})
+   */
+  private void notifyLabOwnerCancelled(
+      OrderingFilmLabResponse lab, ServiceOrder order, String cancelledBy) {
     eventPublisher.publishEvent(
         new NotificationEvent(
             lab.ownerAccountId(),
             NotificationType.ORDER_STATUS,
             "Đơn " + order.getOrderCode() + " đã bị huỷ",
-            "Photographer đã huỷ đơn "
+            cancelledBy
+                + " đã huỷ đơn "
                 + order.getOrderCode()
                 + " tại Film Lab "
                 + lab.labName()
