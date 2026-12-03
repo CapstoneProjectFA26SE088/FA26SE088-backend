@@ -1201,6 +1201,7 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
    *       ORDER_STATUS_CONFLICT}.
    *   <li>Cuộn phải thuộc đơn và {@code RECEIVED}; khác → 404 {@code ORDER_ROLL_NOT_FOUND}.
    *   <li>BR-08: kiểm file, upload, số khung, giới hạn 100 ảnh do {@link ArchiveService}.
+   *   <li>BR-69: tên Photographer chủ đơn được truyền xuống để đóng watermark và metadata tác giả.
    * </ul>
    */
   @Override
@@ -1209,7 +1210,10 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
       Long ownerAccountId, Long orderId, Long rollId, List<MultipartFile> files) {
     ServiceOrder order = lockOrderInProcessing(ownerAccountId, orderId, "thêm ảnh xem trước");
     FilmRoll roll = requireReceivedRoll(order, rollId);
-    return archiveService.addPreviewScans(roll.getId(), files);
+    String photographerName =
+        userAccountService.getCurrentAccount(order.getPhotographerAccountId()).fullName();
+    return archiveService.addPreviewScans(
+        roll.getId(), files, photographerName == null ? "" : photographerName);
   }
 
   /**

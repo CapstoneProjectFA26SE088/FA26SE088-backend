@@ -33,6 +33,7 @@ import com.fa26se088.filmlink.service.machine.ScheduleChangeService;
 import com.fa26se088.filmlink.service.notification.NotificationService;
 import com.jayway.jsonpath.JsonPath;
 import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
@@ -48,6 +49,9 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
 import javax.imageio.ImageIO;
+import org.apache.commons.imaging.Imaging;
+import org.apache.commons.imaging.formats.jpeg.JpegImageMetadata;
+import org.apache.commons.imaging.formats.tiff.constants.TiffTagConstants;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -245,10 +249,11 @@ class ScanDeliveryIntegrationTest {
             .getResponse()
             .getContentAsString(StandardCharsets.UTF_8);
 
-    // Ảnh bìa = khung 1 của cuộn, tải được qua link ký, đúng nội dung.
+    // Ảnh bìa = khung 1 của cuộn, tải được qua link ký. BR-69: file đã đóng dấu nên khác byte
+    // gốc; checksum lưu là hash của file tải về.
     String coverUrl = JsonPath.read(list, "$.content[0].coverPreviewUrl");
     byte[] downloaded = download(coverUrl);
-    assertThat(downloaded).isEqualTo(firstPreview);
+    assertThat(downloaded).isNotEqualTo(firstPreview);
 
     long archiveRollId = ((Number) JsonPath.read(list, "$.content[0].archiveRollId")).longValue();
     String detail =
@@ -258,7 +263,7 @@ class ScanDeliveryIntegrationTest {
             .andExpect(jsonPath("$.previews[0].frameNumber").value(1))
             .andExpect(jsonPath("$.previews[0].widthPx").value(320))
             .andExpect(jsonPath("$.previews[0].heightPx").value(213))
-            .andExpect(jsonPath("$.previews[0].checksumSha256").value(sha256(firstPreview)))
+            .andExpect(jsonPath("$.previews[0].checksumSha256").value(sha256(downloaded)))
             .andExpect(jsonPath("$.fullResolutionLink", containsString("https://drive.example.com/roll-")))
             .andExpect(jsonPath("$.linkVerifiedAt", notNullValue()))
             .andExpect(jsonPath("$.orderCode").value(orderCode(orderId)))
@@ -267,6 +272,75 @@ class ScanDeliveryIntegrationTest {
             .getContentAsString(StandardCharsets.UTF_8);
     String lastUrl = JsonPath.read(detail, "$.previews[35].url");
     assertThat(download(lastUrl)).isNotEmpty();
+  }
+
+  /**
+   * TC-F15-04 (BR-69, F-15): đơn IN_PROCESSING của Photographer "Nguyễn An"; lab upload một JPG xem
+   * trước; Photographer tải ảnh từ archive. Kỳ vọng: có watermark nhìn thấy (góc dưới phải đổi),
+   * EXIF Artist/Copyright và XMP dc:creator/dc:rights mang tên Nguyễn An, SHA-256 đã lưu bằng hash
+   * của file tải về, có thời điểm upload.
+   */
+  @Test
+  @DisplayName(
+      "TC-F15-04 ảnh tải từ archive có watermark, metadata Nguyễn An, SHA-256 khớp, có thời điểm"
+          + " upload")
+  void tcF1504_previewCarriesCopyrightEvidence() throws Exception {
+    photographer.setFullName("Nguyễn An");
+    userAccountRepository.save(photographer);
+    long orderId = createOrderAtQc(photographer, 1);
+    assertThat(statusOf(orderId)).isEqualTo("IN_PROCESSING");
+    long rollId = rollIds(orderId).get(0);
+    byte[] original = grayJpeg(800, 600);
+
+    uploadScans(owner, orderId, rollId, List.of(original))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].createdAt", notNullValue()));
+    setLink(owner, orderId, rollId, "https://drive.example.com/an").andExpect(status().isOk());
+    deliver(owner, orderId).andExpect(status().isOk());
+
+    long archiveRollId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM archive_rolls WHERE film_roll_id = ?", Long.class, rollId);
+    String detail =
+        getArchiveRoll(photographer, archiveRollId)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.previews", hasSize(1)))
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+    String url = JsonPath.read(detail, "$.previews[0].url");
+    String checksum = JsonPath.read(detail, "$.previews[0].checksumSha256");
+    Object createdAt = JsonPath.read(detail, "$.previews[0].createdAt");
+    byte[] downloaded = download(url);
+
+    // SHA-256 đã lưu = hash của đúng file tải về; có thời điểm upload.
+    assertThat(checksum).isEqualTo(sha256(downloaded));
+    assertThat(createdAt).isNotNull();
+    assertThat(((Number) JsonPath.read(detail, "$.previews[0].sizeBytes")).intValue())
+        .isEqualTo(downloaded.length);
+
+    // Watermark nhìn thấy: góc dưới phải đổi rõ, kích thước giữ nguyên.
+    BufferedImage before = ImageIO.read(new ByteArrayInputStream(original));
+    BufferedImage after = ImageIO.read(new ByteArrayInputStream(downloaded));
+    assertThat(after.getWidth()).isEqualTo(800);
+    assertThat(after.getHeight()).isEqualTo(600);
+    assertThat(changedPixels(before, after, 400, 510, 800, 600)).isGreaterThan(500);
+
+    // EXIF + XMP tác giả, chuỗi có dấu.
+    String year = String.valueOf(java.time.Year.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh")));
+    JpegImageMetadata metadata = (JpegImageMetadata) Imaging.getMetadata(downloaded);
+    assertThat(
+            metadata.findExifValueWithExactMatch(TiffTagConstants.TIFF_TAG_ARTIST).getStringValue())
+        .isEqualTo("Nguyễn An");
+    assertThat(
+            metadata
+                .findExifValueWithExactMatch(TiffTagConstants.TIFF_TAG_COPYRIGHT)
+                .getStringValue())
+        .isEqualTo("© " + year + " Nguyễn An");
+    String xmp = Imaging.getXmpXml(downloaded);
+    assertThat(xmp)
+        .contains("<dc:creator><rdf:Seq><rdf:li>Nguyễn An</rdf:li></rdf:Seq></dc:creator>")
+        .contains("<rdf:li xml:lang=\"x-default\">© " + year + " Nguyễn An</rdf:li>");
   }
 
   /**
@@ -794,6 +868,39 @@ class ScanDeliveryIntegrationTest {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     ImageIO.write(image, format, out);
     return out.toByteArray();
+  }
+
+  /** JPEG một màu xám, để watermark hiện rõ khi so điểm ảnh. */
+  private static byte[] grayJpeg(int width, int height) throws IOException {
+    BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+    for (int y = 0; y < height; y++) {
+      for (int x = 0; x < width; x++) {
+        image.setRGB(x, y, 0x808080);
+      }
+    }
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    ImageIO.write(image, "jpg", out);
+    return out.toByteArray();
+  }
+
+  /** Số điểm ảnh lệch > 40 (tổng 3 kênh) trong vùng [x0, x1) × [y0, y1). */
+  private static int changedPixels(
+      BufferedImage before, BufferedImage after, int x0, int y0, int x1, int y1) {
+    int changed = 0;
+    for (int y = y0; y < y1; y++) {
+      for (int x = x0; x < x1; x++) {
+        int a = before.getRGB(x, y);
+        int b = after.getRGB(x, y);
+        int diff =
+            Math.abs(((a >> 16) & 0xFF) - ((b >> 16) & 0xFF))
+                + Math.abs(((a >> 8) & 0xFF) - ((b >> 8) & 0xFF))
+                + Math.abs((a & 0xFF) - (b & 0xFF));
+        if (diff > 40) {
+          changed++;
+        }
+      }
+    }
+    return changed;
   }
 
   private static String sha256(byte[] content) throws Exception {
