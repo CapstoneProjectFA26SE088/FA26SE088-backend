@@ -268,6 +268,32 @@ public class PaymentServiceImpl implements PaymentService {
 
   @Override
   @Transactional
+  public int expireStalePendingPayments() {
+    List<Payment> stale =
+        paymentRepository.findStalePendingForUpdate(
+            PaymentStatus.PENDING,
+            PaymentDirection.IN,
+            List.of(PaymentPurpose.ORDER_PAYMENT, PaymentPurpose.ORDER_TOP_UP),
+            clock.instant());
+    for (Payment p : stale) {
+      p.setStatus(PaymentStatus.EXPIRED);
+      p.setFailureReason("Link thanh toán đã hết hạn hiệu lực.");
+      Payment saved = paymentRepository.save(p);
+      auditLogService.recordSuccess(
+          new AuditEntry(
+              AuditAction.PAYMENT_EXPIRED,
+              AuditTargetType.PAYMENT,
+              saved.getId(),
+              "Hết hạn lượt thanh toán " + saved.getTransactionCode(),
+              Map.of("status", PaymentStatus.PENDING.name()),
+              Map.of("status", saved.getStatus().name())));
+    }
+    log.info("[PaymentService] Hết hạn {} lượt thanh toán chưa có IPN.", stale.size());
+    return stale.size();
+  }
+
+  @Override
+  @Transactional
   public void expirePendingSalePayments(Long consignmentSaleId, String reason) {
     for (Payment p : paymentRepository.findByConsignmentSaleId(consignmentSaleId)) {
       if (p.getStatus() != PaymentStatus.PENDING || p.getPurpose() != PaymentPurpose.SALE_PAYMENT) {

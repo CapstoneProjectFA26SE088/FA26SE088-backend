@@ -60,6 +60,13 @@ public interface PaymentService {
    */
   void expirePendingSalePayments(Long consignmentSaleId, String reason);
 
+  /**
+   * UC30, UH-18: lượt thu tiền {@code ORDER_PAYMENT} / {@code ORDER_TOP_UP} {@code PENDING} đã quá
+   * hạn link chuyển {@code EXPIRED}. Không huỷ đơn dịch vụ (khách vẫn tạo link mới được). {@code
+   * SALE_PAYMENT} do giao dịch ký gửi xử lý. Idempotent; trả số lượt đã chuyển.
+   */
+  int expireStalePendingPayments();
+
   /** UC30: tạo lại hoặc lấy lại link thanh toán VNPay cho đơn đang chờ thanh toán trực tuyến. */
   PaymentLink recreateOrderPaymentLink(
       Long serviceOrderId, AuthenticatedAccount currentAccount, String clientIp);
