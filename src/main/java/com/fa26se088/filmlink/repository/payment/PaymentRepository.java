@@ -35,6 +35,8 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
 
   List<Payment> findByServiceOrderId(Long serviceOrderId);
 
+  List<Payment> findByConsignmentSaleId(Long consignmentSaleId);
+
   /** Giao dịch PENDING còn hạn cùng đơn, mục đích và số tiền — để trả lại link cũ (UC30). */
   @Query(
       """

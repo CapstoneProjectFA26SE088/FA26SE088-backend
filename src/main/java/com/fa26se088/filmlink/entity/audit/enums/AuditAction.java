@@ -157,6 +157,7 @@ public enum AuditAction {
   PAYOUT_CREATED,
   PAYOUT_EXECUTED,
   PAYOUT_ACCOUNT_UPDATED,
+  PAYMENT_EXPIRED,
 
   // --- marketplace (consignment WF-05) ---
   CONSIGNMENT_SETTINGS_UPDATED,
@@ -169,6 +170,7 @@ public enum AuditAction {
   CONSIGNMENT_SALE_CREATED,
   CONSIGNMENT_SALE_PAID,
   CONSIGNMENT_SALE_COMPLETED,
+  CONSIGNMENT_SALE_EXPIRED,
 
   // --- ai ---
   /**

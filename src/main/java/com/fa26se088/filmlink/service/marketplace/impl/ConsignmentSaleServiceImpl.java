@@ -23,6 +23,7 @@ import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentHandoverMethod
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentItemStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentListingStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentPaymentMethod;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentSaleCancellationReason;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentSaleStatus;
 import com.fa26se088.filmlink.entity.masterdata.enums.SystemParameterKey;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
@@ -441,6 +442,51 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
         dueSales.size(),
         created);
     return created;
+  }
+
+  @Override
+  @Transactional
+  public int expireUnpaidSales() {
+    Instant now = clock.instant();
+    List<ConsignmentSale> overdue =
+        saleRepository.findOverdueForUpdate(ConsignmentSaleStatus.AWAITING_PAYMENT, now);
+    for (ConsignmentSale sale : overdue) {
+      sale.setStatus(ConsignmentSaleStatus.CANCELLED);
+      sale.setCancellationReason(ConsignmentSaleCancellationReason.PAYMENT_EXPIRED);
+      sale.setCancelledAt(now);
+      saleRepository.save(sale);
+
+      listingRepository
+          .findByIdForUpdate(sale.getConsignmentListingId())
+          .filter(listing -> listing.getStatus() == ConsignmentListingStatus.LOCKED)
+          .ifPresent(
+              listing -> {
+                listing.setStatus(ConsignmentListingStatus.ON_SALE);
+                listingRepository.save(listing);
+              });
+
+      paymentService.expirePendingSalePayments(sale.getId(), "Quá hạn thanh toán giao dịch ký gửi");
+
+      auditLogService.recordSuccess(
+          new AuditEntry(
+              AuditAction.CONSIGNMENT_SALE_EXPIRED,
+              AuditTargetType.CONSIGNMENT_SALE,
+              sale.getId(),
+              "Giao dịch ký gửi " + sale.getSaleCode() + " quá hạn thanh toán",
+              Map.of("status", ConsignmentSaleStatus.AWAITING_PAYMENT.name()),
+              Map.of(
+                  "status", ConsignmentSaleStatus.CANCELLED.name(),
+                  "cancellationReason", ConsignmentSaleCancellationReason.PAYMENT_EXPIRED.name())));
+
+      notificationService.notify(
+          sale.getBuyerAccountId(),
+          NotificationType.MARKETPLACE,
+          "Giao dịch " + sale.getSaleCode() + " đã hết hạn thanh toán",
+          "Bạn chưa thanh toán trong thời hạn nên giao dịch đã bị huỷ và sản phẩm được mở bán lại.",
+          null);
+    }
+    log.info("[ConsignmentSaleService] Hết hạn thanh toán {} giao dịch ký gửi.", overdue.size());
+    return overdue.size();
   }
 
   private ConsignmentSaleResponse buildExistingSaleResponse(

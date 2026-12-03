@@ -22,6 +22,7 @@ import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
 import com.fa26se088.filmlink.repository.account.UserAccountRepository;
 import com.fa26se088.filmlink.scheduler.PayoutGenerationJob;
 import com.fa26se088.filmlink.security.JwtTokenProvider;
+import com.fa26se088.filmlink.service.marketplace.ConsignmentSaleService;
 import com.fa26se088.filmlink.service.lab.impl.FilmLabFixture;
 import com.fa26se088.filmlink.service.notification.NotificationService;
 import com.jayway.jsonpath.JsonPath;
@@ -78,6 +79,7 @@ class ConsignmentMarketplaceIntegrationTest {
   @Autowired private TransactionTemplate transactionTemplate;
   @Autowired private StorageClient storageClient;
   @Autowired private PayoutGenerationJob payoutGenerationJob;
+  @Autowired private ConsignmentSaleService consignmentSaleService;
 
   @MockitoBean private NotificationService notificationService;
   @MockitoBean private PaymentGatewayClient paymentGatewayClient;
@@ -462,6 +464,96 @@ class ConsignmentMarketplaceIntegrationTest {
     assertThat(sellerPayout.get("status")).isEqualTo("PENDING");
     assertThat(((Number) sellerPayout.get("amount_vnd")).longValue()).isEqualTo(2_550_000L);
     assertThat(sellerPayout.get("bank_account_number")).isEqualTo("1903999888777");
+  }
+
+  @Test
+  @DisplayName("TC-F22-02, TC-SM16-04 không trả trong 15 phút thì sale huỷ, tin về ON_SALE")
+  void tcF2202_unpaidSaleExpires_listingBackOnSale() throws Exception {
+    long itemId = createInspectedItem();
+    long offerId =
+        ((Number)
+                JsonPath.read(
+                    offerPrice(itemId, 3_000_000L)
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(StandardCharsets.UTF_8),
+                    "$.id"))
+            .longValue();
+    mockMvc
+        .perform(
+            post("/api/v1/consignments/offers/" + offerId + "/accept")
+                .header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(status().isOk());
+    long listingId =
+        ((Number)
+                JsonPath.read(
+                    publishListing(itemId)
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(StandardCharsets.UTF_8),
+                    "$.id"))
+            .longValue();
+
+    String purchaseJson =
+        mockMvc
+            .perform(
+                post("/api/v1/consignment-listings/" + listingId + "/purchases")
+                    .header(HttpHeaders.AUTHORIZATION, bearer(buyer))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(
+                        """
+                        {
+                          "idempotencyKey": "%s",
+                          "paymentMethod": "ONLINE",
+                          "handoverMethod": "PICKUP_AT_LAB"
+                        }
+                        """
+                            .formatted(UUID.randomUUID())))
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+    long saleId = ((Number) JsonPath.read(purchaseJson, "$.id")).longValue();
+
+    // Chưa quá hạn: job không đổi gì.
+    consignmentSaleService.expireUnpaidSales();
+    assertThat(saleStatus(saleId)).isEqualTo("AWAITING_PAYMENT");
+
+    jdbcTemplate.update(
+        "UPDATE consignment_sales SET payment_due_at = ? WHERE id = ?",
+        Timestamp.from(Instant.now().minus(Duration.ofMinutes(1))),
+        saleId);
+
+    consignmentSaleService.expireUnpaidSales();
+
+    assertThat(saleStatus(saleId)).isEqualTo("CANCELLED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT cancellation_reason FROM consignment_sales WHERE id = ?",
+                String.class,
+                saleId))
+        .isEqualTo("PAYMENT_EXPIRED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM consignment_listings WHERE id = ?", String.class, listingId))
+        .isEqualTo("ON_SALE");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM payments WHERE consignment_sale_id = ?",
+                String.class,
+                saleId))
+        .isEqualTo("EXPIRED");
+
+    // Chạy lần hai: không đổi thêm.
+    assertThat(consignmentSaleService.expireUnpaidSales()).isZero();
+    assertThat(saleStatus(saleId)).isEqualTo("CANCELLED");
+  }
+
+  private String saleStatus(long saleId) {
+    return jdbcTemplate.queryForObject(
+        "SELECT status FROM consignment_sales WHERE id = ?", String.class, saleId);
   }
 
   private long createInspectedItem() throws Exception {

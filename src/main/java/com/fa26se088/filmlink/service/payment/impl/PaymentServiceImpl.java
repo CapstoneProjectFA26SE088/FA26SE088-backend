@@ -255,6 +255,27 @@ public class PaymentServiceImpl implements PaymentService {
 
   @Override
   @Transactional
+  public void expirePendingSalePayments(Long consignmentSaleId, String reason) {
+    for (Payment p : paymentRepository.findByConsignmentSaleId(consignmentSaleId)) {
+      if (p.getStatus() != PaymentStatus.PENDING || p.getPurpose() != PaymentPurpose.SALE_PAYMENT) {
+        continue;
+      }
+      p.setStatus(PaymentStatus.EXPIRED);
+      p.setFailureReason(reason);
+      Payment saved = paymentRepository.save(p);
+      auditLogService.recordSuccess(
+          new AuditEntry(
+              AuditAction.PAYMENT_EXPIRED,
+              AuditTargetType.PAYMENT,
+              saved.getId(),
+              "Hết hạn lượt thanh toán " + saved.getTransactionCode() + ": " + reason,
+              Map.of("status", PaymentStatus.PENDING.name()),
+              Map.of("status", saved.getStatus().name())));
+    }
+  }
+
+  @Override
+  @Transactional
   public PaymentLink recreateOrderPaymentLink(
       Long serviceOrderId, AuthenticatedAccount currentAccount, String clientIp) {
     if (currentAccount == null) {

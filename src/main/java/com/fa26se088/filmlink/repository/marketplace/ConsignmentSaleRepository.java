@@ -29,6 +29,14 @@ public interface ConsignmentSaleRepository extends JpaRepository<ConsignmentSale
   @Query("SELECT s FROM ConsignmentSale s WHERE s.id = :id")
   Optional<ConsignmentSale> findByIdForUpdate(@Param("id") Long id);
 
+  /** Giao dịch chưa thanh toán đã quá hạn thanh toán, khoá để cập nhật. */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query(
+      "SELECT s FROM ConsignmentSale s WHERE s.status = :status AND s.paymentDueAt < :now"
+          + " ORDER BY s.id")
+  List<ConsignmentSale> findOverdueForUpdate(
+      @Param("status") ConsignmentSaleStatus status, @Param("now") Instant now);
+
   /** Giao dịch đã bàn giao và hết thời gian yêu cầu trả hàng, chờ chi trả cho người bán. */
   List<ConsignmentSale> findByStatusAndReturnWindowEndsAtLessThanEqualOrderByIdAsc(
       ConsignmentSaleStatus status, Instant now);

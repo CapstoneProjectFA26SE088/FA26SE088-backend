@@ -43,6 +43,12 @@ public interface PaymentService {
   /** UC60: huỷ các giao dịch {@code PENDING} của đơn khi khách huỷ đơn {@code AWAITING_PAYMENT}. */
   void cancelPendingOrderPayments(Long serviceOrderId, String reason);
 
+  /**
+   * UC62: các khoản {@code SALE_PAYMENT} {@code PENDING} của giao dịch ký gửi chuyển sang {@code
+   * EXPIRED} khi giao dịch hết hạn thanh toán. Idempotent.
+   */
+  void expirePendingSalePayments(Long consignmentSaleId, String reason);
+
   /** UC30: tạo lại hoặc lấy lại link thanh toán VNPay cho đơn đang chờ thanh toán trực tuyến. */
   PaymentLink recreateOrderPaymentLink(
       Long serviceOrderId, AuthenticatedAccount currentAccount, String clientIp);
