@@ -1,5 +1,7 @@
 package com.fa26se088.filmlink.entity.order;
 
+import com.fa26se088.filmlink.dto.common.profile.ProfileSource;
+import com.fa26se088.filmlink.dto.common.profile.ScanProfile;
 import com.fa26se088.filmlink.entity.BaseEntity;
 import com.fa26se088.filmlink.entity.order.enums.FilmRollStatus;
 import jakarta.persistence.Column;
@@ -9,6 +11,8 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.Table;
 import lombok.Getter;
 import lombok.Setter;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 /**
  * Film Roll (ERD #18, UC20), bảng {@code film_rolls}. Đơn vị xếp lịch và đơn vị lưu trữ.
@@ -84,4 +88,17 @@ public class FilmRoll extends BaseEntity {
   /** Bắt buộc khi và chỉ khi {@code status = DAMAGED} ({@code ck_film_rolls_damage}). */
   @Column(name = "damage_note", length = 500)
   private String damageNote;
+
+  /**
+   * UC77, BR-71: giá trị scan Photographer đã xác nhận, <b>chép</b> lúc tạo đơn (jsonb); {@code
+   * null} = không dùng profile. Không ảnh hưởng giá (BR-63).
+   */
+  @JdbcTypeCode(SqlTypes.JSON)
+  @Column(name = "scan_profile")
+  private ScanProfile scanProfile;
+
+  /** BR-71: {@code null} khi và chỉ khi {@code scanProfile} null ({@code ck_film_rolls_scan_profile_pair}). */
+  @Enumerated(EnumType.STRING)
+  @Column(name = "scan_profile_source", length = 20)
+  private ProfileSource scanProfileSource;
 }

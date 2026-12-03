@@ -1,5 +1,6 @@
 package com.fa26se088.filmlink.entity.lab;
 
+import com.fa26se088.filmlink.dto.common.profile.ScanPrintProfile;
 import com.fa26se088.filmlink.entity.BaseEntity;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -7,6 +8,8 @@ import jakarta.persistence.Table;
 import java.math.BigDecimal;
 import lombok.Getter;
 import lombok.Setter;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 /**
  * Film Lab (ERD #8), bảng {@code film_labs}.
@@ -70,4 +73,12 @@ public class FilmLab extends BaseEntity {
   /** UC68 / UC69: số ngày làm việc cam kết cho đơn Express (1 hoặc 2); {@code null} = mặc định sàn. */
   @Column(name = "express_commitment_working_days")
   private Short expressCommitmentWorkingDays;
+
+  /**
+   * UC77, BR-71: profile scan + in mặc định (jsonb), dùng khi AI không khả dụng (MSG42); {@code
+   * null} = chưa đặt, dùng profile trung tính.
+   */
+  @JdbcTypeCode(SqlTypes.JSON)
+  @Column(name = "default_scan_print_profile")
+  private ScanPrintProfile defaultScanPrintProfile;
 }

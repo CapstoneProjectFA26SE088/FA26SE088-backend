@@ -54,6 +54,12 @@ public enum AuditAction {
   /** UC13, BR-63: Film Lab Owner thay bảng giá in; before/after ghi số khổ và số bậc giá. */
   LAB_PRINT_PRICES_UPDATED,
 
+  /**
+   * UC77, BR-71: Film Lab Owner đặt / thay profile scan + in mặc định; before/after ghi {@code
+   * profile}.
+   */
+  LAB_DEFAULT_PROFILE_UPDATED,
+
   // --- machine (UC68) ---
   /** UC68: Film Lab Owner khai báo máy tráng / máy scan mới; after ghi mã máy, loại máy, trạng thái. */
   MACHINE_CREATED,

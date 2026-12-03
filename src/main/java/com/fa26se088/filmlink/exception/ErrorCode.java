@@ -202,7 +202,12 @@ public enum ErrorCode {
   /** LLM API chưa cấu hình hoặc lỗi, với thao tác không có câu trả lời dự phòng (reindex). */
   AI_PROVIDER_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, null),
   /** UC19: session chatbot không tồn tại hoặc của người khác (không lộ session của người khác). */
-  AI_CHAT_SESSION_NOT_FOUND(HttpStatus.NOT_FOUND, null);
+  AI_CHAT_SESSION_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /**
+   * UC77, BR-71: mô tả màu mong muốn không nói về màu sắc / cảm giác ảnh (LLM trả {@code relevant =
+   * false}); Photographer cần viết lại.
+   */
+  AI_PROFILE_NOT_RELEVANT(HttpStatus.UNPROCESSABLE_CONTENT, null);
 
   private final HttpStatus httpStatus;
   private final String messageCode;

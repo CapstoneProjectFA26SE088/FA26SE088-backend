@@ -21,6 +21,8 @@ import java.util.UUID;
  * @param idempotencyKey NFR-REL-02: gửi lại cùng khoá thì trả đơn đã tạo, không tạo đơn mới
  * @param rolls 1–20 cuộn (UC20)
  * @param printLines BR-63: tối đa 20 dòng in; {@code null} hoặc rỗng = không in
+ * @param profile UC77, BR-71: profile scan + in đã xác nhận; {@code null} = không dùng profile. Báo
+ *     giá bỏ qua (BR-63)
  */
 public record CreateServiceOrderRequest(
     UUID idempotencyKey,
@@ -36,4 +38,5 @@ public record CreateServiceOrderRequest(
     Instant pickupWindowStartAt,
     Instant pickupWindowEndAt,
     @NotNull @Size(min = 1, max = 20) List<@NotNull @Valid FilmRollRequest> rolls,
-    @Size(max = 20) List<@NotNull @Valid PrintLineRequest> printLines) {}
+    @Size(max = 20) List<@NotNull @Valid PrintLineRequest> printLines,
+    @Valid ConfirmedProfileRequest profile) {}
