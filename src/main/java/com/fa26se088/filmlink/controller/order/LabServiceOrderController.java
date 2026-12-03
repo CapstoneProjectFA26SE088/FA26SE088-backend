@@ -69,8 +69,12 @@ public class LabServiceOrderController {
 
   @GetMapping("/{id}")
   @Operation(
-      summary = "Chi tiết đơn của lab mình: cuộn (kèm giá đã chụp) và Photographer",
-      description = "Đơn không tồn tại hoặc thuộc lab khác → 404 ORDER_NOT_FOUND.")
+      summary = "Chi tiết đơn của lab mình: cuộn, dòng in (kèm giá đã chụp) và Photographer",
+      description =
+          "Đơn không tồn tại hoặc thuộc lab khác → 404 ORDER_NOT_FOUND. printLines (BR-63): khổ,"
+              + " kích thước, số lượng, cuộn (null = in cả đơn), giá đã chụp, billable (false khi"
+              + " cuộn không nhận / hỏng, không tính vào finalTotalVnd); printSubtotalVnd = tổng"
+              + " dòng billable.")
   public LabServiceOrderResponse getMyOrder(
       @AuthenticationPrincipal AuthenticatedAccount account, @PathVariable Long id) {
     return labServiceOrderService.getMyOrder(account.id(), id);

@@ -43,6 +43,7 @@ import com.fa26se088.filmlink.exception.ErrorCode;
 import com.fa26se088.filmlink.mapper.order.ServiceOrderMapper;
 import com.fa26se088.filmlink.repository.order.FilmRollDamagePhotoRepository;
 import com.fa26se088.filmlink.repository.order.FilmRollRepository;
+import com.fa26se088.filmlink.repository.order.OrderPrintLineRepository;
 import com.fa26se088.filmlink.repository.order.ProcessingStageRecordRepository;
 import com.fa26se088.filmlink.repository.order.ServiceOrderRepository;
 import com.fa26se088.filmlink.service.account.UserAccountService;
@@ -54,6 +55,7 @@ import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.machine.CapacitySchedulingService;
 import com.fa26se088.filmlink.service.machine.ScheduleChangeService;
 import com.fa26se088.filmlink.service.masterdata.MasterdataService;
+import com.fa26se088.filmlink.service.masterdata.PrintSizeService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import com.fa26se088.filmlink.service.payment.CommissionService;
@@ -112,6 +114,8 @@ class Ord05ProcessingStageUnitTest {
   @Mock private StorageClient storageClient;
   @Mock private PaymentService paymentService;
   @Mock private CommissionService commissionService;
+  @Mock private OrderPrintLineRepository orderPrintLineRepository;
+  @Mock private PrintSizeService printSizeService;
 
   private final ServiceOrderMapper serviceOrderMapper = new ServiceOrderMapper();
   private final Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
@@ -138,6 +142,8 @@ class Ord05ProcessingStageUnitTest {
             archiveService,
             storageClient,
             paymentService,
+            orderPrintLineRepository,
+            printSizeService,
             clock);
     adminService =
         new AdminServiceOrderServiceImpl(
@@ -167,6 +173,8 @@ class Ord05ProcessingStageUnitTest {
             commissionService,
             paymentService,
             capacitySchedulingService,
+            orderPrintLineRepository,
+            printSizeService,
             clock);
   }
 

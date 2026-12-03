@@ -57,6 +57,7 @@ public class SecurityConfig {
     "/api/v1/film-formats",
     "/api/v1/service-types",
     "/api/v1/film-stocks",
+    "/api/v1/print-sizes",
     "/api/v1/public/lab-applications/**",
     "/api/v1/public/film-labs",
     "/api/v1/public/film-labs/*",

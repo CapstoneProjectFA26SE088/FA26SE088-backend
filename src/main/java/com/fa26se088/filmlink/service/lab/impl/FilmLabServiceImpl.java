@@ -11,12 +11,14 @@ import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabImageResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabProfileResponse;
 import com.fa26se088.filmlink.dto.lab.response.OrderingFilmLabResponse;
+import com.fa26se088.filmlink.dto.lab.response.PrintPriceTierResponse;
 import com.fa26se088.filmlink.dto.lab.response.ServicePackageResponse;
 import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
 import com.fa26se088.filmlink.entity.audit.enums.AuditTargetType;
 import com.fa26se088.filmlink.entity.lab.FilmLab;
 import com.fa26se088.filmlink.entity.lab.FilmLabImage;
 import com.fa26se088.filmlink.entity.lab.FilmLabOpeningHour;
+import com.fa26se088.filmlink.entity.lab.PrintPriceTier;
 import com.fa26se088.filmlink.entity.lab.ServicePackage;
 import com.fa26se088.filmlink.entity.lab.ServicePackageScanOption;
 import com.fa26se088.filmlink.exception.BusinessException;
@@ -26,6 +28,7 @@ import com.fa26se088.filmlink.mapper.lab.ServicePackageMapper;
 import com.fa26se088.filmlink.repository.lab.FilmLabImageRepository;
 import com.fa26se088.filmlink.repository.lab.FilmLabOpeningHourRepository;
 import com.fa26se088.filmlink.repository.lab.FilmLabRepository;
+import com.fa26se088.filmlink.repository.lab.PrintPriceTierRepository;
 import com.fa26se088.filmlink.repository.lab.ServicePackageRepository;
 import com.fa26se088.filmlink.repository.lab.ServicePackageScanOptionRepository;
 import com.fa26se088.filmlink.service.account.event.LabRegistrationApprovedEvent;
@@ -38,6 +41,7 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -80,6 +84,7 @@ public class FilmLabServiceImpl implements FilmLabService {
   private final FilmLabMapper filmLabMapper;
   private final ServicePackageScanOptionRepository scanOptionRepository;
   private final ServicePackageMapper servicePackageMapper;
+  private final PrintPriceTierRepository printPriceTierRepository;
 
   /**
    * BR-03: đơn đăng ký được duyệt thì tạo Film Lab, chưa nhận đơn ({@code is_accepting_orders =
@@ -313,6 +318,23 @@ public class FilmLabServiceImpl implements FilmLabService {
                     lab.getDistrict(),
                     lab.getProvince()))
         .toList();
+  }
+
+  /** UC20, BR-63: các bậc của mỗi khổ giữ thứ tự {@code minQuantity} tăng dần của query. */
+  @Override
+  @Transactional(readOnly = true)
+  public Map<Long, List<PrintPriceTierResponse>> getPrintPricesForOrdering(Long filmLabId) {
+    return printPriceTierRepository
+        .findByFilmLabIdOrderByPrintSizeIdAscMinQuantityAsc(filmLabId)
+        .stream()
+        .collect(
+            Collectors.groupingBy(
+                PrintPriceTier::getPrintSizeId,
+                LinkedHashMap::new,
+                Collectors.mapping(
+                    tier ->
+                        new PrintPriceTierResponse(tier.getMinQuantity(), tier.getUnitPriceVnd()),
+                    Collectors.toList())));
   }
 
   @Override

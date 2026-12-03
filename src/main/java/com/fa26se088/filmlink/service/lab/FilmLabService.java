@@ -7,9 +7,11 @@ import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabImageResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabProfileResponse;
 import com.fa26se088.filmlink.dto.lab.response.OrderingFilmLabResponse;
+import com.fa26se088.filmlink.dto.lab.response.PrintPriceTierResponse;
 import com.fa26se088.filmlink.dto.lab.response.ServicePackageResponse;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
@@ -72,4 +74,11 @@ public interface FilmLabService {
    * trong kết quả; thứ tự kết quả không xác định.
    */
   List<FilmLabBriefResponse> getLabBriefs(Collection<Long> filmLabIds);
+
+  /**
+   * UC20, BR-63: bảng giá in của lab cho domain order khi báo giá / tạo đơn ({@code printSizeId →}
+   * các bậc, {@code minQuantity} tăng dần). Lab không nhận in thì map rỗng. Không lọc trạng thái
+   * khổ in; bên gọi tự kiểm khổ còn ACTIVE.
+   */
+  Map<Long, List<PrintPriceTierResponse>> getPrintPricesForOrdering(Long filmLabId);
 }

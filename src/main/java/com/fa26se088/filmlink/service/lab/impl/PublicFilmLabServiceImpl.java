@@ -27,6 +27,7 @@ import com.fa26se088.filmlink.repository.lab.FilmLabRepository.PublicLabSearchRo
 import com.fa26se088.filmlink.repository.lab.ServicePackageRepository;
 import com.fa26se088.filmlink.repository.lab.ServicePackageScanOptionRepository;
 import com.fa26se088.filmlink.service.lab.FilmLabService;
+import com.fa26se088.filmlink.service.lab.PrintPriceService;
 import com.fa26se088.filmlink.service.lab.PublicFilmLabService;
 import com.fa26se088.filmlink.service.masterdata.MasterdataService;
 import java.net.URI;
@@ -60,6 +61,7 @@ public class PublicFilmLabServiceImpl implements PublicFilmLabService {
   private final StorageClient storageClient;
   private final FilmLabMapper filmLabMapper;
   private final ServicePackageMapper servicePackageMapper;
+  private final PrintPriceService printPriceService;
 
   /**
    * UC17, BR-34: lab khớp nếu có ít nhất một gói {@code ON_SALE} khớp <b>tất cả</b> bộ lọc đã gửi;
@@ -108,7 +110,7 @@ public class PublicFilmLabServiceImpl implements PublicFilmLabService {
    * UC05, BR-34: lab không bật nhận đơn hoặc chưa đủ điều kiện nhận đơn thì trả {@code
    * LAB_NOT_FOUND} như lab không tồn tại. Bảng giá chỉ gồm gói {@code ON_SALE} có master data còn
    * ACTIVE (BR-16), rẻ trước; lab không còn gói nào như vậy cũng trả {@code LAB_NOT_FOUND} (khớp
-   * kết quả tìm kiếm). Ảnh kèm link ký có hạn (NFR-PRI-02).
+   * kết quả tìm kiếm). Ảnh kèm link ký có hạn (NFR-PRI-02). BR-63: kèm bảng giá in (khổ ACTIVE).
    */
   @Override
   @Transactional(readOnly = true)
@@ -134,7 +136,8 @@ public class PublicFilmLabServiceImpl implements PublicFilmLabService {
         lab,
         filmLabOpeningHourRepository.findByFilmLabIdOrderByDayOfWeek(lab.getId()),
         images,
-        packages);
+        packages,
+        printPriceService.getPublicPrintPrices(lab.getId()));
   }
 
   /**

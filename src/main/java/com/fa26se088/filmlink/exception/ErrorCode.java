@@ -74,6 +74,10 @@ public enum ErrorCode {
   LAB_PACKAGE_MASTERDATA_INACTIVE(HttpStatus.UNPROCESSABLE_CONTENT, null),
   /** UC13: mức scan bị bỏ khi sửa gói đang được {@code film_rolls} tham chiếu; nên ngừng bán gói. */
   LAB_SCAN_OPTION_IN_USE(HttpStatus.CONFLICT, null),
+  /** UC13, BR-63: khổ in trong bảng giá in không tồn tại hoặc không còn ACTIVE (BR-16). */
+  LAB_PRINT_SIZE_NOT_ACTIVE(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** UC13, BR-63: một khổ in trong bảng giá thiếu bậc giá cho số lượng từ 1 tấm. */
+  LAB_PRINT_PRICE_BASE_TIER_MISSING(HttpStatus.UNPROCESSABLE_CONTENT, null),
 
   // --- machine (UC68, BR-57, BR-58) ---
   /** Máy không tồn tại hoặc thuộc lab khác (không lộ id máy của lab khác). */
@@ -114,6 +118,8 @@ public enum ErrorCode {
   ORDER_STAGE_OUT_OF_ORDER(HttpStatus.UNPROCESSABLE_CONTENT, null),
   /** UC26: cuộn không thuộc đơn, hoặc không ở trạng thái RECEIVED (không lộ cuộn của đơn khác). */
   ORDER_ROLL_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** UC20, BR-63: khổ in không còn ACTIVE hoặc Film Lab không có giá in cho khổ đó. */
+  ORDER_PRINT_SIZE_NOT_OFFERED(HttpStatus.UNPROCESSABLE_CONTENT, null),
 
   // --- archive ---
   /** UC26: link file gốc không truy cập được (không trả 2xx, quá thời gian, host nội bộ). */

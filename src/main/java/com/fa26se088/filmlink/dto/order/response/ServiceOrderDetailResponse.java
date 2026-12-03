@@ -26,6 +26,8 @@ import java.util.List;
  * @param payment thông tin thanh toán; hiện luôn {@code null} (chờ contract thanh toán, FA26-157)
  * @param filmReturnPending BR-25: {@code true} khi đơn đã huỷ sau khi lab nhận phim và lab chưa ghi
  *     nhận trả phim cho khách
+ * @param printLines BR-63: các dòng in (giá đã chụp), kèm cờ {@code billable}
+ * @param printSubtotalVnd BR-63: tổng tiền các dòng in có {@code billable = true}
  */
 public record ServiceOrderDetailResponse(
     Long id,
@@ -59,4 +61,6 @@ public record ServiceOrderDetailResponse(
     List<OrderFilmHandoverResponse> handovers,
     Object payment,
     Instant createdAt,
-    boolean filmReturnPending) {}
+    boolean filmReturnPending,
+    List<OrderPrintLineResponse> printLines,
+    long printSubtotalVnd) {}

@@ -6,20 +6,25 @@ import com.fa26se088.filmlink.dto.common.PageResponse;
 import com.fa26se088.filmlink.dto.delivery.response.FilmHandoverResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
 import com.fa26se088.filmlink.dto.lab.response.OrderingFilmLabResponse;
+import com.fa26se088.filmlink.dto.lab.response.PrintPriceTierResponse;
 import com.fa26se088.filmlink.dto.lab.response.ServicePackageResponse;
 import com.fa26se088.filmlink.dto.lab.response.ServicePackageScanOptionResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.FilmFormatResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.FilmProcessResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.FilmStockResponse;
+import com.fa26se088.filmlink.dto.masterdata.response.PrintSizeResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.ServiceTypeResponse;
 import com.fa26se088.filmlink.dto.order.request.AnswerScheduleChangeRequest;
 import com.fa26se088.filmlink.dto.order.request.CancelServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.request.CreateServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.request.FilmRollRequest;
+import com.fa26se088.filmlink.dto.order.request.PrintLineRequest;
 import com.fa26se088.filmlink.dto.order.request.SearchServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.response.CancellationQuoteResponse;
 import com.fa26se088.filmlink.dto.order.response.FilmRollDamagePhotoResponse;
 import com.fa26se088.filmlink.dto.order.response.FilmRollQuoteResponse;
+import com.fa26se088.filmlink.dto.order.response.OrderPrintLineResponse;
+import com.fa26se088.filmlink.dto.order.response.PrintLineQuoteResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderCreationResult;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderDetailResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderQuoteResponse;
@@ -30,10 +35,12 @@ import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
 import com.fa26se088.filmlink.entity.audit.enums.AuditTargetType;
 import com.fa26se088.filmlink.entity.lab.enums.ServicePackageStatus;
 import com.fa26se088.filmlink.entity.machine.enums.ServiceTier;
+import com.fa26se088.filmlink.entity.masterdata.enums.CatalogStatus;
 import com.fa26se088.filmlink.entity.masterdata.enums.SystemParameterKey;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.entity.order.FilmRoll;
 import com.fa26se088.filmlink.entity.order.FilmRollDamagePhoto;
+import com.fa26se088.filmlink.entity.order.OrderPrintLine;
 import com.fa26se088.filmlink.entity.order.ServiceOrder;
 import com.fa26se088.filmlink.entity.order.enums.FilmHandoverMethod;
 import com.fa26se088.filmlink.entity.order.enums.FilmRollStatus;
@@ -48,6 +55,7 @@ import com.fa26se088.filmlink.mapper.order.ServiceOrderMapper;
 import com.fa26se088.filmlink.repository.order.FilmRollDamagePhotoRepository;
 import com.fa26se088.filmlink.repository.order.FilmRollRepository;
 import com.fa26se088.filmlink.repository.order.FilmRollRepository.RollCountRow;
+import com.fa26se088.filmlink.repository.order.OrderPrintLineRepository;
 import com.fa26se088.filmlink.repository.order.ProcessingStageRecordRepository;
 import com.fa26se088.filmlink.repository.order.ServiceOrderRepository;
 import com.fa26se088.filmlink.service.archive.ArchiveService;
@@ -59,6 +67,7 @@ import com.fa26se088.filmlink.service.machine.ScheduleChangeService;
 import com.fa26se088.filmlink.service.machine.event.PromisedDateChangedEvent;
 import com.fa26se088.filmlink.service.machine.event.ScheduleChangeCancelledEvent;
 import com.fa26se088.filmlink.service.masterdata.MasterdataService;
+import com.fa26se088.filmlink.service.masterdata.PrintSizeService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import com.fa26se088.filmlink.service.order.DigitalFilmArchiveService;
@@ -117,6 +126,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
       DateTimeFormatter.ofPattern("HH:mm dd/MM/yyyy");
   private static final String ERRORS = "errors";
   private static final String ROLLS = "rolls";
+  private static final String PRINT_LINES = "printLines";
 
   /** UC72: lựa chọn Chuyển lab; giá trị của {@code schedule_changes.customer_choice}. */
   static final String SCHEDULE_CHANGE_TRANSFER = "TRANSFER";
@@ -193,11 +203,14 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
   private final CommissionService commissionService;
   private final PaymentService paymentService;
   private final CapacitySchedulingService capacitySchedulingService;
+  private final OrderPrintLineRepository orderPrintLineRepository;
+  private final PrintSizeService printSizeService;
   private final Clock clock;
 
   /**
    * UC20: cùng các rule như khi tạo đơn (xem {@link #create}), không ghi DB. Giá theo Report 4
-   * §3.5; {@code expectedReturnAt} tính từ thời điểm báo giá.
+   * §3.5; {@code expectedReturnAt} tính từ thời điểm báo giá. BR-63: kèm các dòng in và {@code
+   * printSubtotalVnd}; {@code subtotalVnd} vẫn chỉ là tiền cuộn.
    */
   @Override
   @Transactional(readOnly = true)
@@ -226,7 +239,20 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
         pricing.expressSurchargeVnd(),
         pricing.deliveryFeeVnd(),
         pricing.estimatedTotalVnd(),
-        pricing.expectedReturnAt());
+        pricing.expectedReturnAt(),
+        pricing.printLines().stream()
+            .map(
+                line ->
+                    new PrintLineQuoteResponse(
+                        line.size().id(),
+                        line.size().code(),
+                        line.size().displayName(),
+                        line.quantity(),
+                        line.rollSequence(),
+                        line.unitPriceVnd(),
+                        line.amountVnd()))
+            .toList(),
+        pricing.printSubtotalVnd());
   }
 
   /**
@@ -244,8 +270,9 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
    *   <li>BR-09: COD không đi với SELF_DROP_OFF; giai đoạn này COD, EXPRESS, PARCEL_SHIPPING đều bị
    *       từ chối 422 "chưa hỗ trợ". PICKUP bắt buộc địa chỉ, quận, tỉnh, số điện thoại và khung giờ
    *       lấy {@code start < end} (400); phí giao phim = 0.
-   *   <li>Report 4 §3.5: giá cuộn chụp vào {@code film_rolls}; {@code estimated_total_vnd} = Σ giá
-   *       cuộn. BR-60: {@code expected_return_at} = now + số ngày trả lớn nhất trong các gói.
+   *   <li>Report 4 §3.5: giá cuộn chụp vào {@code film_rolls}; BR-63: giá in chụp vào {@code
+   *       order_print_lines} ({@code film_roll_id} = cuộn theo {@code rollSequence}, hoặc {@code
+   *       null} khi in cả đơn); {@code estimated_total_vnd} = Σ giá cuộn + Σ tiền in. BR-60: {@code expected_return_at} = now + số ngày trả lớn nhất trong các gói.
    *   <li>BR-17: ONLINE → {@code AWAITING_PAYMENT}; PAY_AT_LAB → {@code AWAITING_LAB_CONFIRMATION},
    *       {@code lab_response_due_at = now + LAB_RESPONSE_LIMIT_HOURS}, báo chủ lab.
    *   <li>BR-32: ghi audit log.
@@ -309,6 +336,14 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     }
     filmRollRepository.saveAllAndFlush(rolls);
 
+    List<OrderPrintLine> printLines = new ArrayList<>(pricing.printLines().size());
+    for (PricedPrintLine priced : pricing.printLines()) {
+      printLines.add(toOrderPrintLine(order.getId(), priced, rolls));
+    }
+    if (!printLines.isEmpty()) {
+      orderPrintLineRepository.saveAllAndFlush(printLines);
+    }
+
     Map<String, Object> after = new LinkedHashMap<>();
     after.put("orderCode", order.getOrderCode());
     after.put("filmLabId", order.getFilmLabId());
@@ -316,6 +351,8 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     after.put("paymentMethod", order.getPaymentMethod().name());
     after.put("estimatedTotalVnd", order.getEstimatedTotalVnd());
     after.put("rollCount", rolls.size());
+    after.put("printLineCount", printLines.size());
+    after.put("printSubtotalVnd", pricing.printSubtotalVnd());
     auditLogService.recordSuccess(
         new AuditEntry(
             AuditAction.ORDER_CREATED,
@@ -404,7 +441,96 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
       maxTurnaroundDays = Math.max(maxTurnaroundDays, servicePackage.turnaroundDays());
     }
     Instant expectedReturnAt = now.plus(Duration.ofDays(maxTurnaroundDays));
-    return new Pricing(lab, priced, subtotal, expectedReturnAt);
+    List<PricedPrintLine> printLines =
+        pricePrintLines(lab.id(), request.printLines(), request.rolls().size());
+    long printSubtotal = printLines.stream().mapToLong(PricedPrintLine::amountVnd).sum();
+    return new Pricing(lab, priced, subtotal, expectedReturnAt, printLines, printSubtotal);
+  }
+
+  /**
+   * UC20, BR-63: kiểm và tính giá các dòng in; không ghi DB.
+   *
+   * <ul>
+   *   <li>{@code rollSequence} lớn hơn số cuộn → 400, field {@code printLines[i].rollSequence}.
+   *   <li>BR-16: khổ in không còn ACTIVE, hoặc lab không có giá cho khổ đó → 422 {@code
+   *       ORDER_PRINT_SIZE_NOT_OFFERED}, field {@code printLines[i].printSizeId}.
+   *   <li>BR-63: đơn giá = bậc có {@code minQuantity} lớn nhất ≤ {@code quantity}; {@code amount =
+   *       quantity × unitPrice}.
+   * </ul>
+   *
+   * <p>Khổ in và bảng giá in mỗi thứ đọc một lần (qua masterdata và lab, R4), chỉ khi có dòng in.
+   */
+  private List<PricedPrintLine> pricePrintLines(
+      Long filmLabId, List<PrintLineRequest> requests, int rollCount) {
+    if (requests == null || requests.isEmpty()) {
+      return List.of();
+    }
+    for (int i = 0; i < requests.size(); i++) {
+      Short rollSequence = requests.get(i).rollSequence();
+      if (rollSequence != null && rollSequence > rollCount) {
+        throw fieldError(
+            PRINT_LINES + "[" + i + "].rollSequence",
+            "Cuộn thứ " + rollSequence + " không có trong đơn (đơn có " + rollCount + " cuộn).");
+      }
+    }
+    Map<Long, PrintSizeResponse> sizes =
+        printSizeService
+            .getPrintSizes(requests.stream().map(PrintLineRequest::printSizeId).distinct().toList())
+            .stream()
+            .collect(Collectors.toMap(PrintSizeResponse::id, Function.identity()));
+    Map<Long, List<PrintPriceTierResponse>> prices =
+        filmLabService.getPrintPricesForOrdering(filmLabId);
+
+    List<PricedPrintLine> priced = new ArrayList<>(requests.size());
+    for (int i = 0; i < requests.size(); i++) {
+      PrintLineRequest line = requests.get(i);
+      PrintSizeResponse size = sizes.get(line.printSizeId());
+      PrintPriceTierResponse tier =
+          size == null || size.status() != CatalogStatus.ACTIVE
+              ? null
+              : applicableTier(prices.get(line.printSizeId()), line.quantity());
+      if (tier == null) {
+        throw rollError(
+            ErrorCode.ORDER_PRINT_SIZE_NOT_OFFERED,
+            PRINT_LINES + "[" + i + "].printSizeId",
+            "Film Lab không nhận in khổ "
+                + (size == null ? "đã chọn" : size.displayName())
+                + ".");
+      }
+      priced.add(
+          new PricedPrintLine(size, line.quantity(), line.rollSequence(), tier.unitPriceVnd()));
+    }
+    return priced;
+  }
+
+  /** BR-63: bậc có {@code minQuantity} lớn nhất ≤ {@code quantity}; không có thì {@code null}. */
+  private static PrintPriceTierResponse applicableTier(
+      List<PrintPriceTierResponse> tiers, short quantity) {
+    if (tiers == null) {
+      return null;
+    }
+    PrintPriceTierResponse applicable = null;
+    for (PrintPriceTierResponse tier : tiers) {
+      if (tier.minQuantity() <= quantity
+          && (applicable == null || tier.minQuantity() > applicable.minQuantity())) {
+        applicable = tier;
+      }
+    }
+    return applicable;
+  }
+
+  /** BR-63: bản chụp giá in; {@code rolls} đã lưu, theo thứ tự {@code rollSequence}. */
+  private static OrderPrintLine toOrderPrintLine(
+      Long serviceOrderId, PricedPrintLine priced, List<FilmRoll> rolls) {
+    OrderPrintLine line = new OrderPrintLine();
+    line.setServiceOrderId(serviceOrderId);
+    line.setFilmRollId(
+        priced.rollSequence() == null ? null : rolls.get(priced.rollSequence() - 1).getId());
+    line.setPrintSizeId(priced.size().id());
+    line.setQuantity(priced.quantity());
+    line.setUnitPriceVnd(priced.unitPriceVnd());
+    line.setAmountVnd(priced.amountVnd());
+    return line;
   }
 
   /** Giai đoạn này chỉ STANDARD, SELF_DROP_OFF / PICKUP, ONLINE / PAY_AT_LAB (SPEC-01 T-04). */
@@ -1151,6 +1277,8 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     Object payment = paymentService.getOrderPaymentSummary(order.getId(), "127.0.0.1");
     List<FilmRoll> rolls =
         filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(order.getId());
+    List<OrderPrintLine> printLines =
+        orderPrintLineRepository.findByServiceOrderIdOrderByIdAsc(order.getId());
     return serviceOrderMapper.toDetailResponse(
         order,
         lab,
@@ -1161,7 +1289,24 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
         loadDamagePhotos(rolls),
         archiveRollIds(order, rolls),
         payment,
-        filmReturnPending);
+        filmReturnPending,
+        printLineResponses(printLines, rolls),
+        OrderPriceCalculator.billablePrintSubtotal(printLines, rolls));
+  }
+
+  /** BR-63: dòng in kèm tên khổ (đọc gộp một lần qua masterdata) và cờ {@code billable}. */
+  private List<OrderPrintLineResponse> printLineResponses(
+      List<OrderPrintLine> printLines, List<FilmRoll> rolls) {
+    if (printLines.isEmpty()) {
+      return List.of();
+    }
+    Map<Long, PrintSizeResponse> sizes =
+        printSizeService
+            .getPrintSizes(
+                printLines.stream().map(OrderPrintLine::getPrintSizeId).distinct().toList())
+            .stream()
+            .collect(Collectors.toMap(PrintSizeResponse::id, Function.identity()));
+    return OrderPriceCalculator.printLineResponses(printLines, rolls, sizes, serviceOrderMapper);
   }
 
   private Map<Long, List<FilmRollDamagePhotoResponse>> loadDamagePhotos(List<FilmRoll> rolls) {
@@ -1443,12 +1588,26 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     }
   }
 
-  /** Giá cả đơn. Giai đoạn này phụ phí Express và phí giao phim luôn 0. */
+  /** BR-63: một dòng in đã kiểm rule và tính giá. */
+  private record PricedPrintLine(
+      PrintSizeResponse size, short quantity, Short rollSequence, long unitPriceVnd) {
+
+    long amountVnd() {
+      return quantity * unitPriceVnd;
+    }
+  }
+
+  /**
+   * Giá cả đơn. Giai đoạn này phụ phí Express và phí giao phim luôn 0. {@code subtotalVnd} là tiền
+   * cuộn; {@code printSubtotalVnd} là tiền in (BR-63).
+   */
   private record Pricing(
       OrderingFilmLabResponse lab,
       List<PricedRoll> rolls,
       long subtotalVnd,
-      Instant expectedReturnAt) {
+      Instant expectedReturnAt,
+      List<PricedPrintLine> printLines,
+      long printSubtotalVnd) {
 
     long expressSurchargeVnd() {
       return 0;
@@ -1459,7 +1618,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     }
 
     long estimatedTotalVnd() {
-      return subtotalVnd + expressSurchargeVnd() + deliveryFeeVnd();
+      return subtotalVnd + printSubtotalVnd + expressSurchargeVnd() + deliveryFeeVnd();
     }
   }
 

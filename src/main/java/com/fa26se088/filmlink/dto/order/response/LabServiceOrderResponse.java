@@ -25,6 +25,9 @@ import java.util.List;
  * <p>{@code filmReturnPending} (BR-25): {@code true} khi đơn đã huỷ sau khi lab nhận phim và lab
  * chưa ghi nhận trả phim cho khách ({@code POST /api/v1/lab/orders/{id}/film-return}).
  *
+ * <p>{@code printLines} (BR-63): các dòng in (giá đã chụp, cờ {@code billable}); {@code
+ * printSubtotalVnd} = tổng tiền các dòng {@code billable}.
+ *
  * <p>Chưa có shipment, thanh toán (task sau).
  */
 public record LabServiceOrderResponse(
@@ -60,4 +63,6 @@ public record LabServiceOrderResponse(
     List<FilmHandoverResponse> handovers,
     List<ProcessingStageRecordResponse> stages,
     Instant createdAt,
-    boolean filmReturnPending) {}
+    boolean filmReturnPending,
+    List<OrderPrintLineResponse> printLines,
+    long printSubtotalVnd) {}

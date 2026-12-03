@@ -16,6 +16,7 @@ import com.fa26se088.filmlink.dto.delivery.response.FilmHandoverResponse;
 import com.fa26se088.filmlink.dto.machine.CapacityProposal;
 import com.fa26se088.filmlink.dto.machine.CapacityRequest;
 import com.fa26se088.filmlink.dto.machine.RollGroup;
+import com.fa26se088.filmlink.dto.masterdata.response.PrintSizeResponse;
 import com.fa26se088.filmlink.dto.order.request.ConfirmFilmReceiptRequest;
 import com.fa26se088.filmlink.dto.order.request.ConfirmScheduleRequest;
 import com.fa26se088.filmlink.dto.order.request.FilmRollReceiptRequest;
@@ -29,6 +30,7 @@ import com.fa26se088.filmlink.dto.order.response.FilmRollResponse;
 import com.fa26se088.filmlink.dto.order.response.LabServiceOrderResponse;
 import com.fa26se088.filmlink.dto.order.response.LabServiceOrderSummaryResponse;
 import com.fa26se088.filmlink.dto.order.response.OrderPhotographerResponse;
+import com.fa26se088.filmlink.dto.order.response.OrderPrintLineResponse;
 import com.fa26se088.filmlink.dto.order.response.ScheduleAllocationResponse;
 import com.fa26se088.filmlink.dto.order.response.ScheduleProposalResponse;
 import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
@@ -38,6 +40,7 @@ import com.fa26se088.filmlink.entity.lab.FilmLab;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.entity.order.FilmRoll;
 import com.fa26se088.filmlink.entity.order.FilmRollDamagePhoto;
+import com.fa26se088.filmlink.entity.order.OrderPrintLine;
 import com.fa26se088.filmlink.entity.order.ProcessingStageRecord;
 import com.fa26se088.filmlink.entity.order.ServiceOrder;
 import com.fa26se088.filmlink.entity.order.enums.FilmHandoverMethod;
@@ -51,6 +54,7 @@ import com.fa26se088.filmlink.mapper.order.ServiceOrderMapper;
 import com.fa26se088.filmlink.repository.order.FilmRollDamagePhotoRepository;
 import com.fa26se088.filmlink.repository.order.FilmRollRepository;
 import com.fa26se088.filmlink.repository.order.FilmRollRepository.RollCountRow;
+import com.fa26se088.filmlink.repository.order.OrderPrintLineRepository;
 import com.fa26se088.filmlink.repository.order.ProcessingStageRecordRepository;
 import com.fa26se088.filmlink.repository.order.ServiceOrderRepository;
 import com.fa26se088.filmlink.service.account.UserAccountService;
@@ -59,6 +63,7 @@ import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.delivery.FilmHandoverService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.machine.CapacitySchedulingService;
+import com.fa26se088.filmlink.service.masterdata.PrintSizeService;
 import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import com.fa26se088.filmlink.service.order.LabServiceOrderService;
 import com.fa26se088.filmlink.service.payment.PaymentService;
@@ -126,6 +131,8 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
   private final ArchiveService archiveService;
   private final StorageClient storageClient;
   private final PaymentService paymentService;
+  private final OrderPrintLineRepository orderPrintLineRepository;
+  private final PrintSizeService printSizeService;
   private final Clock clock;
 
   /**
@@ -521,7 +528,8 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
    * UC24, BR-26: Film Lab Owner ghi nhận một cuộn phim {@code RECEIVED} bị hỏng khi xử lý kèm 1–10
    * ảnh bằng chứng → cuộn chuyển {@code DAMAGED}, miễn phí cuộn hỏng, tính lại {@code
    * final_total_vnd}, hoàn tiền chênh lệch nếu khách đã thanh toán online dư, ghi audit và báo
-   * Photographer.
+   * Photographer. BR-63: giá chốt tính lại bằng {@link OrderPriceCalculator#finalTotal}; dòng in
+   * của cuộn hỏng không tính tiền, dòng in cả đơn chỉ còn tính khi còn cuộn RECEIVED.
    */
   @Override
   @Transactional
@@ -604,11 +612,11 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
 
     long previousFinalTotal =
         order.getFinalTotalVnd() != null ? order.getFinalTotalVnd() : order.getEstimatedTotalVnd();
+    // BR-26, BR-63: cuộn hỏng và dòng in của cuộn đó không tính tiền (dòng in không bị xoá).
     long newFinalTotal =
-        filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(order.getId()).stream()
-            .filter(r -> r.getStatus() == FilmRollStatus.RECEIVED)
-            .mapToLong(LabServiceOrderServiceImpl::rollPrice)
-            .sum();
+        OrderPriceCalculator.finalTotal(
+            filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(order.getId()),
+            orderPrintLineRepository.findByServiceOrderIdOrderByIdAsc(order.getId()));
     order.setFinalTotalVnd(newFinalTotal);
     order.setPriceLockedAt(clock.instant());
     try {
@@ -897,7 +905,8 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
    *       thực hiện = chủ lab). Ảnh chỉ được upload sau khi mọi rule trên đã qua.
    *   <li>UC23: cuộn → {@code RECEIVED} / {@code NOT_RECEIVED}. Giá chốt = Σ ({@code
    *       unit_price_vnd + scan_option_price_vnd + push_pull_surcharge_vnd +
-   *       express_surcharge_vnd}) của cuộn {@code RECEIVED}, theo giá đã chụp lúc tạo đơn (không
+   *       express_surcharge_vnd}) của cuộn {@code RECEIVED} + tiền in (BR-63, {@link
+   *       OrderPriceCalculator#finalTotal}), theo giá đã chụp lúc tạo đơn (không
    *       đọc lại bảng giá); ghi {@code final_total_vnd}, {@code price_locked_at = now} ({@code
    *       ck_service_orders_price_lock}). Đơn PAY_AT_LAB: giá chốt là số Photographer trả tại lab.
    *   <li>Trạng thái → {@code AWAITING_MACHINE_ASSIGNMENT}; báo Photographer số cuộn nhận / khai
@@ -950,14 +959,13 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
           Map.of("field", "photos", "min", MIN_HANDOVER_PHOTOS, "max", MAX_HANDOVER_PHOTOS));
     }
 
-    long finalTotal = 0;
     for (FilmRoll roll : rolls) {
       boolean received = receivedByRollId.get(roll.getId());
       roll.setStatus(received ? FilmRollStatus.RECEIVED : FilmRollStatus.NOT_RECEIVED);
-      if (received) {
-        finalTotal += rollPrice(roll);
-      }
     }
+    long finalTotal =
+        OrderPriceCalculator.finalTotal(
+            rolls, orderPrintLineRepository.findByServiceOrderIdOrderByIdAsc(order.getId()));
     filmRollRepository.saveAll(rolls);
     order.setFinalTotalVnd(finalTotal);
     order.setPriceLockedAt(clock.instant());
@@ -1060,14 +1068,6 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
         properties);
   }
 
-  /** UC23: giá một cuộn theo các giá đã chụp lúc tạo đơn. */
-  private static long rollPrice(FilmRoll roll) {
-    return roll.getUnitPriceVnd()
-        + roll.getScanOptionPriceVnd()
-        + roll.getPushPullSurchargeVnd()
-        + roll.getExpressSurchargeVnd();
-  }
-
   private static String joinIds(Set<Long> ids) {
     return ids.stream().map(String::valueOf).collect(Collectors.joining(", "));
   }
@@ -1146,7 +1146,8 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
   /**
    * Photographer đọc qua {@link UserAccountService} (không inject repository của account, R4).
    *
-   * Bàn giao phim đọc qua {@link FilmHandoverService} (không inject repository của delivery).
+   * Bàn giao phim đọc qua {@link FilmHandoverService} (không inject repository của delivery). Dòng
+   * in (BR-63) đọc tên khổ qua {@link PrintSizeService}.
    *
    * <p>TODO: shipment, thanh toán khi các contract tương ứng lên dev.
    */
@@ -1156,6 +1157,8 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     List<FilmRoll> rolls =
         filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(order.getId());
     List<FilmHandoverResponse> handovers = filmHandoverService.getByServiceOrderId(order.getId());
+    List<OrderPrintLine> printLines =
+        orderPrintLineRepository.findByServiceOrderIdOrderByIdAsc(order.getId());
     return serviceOrderMapper.toLabResponse(
         order,
         rolls,
@@ -1165,7 +1168,24 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
             order.getId()),
         archiveService.getScanStatuses(rolls.stream().map(FilmRoll::getId).toList()),
         loadDamagePhotos(rolls),
-        CancelledOrderFilmReturn.isPending(order, handovers));
+        CancelledOrderFilmReturn.isPending(order, handovers),
+        printLineResponses(printLines, rolls),
+        OrderPriceCalculator.billablePrintSubtotal(printLines, rolls));
+  }
+
+  /** BR-63: dòng in kèm tên khổ (đọc gộp một lần qua masterdata) và cờ {@code billable}. */
+  private List<OrderPrintLineResponse> printLineResponses(
+      List<OrderPrintLine> printLines, List<FilmRoll> rolls) {
+    if (printLines.isEmpty()) {
+      return List.of();
+    }
+    Map<Long, PrintSizeResponse> sizes =
+        printSizeService
+            .getPrintSizes(
+                printLines.stream().map(OrderPrintLine::getPrintSizeId).distinct().toList())
+            .stream()
+            .collect(Collectors.toMap(PrintSizeResponse::id, size -> size));
+    return OrderPriceCalculator.printLineResponses(printLines, rolls, sizes, serviceOrderMapper);
   }
 
   private Map<Long, List<FilmRollDamagePhotoResponse>> loadDamagePhotos(List<FilmRoll> rolls) {
