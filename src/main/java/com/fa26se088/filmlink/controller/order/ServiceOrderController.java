@@ -5,6 +5,7 @@ import com.fa26se088.filmlink.dto.order.request.AnswerScheduleChangeRequest;
 import com.fa26se088.filmlink.dto.order.request.CancelServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.request.CreateServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.request.SearchServiceOrderRequest;
+import com.fa26se088.filmlink.dto.order.response.CancellationQuoteResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderCreationResult;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderDetailResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderQuoteResponse;
@@ -33,7 +34,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * UC20, UC72, UC25, UC28, UC60: Photographer báo giá, tạo Service Order, trả lời thay đổi lịch,
- * theo dõi đơn của mình, xác nhận đã nhận và huỷ đơn trước khi lab nhận phim. {@code
+ * theo dõi đơn của mình, xác nhận đã nhận, báo giá huỷ và huỷ đơn (BR-38). {@code
  * hasRole('PHOTOGRAPHER')} gồm cả PHOTOGRAPHY_EXPERT (BR-05, {@code RoleHierarchy}).
  */
 @RestController
@@ -122,15 +123,34 @@ public class ServiceOrderController {
     return serviceOrderService.confirmReceipt(account.id(), id);
   }
 
+  @GetMapping("/{id}/cancellation-quote")
+  @Operation(
+      summary = "Báo giá huỷ đơn: số đã trả, phí, số hoàn trước khi xác nhận (UC60, MSG07)",
+      description =
+          "Không ghi DB. cancellable = false kèm reasonIfNot khi đơn không huỷ được (đã có kết"
+              + " quả, tạm ngưng, đã huỷ). Sau khi lab nhận phim: feeRatePercent ="
+              + " ORDER_CANCELLATION_FEE_RATE, feeVnd = netPaidVnd × rate / 100 (làm tròn về"
+              + " đồng), refundVnd = netPaidVnd − feeVnd, filmReturnRequired = true. Đơn không tồn"
+              + " tại hoặc của người khác → 404 ORDER_NOT_FOUND.")
+  public CancellationQuoteResponse cancellationQuote(
+      @AuthenticationPrincipal AuthenticatedAccount account, @PathVariable Long id) {
+    return serviceOrderService.cancellationQuote(account.id(), id);
+  }
+
   @PostMapping("/{id}/cancel")
   @Operation(
-      summary = "Huỷ đơn trước khi lab nhận phim, không mất phí → CANCELLED (UC60, BR-38)",
+      summary = "Huỷ đơn → CANCELLED; sau khi lab nhận phim mất phí 20% số đã trả (UC60, BR-38)",
       description =
-          "Body {\"reason\": 10–500 ký tự}. Chỉ từ AWAITING_PAYMENT, AWAITING_LAB_CONFIRMATION,"
-              + " AWAITING_FILM; trạng thái khác (kể cả huỷ lần hai) → 409 ORDER_STATUS_CONFLICT."
-              + " Đơn không tồn tại hoặc của người khác → 404 ORDER_NOT_FOUND. Hoàn tiền chờ"
-              + " contract thanh toán. Trả chi tiết đơn (có cancelledAt, cancellationReason,"
-              + " cancellationFeeVnd = 0).")
+          "Body {\"reason\": 10–500 ký tự}. Huỷ không mất phí, hoàn 100% từ AWAITING_PAYMENT,"
+              + " AWAITING_LAB_CONFIRMATION, AWAITING_FILM. Huỷ sau khi lab nhận phim"
+              + " (AWAITING_MACHINE_ASSIGNMENT, IN_PROCESSING, AWAITING_TOP_UP): phí ="
+              + " ORDER_CANCELLATION_FEE_RATE (mặc định 20%) số đã trả, hoàn phần còn lại, nhả"
+              + " công suất; lab phải trả phim cho khách (filmReturnPending = true tới khi lab ghi"
+              + " nhận trả phim). Đơn đã có kết quả (READY_FOR_HANDOVER, DELIVERED, CLOSED) → 409"
+              + " ORDER_STATUS_CONFLICT, gợi ý gửi khiếu nại; SUSPENDED hoặc huỷ lần hai → 409."
+              + " Đơn không tồn tại hoặc của người khác → 404 ORDER_NOT_FOUND. Nên gọi"
+              + " GET /cancellation-quote để khách xác nhận lần hai. Trả chi tiết đơn (có"
+              + " cancelledAt, cancellationReason, cancellationFeeVnd, filmReturnPending).")
   public ServiceOrderDetailResponse cancel(
       @AuthenticationPrincipal AuthenticatedAccount account,
       @PathVariable Long id,

@@ -159,11 +159,14 @@ public interface LabServiceOrderService {
 
   /**
    * UC27, BR-25: lab trả phim tại lab (1–10 ảnh bằng chứng) hoặc giữ âm bản theo yêu cầu (ảnh
-   * không bắt buộc) cho đơn {@code READY_FOR_HANDOVER} → {@code DELIVERED}.
+   * không bắt buộc) cho đơn {@code READY_FOR_HANDOVER} → {@code DELIVERED}. B1-04: đơn {@code
+   * CANCELLED} còn {@code filmReturnPending} → bắt buộc trả phim kèm ảnh, đơn vẫn {@code
+   * CANCELLED}.
    *
    * @throws com.fa26se088.filmlink.exception.BusinessException {@code ORDER_NOT_FOUND} (404),
    *     {@code ORDER_STATUS_CONFLICT} (409), {@code VALIDATION_ERROR} (400: số ảnh ngoài 1–10 khi
-   *     trả phim), lỗi {@code STORAGE_*} khi ảnh sai loại / quá dung lượng
+   *     trả phim, hoặc chọn giữ âm bản cho đơn đã huỷ), lỗi {@code STORAGE_*} khi ảnh sai loại /
+   *     quá dung lượng
    */
   LabServiceOrderResponse returnFilm(
       Long ownerAccountId,

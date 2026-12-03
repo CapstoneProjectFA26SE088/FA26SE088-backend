@@ -278,6 +278,38 @@ class CancelBySystemIntegrationTest {
   }
 
   @Test
+  @DisplayName("B1-04 cancelBySystem từ chối đơn READY_FOR_HANDOVER (BR-38)")
+  void cancelBySystem_readyForHandover_returns409() throws Exception {
+    assertCancelBySystemRejected("READY_FOR_HANDOVER", "status = 'READY_FOR_HANDOVER'");
+  }
+
+  @Test
+  @DisplayName("B1-04 cancelBySystem từ chối đơn SUSPENDED (BR-36)")
+  void cancelBySystem_suspended_returns409() throws Exception {
+    assertCancelBySystemRejected(
+        "SUSPENDED", "status = 'SUSPENDED', status_before_suspension = 'IN_PROCESSING'");
+  }
+
+  /** Đơn đã trả đang IN_PROCESSING, đổi trạng thái bằng SQL; cancelBySystem → 409, không đổi gì. */
+  private void assertCancelBySystemRejected(String expectedStatus, String setClause)
+      throws Exception {
+    long orderId = createPaidOrderInProcessing();
+    jdbcTemplate.update("UPDATE service_orders SET " + setClause + " WHERE id = ?", orderId);
+
+    assertThatThrownBy(
+            () ->
+                serviceOrderService.cancelBySystem(
+                    orderId, SystemCancellationReason.NO_COMPATIBLE_MACHINE, null))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.ORDER_STATUS_CONFLICT));
+
+    assertThat(statusOf(orderId)).isEqualTo(expectedStatus);
+    assertThat(refundAmounts(orderId)).isEmpty();
+    assertThat(auditCount(orderId)).isZero();
+  }
+
+  @Test
   @DisplayName("T-00 cancelBySystem đơn AWAITING_PAYMENT: huỷ payment PENDING, không hoàn")
   void cancelBySystem_awaitingPayment_cancelsPendingPaymentWithoutRefund() throws Exception {
     long orderId = createOrder("ONLINE");

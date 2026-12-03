@@ -5,6 +5,7 @@ import com.fa26se088.filmlink.dto.order.request.AnswerScheduleChangeRequest;
 import com.fa26se088.filmlink.dto.order.request.CancelServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.request.CreateServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.request.SearchServiceOrderRequest;
+import com.fa26se088.filmlink.dto.order.response.CancellationQuoteResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderDetailResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderSummaryResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderCreationResult;
@@ -69,12 +70,25 @@ public interface ServiceOrderService {
   ServiceOrderDetailResponse confirmReceipt(Long photographerAccountId, Long orderId);
 
   /**
-   * UC60, BR-38: Photographer huỷ đơn trước khi lab nhận phim ({@code AWAITING_PAYMENT}, {@code
-   * AWAITING_LAB_CONFIRMATION}, {@code AWAITING_FILM}) → {@code CANCELLED}, không mất phí.
+   * UC60, BR-38, MSG07: báo giá huỷ đơn (số đã trả, phí, số hoàn, có phải trả phim không); không
+   * ghi DB. Dùng chung cách tính với {@link #cancel}.
    *
    * @throws com.fa26se088.filmlink.exception.BusinessException {@code ORDER_NOT_FOUND} (404) khi
-   *     đơn không tồn tại hoặc không thuộc Photographer, {@code ORDER_STATUS_CONFLICT} (409) khi đơn
-   *     ở trạng thái khác (kể cả đã huỷ)
+   *     đơn không tồn tại hoặc không thuộc Photographer
+   */
+  CancellationQuoteResponse cancellationQuote(Long photographerAccountId, Long orderId);
+
+  /**
+   * UC60, BR-38: Photographer huỷ đơn → {@code CANCELLED}. Trước khi lab nhận phim ({@code
+   * AWAITING_PAYMENT}, {@code AWAITING_LAB_CONFIRMATION}, {@code AWAITING_FILM}): không mất phí.
+   * Sau khi lab nhận phim ({@code AWAITING_MACHINE_ASSIGNMENT}, {@code IN_PROCESSING}, {@code
+   * AWAITING_TOP_UP}): phí {@code ORDER_CANCELLATION_FEE_RATE}% số đã trả, hoàn phần còn lại, lab
+   * phải trả phim (BR-25).
+   *
+   * @throws com.fa26se088.filmlink.exception.BusinessException {@code ORDER_NOT_FOUND} (404) khi
+   *     đơn không tồn tại hoặc không thuộc Photographer, {@code ORDER_STATUS_CONFLICT} (409) khi
+   *     đơn đã có kết quả ({@code READY_FOR_HANDOVER}, {@code DELIVERED}, {@code CLOSED}), bị tạm
+   *     ngưng hoặc đã huỷ
    */
   ServiceOrderDetailResponse cancel(
       Long photographerAccountId, Long orderId, CancelServiceOrderRequest request);
@@ -82,7 +96,9 @@ public interface ServiceOrderService {
   /**
    * Huỷ đơn do hệ thống hoặc do sự kiện của domain khác (job, sự cố máy, lab không phản hồi…).
    * Hoàn 100% số đã trả, nhả công suất đã phân bổ, ghi audit, báo Photographer và chủ lab.
-   * Idempotent: đơn đã CANCELLED thì không làm gì. Đơn DELIVERED / CLOSED → 409 ORDER_STATUS_CONFLICT.
+   * Huỷ mọi payment PENDING của đơn (kể cả link ORDER_TOP_UP). Idempotent: đơn đã CANCELLED thì
+   * không làm gì. Đơn READY_FOR_HANDOVER / DELIVERED / CLOSED (BR-38: đã có kết quả) hoặc
+   * SUSPENDED (BR-36) → 409 ORDER_STATUS_CONFLICT.
    * Tham gia transaction đang mở hoặc tự mở (REQUIRED) — gọi được từ job lẫn từ listener.
    */
   void cancelBySystem(Long serviceOrderId, SystemCancellationReason reason, String note);

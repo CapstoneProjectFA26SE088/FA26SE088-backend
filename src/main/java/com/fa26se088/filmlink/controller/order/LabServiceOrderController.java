@@ -241,8 +241,12 @@ public class LabServiceOrderController {
               + " (bắt buộc), note ≤ 500. keepNegativesAtLab = false: part `photos` 1–10 ảnh"
               + " JPG/PNG ≤ 10 MB, ghi bàn giao COLLECTED_AT_LAB; số ảnh sai → 400"
               + " VALIDATION_ERROR. keepNegativesAtLab = true: không ghi bàn giao, ảnh gửi kèm bị"
-              + " bỏ qua. Sai trạng thái → 409 ORDER_STATUS_CONFLICT; đơn của lab khác → 404"
-              + " ORDER_NOT_FOUND. Gửi phim về bằng vận chuyển chưa hỗ trợ.")
+              + " bỏ qua. Đơn CANCELLED còn filmReturnPending = true (huỷ sau khi lab nhận phim,"
+              + " BR-25): bắt buộc keepNegativesAtLab = false (true → 400 VALIDATION_ERROR) và 1–10"
+              + " ảnh; ghi COLLECTED_AT_LAB, đơn vẫn CANCELLED, filmReturnPending thành false. Sai"
+              + " trạng thái (kể cả đơn đã huỷ không còn phải trả phim) → 409"
+              + " ORDER_STATUS_CONFLICT; đơn của lab khác → 404 ORDER_NOT_FOUND. Gửi phim về bằng"
+              + " vận chuyển chưa hỗ trợ.")
   @io.swagger.v3.oas.annotations.parameters.RequestBody(
       content =
           @Content(
