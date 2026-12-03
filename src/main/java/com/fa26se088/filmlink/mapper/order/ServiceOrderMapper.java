@@ -62,7 +62,8 @@ public class ServiceOrderMapper {
    * UC22, UC23, UC69, UC24, UC26: chi tiết đơn cho chủ lab; {@code photographer} do service đọc qua
    * domain account, {@code handovers} đọc qua domain delivery, {@code stages} theo thứ tự thời
    * gian, {@code scanStatuses} ({@code filmRollId →} tình trạng scan) đọc qua domain archive,
-   * {@code damagePhotosByRollId} đọc gộp từ {@code film_roll_damage_photos}.
+   * {@code damagePhotosByRollId} đọc gộp từ {@code film_roll_damage_photos}; {@code
+   * filmReturnPending} do service tính (BR-25).
    */
   public LabServiceOrderResponse toLabResponse(
       ServiceOrder order,
@@ -71,7 +72,8 @@ public class ServiceOrderMapper {
       List<FilmHandoverResponse> handovers,
       List<ProcessingStageRecord> stages,
       Map<Long, RollScanStatusResponse> scanStatuses,
-      Map<Long, List<FilmRollDamagePhotoResponse>> damagePhotosByRollId) {
+      Map<Long, List<FilmRollDamagePhotoResponse>> damagePhotosByRollId,
+      boolean filmReturnPending) {
     return new LabServiceOrderResponse(
         order.getId(),
         order.getOrderCode(),
@@ -111,7 +113,8 @@ public class ServiceOrderMapper {
             .toList(),
         handovers,
         stages.stream().map(this::toStageResponse).toList(),
-        order.getCreatedAt());
+        order.getCreatedAt(),
+        filmReturnPending);
   }
 
   /** UC22: một dòng danh sách đơn của lab; {@code rollCount} do service đếm gộp cả trang. */
@@ -156,6 +159,7 @@ public class ServiceOrderMapper {
    * @param archiveRollIds {@code filmRollId → archiveRollId} của các cuộn đã giao scan (UC28);
    *     rỗng khi đơn chưa giao scan
    * @param payment thông tin thanh toán do service dựng (hiện luôn {@code null})
+   * @param filmReturnPending BR-25: do service tính từ các lần bàn giao
    */
   public ServiceOrderDetailResponse toDetailResponse(
       ServiceOrder order,
@@ -165,7 +169,8 @@ public class ServiceOrderMapper {
       List<FilmHandoverResponse> handovers,
       Map<Long, List<FilmRollDamagePhotoResponse>> damagePhotosByRollId,
       Map<Long, Long> archiveRollIds,
-      Object payment) {
+      Object payment,
+      boolean filmReturnPending) {
     return new ServiceOrderDetailResponse(
         order.getId(),
         order.getOrderCode(),
@@ -206,7 +211,8 @@ public class ServiceOrderMapper {
         stages.stream().map(this::toStageResponse).toList(),
         handovers.stream().map(this::toOrderHandoverResponse).toList(),
         payment,
-        order.getCreatedAt());
+        order.getCreatedAt(),
+        filmReturnPending);
   }
 
   /** BR-25: bàn giao cho Photographer, không có {@code performedByAccountId} / {@code Name}. */

@@ -1155,15 +1155,17 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
         userAccountService.getCurrentAccount(order.getPhotographerAccountId());
     List<FilmRoll> rolls =
         filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(order.getId());
+    List<FilmHandoverResponse> handovers = filmHandoverService.getByServiceOrderId(order.getId());
     return serviceOrderMapper.toLabResponse(
         order,
         rolls,
         new OrderPhotographerResponse(account.id(), account.fullName(), account.phoneNumber()),
-        filmHandoverService.getByServiceOrderId(order.getId()),
+        handovers,
         processingStageRecordRepository.findByServiceOrderIdOrderByRecordedAtAscIdAsc(
             order.getId()),
         archiveService.getScanStatuses(rolls.stream().map(FilmRoll::getId).toList()),
-        loadDamagePhotos(rolls));
+        loadDamagePhotos(rolls),
+        CancelledOrderFilmReturn.isPending(order, handovers));
   }
 
   private Map<Long, List<FilmRollDamagePhotoResponse>> loadDamagePhotos(List<FilmRoll> rolls) {
@@ -1420,6 +1422,9 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
    *       DELIVERED}.
    *   <li>UC04: báo Photographer đã trả phim / lab giữ âm bản, nhắc xác nhận đã nhận (UC28). BR-32:
    *       audit {@code ORDER_FILM_RETURNED}.
+   *   <li>B1-04 (BR-25, UC60): đơn {@code CANCELLED} còn {@code filmReturnPending} ({@link
+   *       CancelledOrderFilmReturn}) → xem {@link #returnFilmAfterCancellation}. Đơn {@code
+   *       CANCELLED} không còn phải trả phim (đã trả, hoặc huỷ trước khi lab nhận phim) → 409.
    * </ul>
    */
   @Override
@@ -1435,36 +1440,30 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
             .findByIdAndFilmLabIdForUpdate(orderId, lab.getId())
             .orElseThrow(LabServiceOrderServiceImpl::orderNotFound);
     final ServiceOrderStatus before = order.getStatus();
+    boolean keepNegatives = Boolean.TRUE.equals(request.keepNegativesAtLab());
+    List<MultipartFile> photoList = photos == null ? List.of() : photos;
+    if (before == ServiceOrderStatus.CANCELLED
+        && CancelledOrderFilmReturn.isPending(
+            order, filmHandoverService.getByServiceOrderId(order.getId()))) {
+      return returnFilmAfterCancellation(
+          lab, order, ownerAccountId, request, keepNegatives, photoList);
+    }
     if (before != ServiceOrderStatus.READY_FOR_HANDOVER) {
       throw new BusinessException(
           ErrorCode.ORDER_STATUS_CONFLICT,
-          "Chỉ trả phim được với đơn đã giao scan, đang chờ bàn giao; đơn "
+          "Chỉ trả phim được với đơn đã giao scan, đang chờ bàn giao, hoặc đơn đã huỷ còn chờ"
+              + " trả phim; đơn "
               + order.getOrderCode()
               + " đang ở trạng thái "
               + before.name()
               + ".");
     }
 
-    boolean keepNegatives = Boolean.TRUE.equals(request.keepNegativesAtLab());
-    List<MultipartFile> photoList = photos == null ? List.of() : photos;
-    if (!keepNegatives
-        && (photoList.size() < MIN_HANDOVER_PHOTOS || photoList.size() > MAX_HANDOVER_PHOTOS)) {
-      throw new BusinessException(
-          ErrorCode.VALIDATION_ERROR,
-          "Cần "
-              + MIN_HANDOVER_PHOTOS
-              + "–"
-              + MAX_HANDOVER_PHOTOS
-              + " ảnh bằng chứng khi trả phim; đã gửi "
-              + photoList.size()
-              + ".",
-          Map.of("field", "photos", "min", MIN_HANDOVER_PHOTOS, "max", MAX_HANDOVER_PHOTOS));
+    if (!keepNegatives) {
+      requireHandoverPhotoCount(photoList);
     }
 
-    long receivedCount =
-        filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(order.getId()).stream()
-            .filter(roll -> roll.getStatus() == FilmRollStatus.RECEIVED)
-            .count();
+    long receivedCount = countReceivedRolls(order.getId());
     order.setDeliveredAt(clock.instant());
     order.setKeepNegativesAtLab(keepNegatives);
     order.setStatus(ServiceOrderStatus.DELIVERED);
@@ -1505,6 +1504,94 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
             auditAfter));
     notifyPhotographerFilmReturned(lab, order, receivedCount);
     return toLabResponse(order);
+  }
+
+  /**
+   * B1-04 (BR-25, UC60): lab trả phim cho khách sau khi đơn bị huỷ khi phim đã ở lab.
+   *
+   * <ul>
+   *   <li>Không được giữ âm bản ({@code keepNegativesAtLab = true}) → 400 {@code VALIDATION_ERROR}.
+   *   <li>1–10 ảnh bằng chứng như luồng thường; ghi {@code film_handovers} điểm {@code
+   *       COLLECTED_AT_LAB}, {@code roll_count} = số cuộn {@code RECEIVED}.
+   *   <li><b>Không</b> đổi trạng thái (vẫn {@code CANCELLED}), không ghi {@code delivered_at}.
+   *   <li>BR-32: audit {@code ORDER_FILM_RETURNED} ({@code returnedAfterCancellation = true}).
+   *       UC04: báo Photographer đã trả lại phim.
+   * </ul>
+   */
+  private LabServiceOrderResponse returnFilmAfterCancellation(
+      FilmLab lab,
+      ServiceOrder order,
+      Long ownerAccountId,
+      RecordFilmReturnRequest request,
+      boolean keepNegatives,
+      List<MultipartFile> photoList) {
+    if (keepNegatives) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR,
+          "Đơn đã huỷ: phim phải được trả lại cho khách.",
+          Map.of("field", "keepNegativesAtLab"));
+    }
+    requireHandoverPhotoCount(photoList);
+
+    long receivedCount = countReceivedRolls(order.getId());
+    filmHandoverService.record(
+        new RecordFilmHandoverRequest(
+            order.getId(),
+            null,
+            HandoverPoint.COLLECTED_AT_LAB,
+            (int) receivedCount,
+            request.note(),
+            ownerAccountId,
+            null,
+            photoList));
+
+    Map<String, Object> auditAfter = new LinkedHashMap<>();
+    auditAfter.put("status", order.getStatus().name());
+    auditAfter.put("returnedAfterCancellation", true);
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.ORDER_FILM_RETURNED,
+            AuditTargetType.SERVICE_ORDER,
+            order.getId(),
+            null,
+            Map.of("status", order.getStatus().name()),
+            auditAfter));
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            order.getPhotographerAccountId(),
+            NotificationType.ORDER_STATUS,
+            "Đã trả lại phim của đơn " + order.getOrderCode(),
+            "Film Lab "
+                + lab.getLabName()
+                + " đã trả lại "
+                + receivedCount
+                + " cuộn phim của đơn "
+                + order.getOrderCode()
+                + ".",
+            null));
+    return toLabResponse(order);
+  }
+
+  /** BR-25: trả phim tại lab cần 1–10 ảnh bằng chứng; ngoài khoảng → 400 VALIDATION_ERROR. */
+  private static void requireHandoverPhotoCount(List<MultipartFile> photoList) {
+    if (photoList.size() < MIN_HANDOVER_PHOTOS || photoList.size() > MAX_HANDOVER_PHOTOS) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR,
+          "Cần "
+              + MIN_HANDOVER_PHOTOS
+              + "–"
+              + MAX_HANDOVER_PHOTOS
+              + " ảnh bằng chứng khi trả phim; đã gửi "
+              + photoList.size()
+              + ".",
+          Map.of("field", "photos", "min", MIN_HANDOVER_PHOTOS, "max", MAX_HANDOVER_PHOTOS));
+    }
+  }
+
+  private long countReceivedRolls(Long orderId) {
+    return filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(orderId).stream()
+        .filter(roll -> roll.getStatus() == FilmRollStatus.RECEIVED)
+        .count();
   }
 
   /** UC27, UC04: báo Photographer đã trả phim / lab giữ âm bản, nhắc xác nhận (gửi sau commit). */

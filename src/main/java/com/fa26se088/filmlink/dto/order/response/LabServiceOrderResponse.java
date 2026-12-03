@@ -22,6 +22,9 @@ import java.util.List;
  * {@code cancellationReason} có giá trị khi Photographer huỷ đơn (UC60); {@code rejectionReason}
  * có giá trị khi Lab từ chối đơn (UC22).
  *
+ * <p>{@code filmReturnPending} (BR-25): {@code true} khi đơn đã huỷ sau khi lab nhận phim và lab
+ * chưa ghi nhận trả phim cho khách ({@code POST /api/v1/lab/orders/{id}/film-return}).
+ *
  * <p>Chưa có shipment, thanh toán (task sau).
  */
 public record LabServiceOrderResponse(
@@ -56,4 +59,5 @@ public record LabServiceOrderResponse(
     List<FilmRollResponse> rolls,
     List<FilmHandoverResponse> handovers,
     List<ProcessingStageRecordResponse> stages,
-    Instant createdAt) {}
+    Instant createdAt,
+    boolean filmReturnPending) {}

@@ -3,6 +3,7 @@ package com.fa26se088.filmlink.service.order.impl;
 import com.fa26se088.filmlink.client.storage.StorageClient;
 import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
 import com.fa26se088.filmlink.dto.common.PageResponse;
+import com.fa26se088.filmlink.dto.delivery.response.FilmHandoverResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
 import com.fa26se088.filmlink.dto.lab.response.OrderingFilmLabResponse;
 import com.fa26se088.filmlink.dto.lab.response.ServicePackageResponse;
@@ -16,6 +17,7 @@ import com.fa26se088.filmlink.dto.order.request.CancelServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.request.CreateServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.request.FilmRollRequest;
 import com.fa26se088.filmlink.dto.order.request.SearchServiceOrderRequest;
+import com.fa26se088.filmlink.dto.order.response.CancellationQuoteResponse;
 import com.fa26se088.filmlink.dto.order.response.FilmRollDamagePhotoResponse;
 import com.fa26se088.filmlink.dto.order.response.FilmRollQuoteResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderCreationResult;
@@ -64,6 +66,8 @@ import com.fa26se088.filmlink.service.order.ServiceOrderService;
 import com.fa26se088.filmlink.service.payment.CommissionService;
 import com.fa26se088.filmlink.service.payment.PaymentService;
 import com.fa26se088.filmlink.service.payment.event.PaymentSucceededEvent;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -130,6 +134,36 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
           ServiceOrderStatus.AWAITING_PAYMENT,
           ServiceOrderStatus.AWAITING_LAB_CONFIRMATION,
           ServiceOrderStatus.AWAITING_FILM);
+
+  /**
+   * UC60, BR-38: phim đã ở lab (lab đã xác nhận nhận phim) nhưng chưa có kết quả; Photographer huỷ
+   * mất phí {@code ORDER_CANCELLATION_FEE_RATE}% số đã trả và lab phải trả phim cho khách (BR-25).
+   */
+  static final Set<ServiceOrderStatus> CANCELLABLE_AFTER_RECEIPT =
+      Set.of(
+          ServiceOrderStatus.AWAITING_MACHINE_ASSIGNMENT,
+          ServiceOrderStatus.IN_PROCESSING,
+          ServiceOrderStatus.AWAITING_TOP_UP);
+
+  /** BR-38: kết quả đã sẵn sàng bàn giao hoặc đã bàn giao; không huỷ được, chỉ gửi khiếu nại. */
+  private static final Set<ServiceOrderStatus> RESULT_READY_STATUSES =
+      Set.of(
+          ServiceOrderStatus.READY_FOR_HANDOVER,
+          ServiceOrderStatus.DELIVERED,
+          ServiceOrderStatus.CLOSED);
+
+  /**
+   * BR-38, BR-36: hệ thống không huỷ đơn đã có kết quả ({@link #RESULT_READY_STATUSES}) hoặc đang
+   * tạm ngưng ({@code SUSPENDED}, chờ Admin xử lý).
+   */
+  private static final Set<ServiceOrderStatus> SYSTEM_NOT_CANCELLABLE_STATUSES =
+      Set.of(
+          ServiceOrderStatus.READY_FOR_HANDOVER,
+          ServiceOrderStatus.DELIVERED,
+          ServiceOrderStatus.CLOSED,
+          ServiceOrderStatus.SUSPENDED);
+
+  private static final BigDecimal ONE_HUNDRED = BigDecimal.valueOf(100);
 
   /** CR-01: danh sách đơn của Photographer, 20 dòng mặc định, tối đa 100. */
   private static final int DEFAULT_PAGE_SIZE = 20;
@@ -701,19 +735,54 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
   }
 
   /**
-   * UC60, BR-38: Photographer huỷ đơn trước khi lab nhận phim, không mất phí.
+   * UC60, BR-38, MSG07: số tiền hoàn và phí nếu Photographer huỷ đơn ngay lúc này, để FE yêu cầu
+   * xác nhận lần hai. Không ghi DB; dùng chung {@link #cancellationTerms} với {@link #cancel} nên
+   * số trong báo giá và số khi huỷ thật không lệch.
+   *
+   * <p>CR-14: đơn không tồn tại hoặc của người khác → 404 {@code ORDER_NOT_FOUND}. Đơn không huỷ
+   * được không báo lỗi: trả {@code cancellable = false} kèm {@code reasonIfNot}.
+   */
+  @Override
+  @Transactional(readOnly = true)
+  public CancellationQuoteResponse cancellationQuote(Long photographerAccountId, Long orderId) {
+    ServiceOrder order =
+        serviceOrderRepository
+            .findByIdAndPhotographerAccountId(orderId, photographerAccountId)
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.ORDER_NOT_FOUND, "Không tìm thấy đơn dịch vụ."));
+    CancellationTerms terms = cancellationTerms(order);
+    return new CancellationQuoteResponse(
+        terms.cancellable(),
+        terms.reasonIfNot(),
+        terms.netPaidVnd(),
+        terms.feeRatePercent(),
+        terms.feeVnd(),
+        terms.refundVnd(),
+        terms.filmReturnRequired());
+  }
+
+  /**
+   * UC60, BR-38: Photographer huỷ đơn.
    *
    * <ul>
    *   <li>CR-14: đơn không tồn tại hoặc của người khác → 404 {@code ORDER_NOT_FOUND}. Đọc đơn bằng
    *       {@code SELECT ... FOR UPDATE} rồi mới kiểm trạng thái.
-   *   <li>Chỉ từ {@link #CANCELLABLE_BEFORE_RECEIPT}; khác (kể cả huỷ lần hai) → 409 {@code
-   *       ORDER_STATUS_CONFLICT}. Huỷ sau khi lab nhận phim (phí 20%) là Later.
-   *   <li>BR-38: {@code status = CANCELLED}, {@code cancelled_at = now}, {@code
-   *       cancelled_by_account_id} = Photographer, {@code cancellation_reason}, {@code
-   *       cancellation_fee_vnd = 0} (hoàn 100%).
-   *   <li>UC04: báo chủ lab chỉ khi đơn đã tới lab ({@code AWAITING_LAB_CONFIRMATION}, {@code
-   *       AWAITING_FILM}); đơn {@code AWAITING_PAYMENT} không báo. BR-32: audit {@code
-   *       ORDER_CANCELLED}.
+   *   <li>BR-38, trước khi lab nhận phim ({@link #CANCELLABLE_BEFORE_RECEIPT}): {@code
+   *       cancellation_fee_vnd = 0}, hoàn 100% số đã trả.
+   *   <li>BR-38, sau khi lab nhận phim ({@link #CANCELLABLE_AFTER_RECEIPT}): phí = {@code
+   *       ORDER_CANCELLATION_FEE_RATE}% số đã trả ({@link #cancellationFee}), hoàn phần còn
+   *       lại; nhả công suất ({@link CapacitySchedulingService#release}). BR-25: lab phải trả phim
+   *       cho khách ({@code filmReturnPending}), báo chủ lab và Photographer.
+   *   <li>BR-38: kết quả đã sẵn sàng / đã bàn giao ({@code READY_FOR_HANDOVER}, {@code DELIVERED},
+   *       {@code CLOSED}) → 409 {@code ORDER_STATUS_CONFLICT}, gợi ý gửi khiếu nại. {@code
+   *       SUSPENDED}, {@code CANCELLED} (huỷ lần hai) → 409.
+   *   <li>{@code status = CANCELLED}, {@code cancelled_at = now}, {@code cancelled_by_account_id} =
+   *       Photographer, {@code cancellation_reason} (10–500 ký tự sau khi cắt khoảng trắng).
+   *   <li>UC04: báo chủ lab khi đơn đã tới lab (khác {@code AWAITING_PAYMENT}). BR-32: audit {@code
+   *       ORDER_CANCELLED} kèm {@code cancellationFeeVnd}, {@code refundVnd}, {@code
+   *       feeRatePercent}.
    * </ul>
    */
   @Override
@@ -728,15 +797,9 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
                     new BusinessException(
                         ErrorCode.ORDER_NOT_FOUND, "Không tìm thấy đơn dịch vụ."));
     ServiceOrderStatus before = order.getStatus();
-    if (!CANCELLABLE_BEFORE_RECEIPT.contains(before)) {
-      throw new BusinessException(
-          ErrorCode.ORDER_STATUS_CONFLICT,
-          "Đơn "
-              + order.getOrderCode()
-              + " đang ở trạng thái "
-              + before.name()
-              + ". Chỉ huỷ được đơn trước khi lab nhận phim; sau khi lab đã nhận phim, huỷ đơn có"
-              + " phí và chưa được hỗ trợ ở giai đoạn này.");
+    CancellationTerms terms = cancellationTerms(order);
+    if (!terms.cancellable()) {
+      throw new BusinessException(ErrorCode.ORDER_STATUS_CONFLICT, terms.reasonIfNot());
     }
 
     // Bean Validation đếm cả khoảng trắng đầu/cuối; kiểm lại độ dài sau khi cắt.
@@ -748,15 +811,20 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     order.setCancelledAt(clock.instant());
     order.setCancelledByAccountId(photographerAccountId);
     order.setCancellationReason(reason);
-    order.setCancellationFeeVnd(0L);
+    order.setCancellationFeeVnd(terms.feeVnd());
     order = saveCancelledOrder(order);
 
-    refundOnCancel(order.getId(), before, reason);
+    long refundVnd = refundOnCancel(order.getId(), reason, terms.feeVnd());
+    if (terms.filmReturnRequired()) {
+      capacitySchedulingService.release(order.getId());
+    }
     // TODO(P-09): đơn PICKUP ở AWAITING_FILM — huỷ shipment lấy phim nếu đã tạo (hiện chưa tạo)
 
     Map<String, Object> auditAfter = new LinkedHashMap<>();
     auditAfter.put("status", order.getStatus().name());
     auditAfter.put("cancellationFeeVnd", order.getCancellationFeeVnd());
+    auditAfter.put("refundVnd", refundVnd);
+    auditAfter.put("feeRatePercent", terms.feeRatePercent());
     auditAfter.put("reason", reason);
     auditLogService.recordSuccess(
         new AuditEntry(
@@ -766,11 +834,73 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
             null,
             Map.of("status", before.name()),
             auditAfter));
+
+    List<FilmHandoverResponse> handovers = filmHandoverService.getByServiceOrderId(order.getId());
+    boolean filmReturnPending = CancelledOrderFilmReturn.isPending(order, handovers);
     if (before != ServiceOrderStatus.AWAITING_PAYMENT) {
-      notifyLabOwnerCancelled(
-          filmLabService.getLabForOrdering(order.getFilmLabId()), order, "Photographer");
+      OrderingFilmLabResponse lab = filmLabService.getLabForOrdering(order.getFilmLabId());
+      notifyLabOwnerCancelled(lab, order, "Photographer");
+      if (filmReturnPending) {
+        notifyFilmReturnRequired(lab, order);
+      }
     }
-    return toDetailResponse(order);
+    return toDetailResponse(order, handovers, filmReturnPending);
+  }
+
+  /**
+   * BR-38: điều kiện và số tiền khi Photographer huỷ đơn; dùng chung cho {@link #cancellationQuote}
+   * và {@link #cancel}. Đọc số đã trả ròng qua {@link PaymentService#netPaidForOrder}.
+   */
+  private CancellationTerms cancellationTerms(ServiceOrder order) {
+    long netPaid = Math.max(0L, paymentService.netPaidForOrder(order.getId()));
+    String notCancellable = notCancellableReason(order);
+    if (notCancellable != null) {
+      return new CancellationTerms(false, notCancellable, netPaid, 0d, 0L, 0L, false);
+    }
+    boolean afterReceipt = CANCELLABLE_AFTER_RECEIPT.contains(order.getStatus());
+    double feeRate =
+        afterReceipt
+            ? systemParameterService.getPercent(SystemParameterKey.ORDER_CANCELLATION_FEE_RATE)
+            : 0d;
+    long fee = afterReceipt ? cancellationFee(netPaid, feeRate) : 0L;
+    return new CancellationTerms(true, null, netPaid, feeRate, fee, netPaid - fee, afterReceipt);
+  }
+
+  /** BR-38: câu báo lỗi khi Photographer không huỷ được đơn; {@code null} khi huỷ được. */
+  private static String notCancellableReason(ServiceOrder order) {
+    ServiceOrderStatus status = order.getStatus();
+    if (CANCELLABLE_BEFORE_RECEIPT.contains(status) || CANCELLABLE_AFTER_RECEIPT.contains(status)) {
+      return null;
+    }
+    if (RESULT_READY_STATUSES.contains(status)) {
+      return "Đơn "
+          + order.getOrderCode()
+          + " đã có kết quả, không thể huỷ. Nếu có vấn đề, vui lòng gửi khiếu nại cho đơn này.";
+    }
+    if (status == ServiceOrderStatus.SUSPENDED) {
+      return "Đơn đang bị tạm ngưng, không thể huỷ.";
+    }
+    return "Đơn "
+        + order.getOrderCode()
+        + " đang ở trạng thái "
+        + status.name()
+        + ", không thể huỷ.";
+  }
+
+  /**
+   * BR-38: phí huỷ = {@code netPaidVnd × feeRatePercent / 100}, làm tròn {@code HALF_UP} về đồng
+   * (CR-05), kẹp trong {@code [0, netPaidVnd]}.
+   */
+  static long cancellationFee(long netPaidVnd, double feeRatePercent) {
+    if (netPaidVnd <= 0 || feeRatePercent <= 0) {
+      return 0L;
+    }
+    long fee =
+        BigDecimal.valueOf(netPaidVnd)
+            .multiply(BigDecimal.valueOf(feeRatePercent))
+            .divide(ONE_HUNDRED, 0, RoundingMode.HALF_UP)
+            .longValue();
+    return Math.min(Math.max(fee, 0L), netPaidVnd);
   }
 
   /**
@@ -778,16 +908,20 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
    *
    * <ul>
    *   <li>Đọc đơn bằng {@code SELECT ... FOR UPDATE}; không có → 404 {@code ORDER_NOT_FOUND}.
-   *   <li>Idempotent: đơn đã {@code CANCELLED} → chỉ ghi log. {@code DELIVERED} / {@code CLOSED} →
-   *       409 {@code ORDER_STATUS_CONFLICT}.
+   *   <li>Idempotent: đơn đã {@code CANCELLED} → chỉ ghi log.
+   *   <li>{@link #SYSTEM_NOT_CANCELLABLE_STATUSES}: BR-38 kết quả đã sẵn sàng / đã bàn giao ({@code
+   *       READY_FOR_HANDOVER}, {@code DELIVERED}, {@code CLOSED}), BR-36 đơn đang tạm ngưng ({@code
+   *       SUSPENDED}) → 409 {@code ORDER_STATUS_CONFLICT}.
    *   <li>{@code cancelled_by_account_id = null} (System), {@code cancellation_fee_vnd = 0} (hoàn
    *       100%), {@code cancellation_reason} = {@link SystemCancellationReason#label()} + ghi chú,
    *       cắt còn 500 ký tự ({@code ck_service_orders_cancel} bắt buộc có lý do).
-   *   <li>Tiền như {@link #cancel}: huỷ payment PENDING nếu đơn còn {@code AWAITING_PAYMENT}; hoàn
-   *       toàn bộ số đã trả ({@code ORDER_REFUND}).
+   *   <li>Tiền như {@link #cancel}: huỷ mọi payment PENDING (kể cả link {@code ORDER_TOP_UP});
+   *       hoàn toàn bộ số đã trả ({@code ORDER_REFUND}).
    *   <li>Nhả công suất ({@link CapacitySchedulingService#release}).
    *   <li>BR-32: audit {@code ORDER_CANCELLED}. UC04: báo Photographer; báo chủ lab khi đơn đã tới
    *       lab (trạng thái trước khác {@code AWAITING_PAYMENT}).
+   *   <li>BR-25 (B1-04): lab đã nhận phim ({@code RECEIVED_AT_LAB}) → đơn có {@code
+   *       filmReturnPending}; báo chủ lab trả phim và Photographer tới lab nhận lại phim.
    * </ul>
    *
    * <p>{@code REQUIRED}: gọi qua proxy (job) thì tự mở transaction; gọi nội bộ trong bean (listener
@@ -812,7 +946,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
           order.getId());
       return;
     }
-    if (before == ServiceOrderStatus.DELIVERED || before == ServiceOrderStatus.CLOSED) {
+    if (SYSTEM_NOT_CANCELLABLE_STATUSES.contains(before)) {
       throw new BusinessException(
           ErrorCode.ORDER_STATUS_CONFLICT,
           "Đơn "
@@ -830,10 +964,11 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     order.setCancellationFeeVnd(0L);
     order = saveCancelledOrder(order);
 
-    long refundVnd = refundOnCancel(order.getId(), before, cancellationReason);
+    long refundVnd = refundOnCancel(order.getId(), cancellationReason, 0L);
     capacitySchedulingService.release(order.getId());
     // TODO(T-SHIPMENT): gọi ShipmentService.cancelShipmentsForOrder(orderId, lý do) khi Phát merge P-16
-    // TODO(B1-04): đơn đã nhận phim (AWAITING_MACHINE_ASSIGNMENT, IN_PROCESSING, …) cần tạo phiếu trả phim cho khách
+    // B1-04: phim đã ở lab thì trả phim theo filmReturnPending (CancelledOrderFilmReturn), lab ghi
+    // nhận qua UC27 film-return. TODO(T-SHIPMENT): gửi phim về bằng vận chuyển.
 
     Map<String, Object> auditAfter = new LinkedHashMap<>();
     auditAfter.put("status", order.getStatus().name());
@@ -849,8 +984,12 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
             auditAfter));
     notifyPhotographerCancelled(order, refundVnd > 0);
     if (before != ServiceOrderStatus.AWAITING_PAYMENT) {
-      notifyLabOwnerCancelled(
-          filmLabService.getLabForOrdering(order.getFilmLabId()), order, "Hệ thống");
+      OrderingFilmLabResponse lab = filmLabService.getLabForOrdering(order.getFilmLabId());
+      notifyLabOwnerCancelled(lab, order, "Hệ thống");
+      if (CancelledOrderFilmReturn.isPending(
+          order, filmHandoverService.getByServiceOrderId(order.getId()))) {
+        notifyFilmReturnRequired(lab, order);
+      }
     }
   }
 
@@ -883,21 +1022,51 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
   }
 
   /**
-   * BR-38: tiền khi huỷ đơn không mất phí. Đơn còn {@code AWAITING_PAYMENT} → huỷ các payment
-   * PENDING; số đã trả ròng > 0 → tạo {@code ORDER_REFUND} toàn bộ.
+   * BR-38: tiền khi huỷ đơn. Luôn huỷ mọi payment PENDING của đơn (link {@code ORDER_PAYMENT} của
+   * đơn {@code AWAITING_PAYMENT}, link {@code ORDER_TOP_UP} của đơn {@code AWAITING_TOP_UP}); số đã
+   * trả ròng (chỉ payment SUCCEEDED) trừ phí huỷ > 0 → tạo {@code ORDER_REFUND} phần đó.
    *
-   * @return số tiền hoàn (0 nếu chưa trả gì)
+   * @param feeVnd phí huỷ giữ lại (0 khi huỷ không mất phí, kể cả hệ thống huỷ)
+   * @return số tiền hoàn (0 nếu không còn gì để hoàn)
    */
-  private long refundOnCancel(Long orderId, ServiceOrderStatus before, String reason) {
-    if (before == ServiceOrderStatus.AWAITING_PAYMENT) {
-      paymentService.cancelPendingOrderPayments(orderId, reason);
-    }
-    long netPaid = paymentService.netPaidForOrder(orderId);
-    if (netPaid > 0) {
-      paymentService.createOrderRefund(orderId, netPaid, reason);
-      return netPaid;
+  private long refundOnCancel(Long orderId, String reason, long feeVnd) {
+    paymentService.cancelPendingOrderPayments(orderId, reason);
+    long refund = paymentService.netPaidForOrder(orderId) - feeVnd;
+    if (refund > 0) {
+      paymentService.createOrderRefund(orderId, refund, reason);
+      return refund;
     }
     return 0L;
+  }
+
+  /**
+   * BR-25, UC04: đơn huỷ sau khi lab nhận phim; báo chủ lab trả phim (kèm số cuộn {@code RECEIVED})
+   * và báo Photographer tới lab nhận lại phim (gửi sau khi commit).
+   */
+  private void notifyFilmReturnRequired(OrderingFilmLabResponse lab, ServiceOrder order) {
+    long receivedCount =
+        filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(order.getId()).stream()
+            .filter(roll -> roll.getStatus() == FilmRollStatus.RECEIVED)
+            .count();
+    String title = "Đơn " + order.getOrderCode() + " cần trả lại phim";
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            lab.ownerAccountId(),
+            NotificationType.ORDER_STATUS,
+            title,
+            "Đơn "
+                + order.getOrderCode()
+                + " đã huỷ sau khi nhận phim. Vui lòng trả lại "
+                + receivedCount
+                + " cuộn phim cho khách và ghi nhận trả phim kèm ảnh.",
+            null));
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            order.getPhotographerAccountId(),
+            NotificationType.ORDER_STATUS,
+            title,
+            "Vui lòng tới Film Lab " + lab.labName() + " nhận lại phim.",
+            null));
   }
 
   private static String systemCancellationReason(SystemCancellationReason reason, String note) {
@@ -967,6 +1136,14 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
 
   /** UC25, UC28: dựng chi tiết đơn cho Photographer (lab, cuộn, công đoạn, bàn giao, archive). */
   private ServiceOrderDetailResponse toDetailResponse(ServiceOrder order) {
+    List<FilmHandoverResponse> handovers = filmHandoverService.getByServiceOrderId(order.getId());
+    return toDetailResponse(
+        order, handovers, CancelledOrderFilmReturn.isPending(order, handovers));
+  }
+
+  /** Như {@link #toDetailResponse(ServiceOrder)} khi đã đọc sẵn bàn giao (không đọc lại). */
+  private ServiceOrderDetailResponse toDetailResponse(
+      ServiceOrder order, List<FilmHandoverResponse> handovers, boolean filmReturnPending) {
     FilmLabBriefResponse lab =
         filmLabService.getLabBriefs(List.of(order.getFilmLabId())).stream()
             .findFirst()
@@ -980,10 +1157,11 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
         rolls,
         processingStageRecordRepository.findByServiceOrderIdOrderByRecordedAtAscIdAsc(
             order.getId()),
-        filmHandoverService.getByServiceOrderId(order.getId()),
+        handovers,
         loadDamagePhotos(rolls),
         archiveRollIds(order, rolls),
-        payment);
+        payment,
+        filmReturnPending);
   }
 
   private Map<Long, List<FilmRollDamagePhotoResponse>> loadDamagePhotos(List<FilmRoll> rolls) {
@@ -1284,6 +1462,16 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
       return subtotalVnd + expressSurchargeVnd() + deliveryFeeVnd();
     }
   }
+
+  /** BR-38: kết quả kiểm điều kiện huỷ và số tiền (xem {@link CancellationQuoteResponse}). */
+  private record CancellationTerms(
+      boolean cancellable,
+      String reasonIfNot,
+      long netPaidVnd,
+      double feeRatePercent,
+      long feeVnd,
+      long refundVnd,
+      boolean filmReturnRequired) {}
 
   private record ActiveMasterdata(
       Set<Long> serviceTypeIds,
