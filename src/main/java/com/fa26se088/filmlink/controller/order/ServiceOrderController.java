@@ -67,7 +67,9 @@ public class ServiceOrderController {
           "Đơn không tồn tại hoặc của người khác → 404 ORDER_NOT_FOUND. Trường payment chứa tóm"
               + " tắt thanh toán nếu đơn có giao dịch trực tuyến. printLines: dòng in (giá đã chụp,"
               + " billable = false khi cuộn không nhận / hỏng); printSubtotalVnd = tổng dòng"
-              + " billable.")
+              + " billable. outstandingVnd (BR-18): số còn phải trả thêm = max(0, finalTotalVnd − số"
+              + " đã trả) khi đơn ONLINE đã chốt giá và chưa huỷ, khác → null; trả qua POST"
+              + " /api/v1/payments/by-order/{id}/payment-url. Danh sách đơn không có trường này.")
   public ServiceOrderDetailResponse getMyOrder(
       @AuthenticationPrincipal AuthenticatedAccount account, @PathVariable Long id) {
     return serviceOrderService.getMyOrder(account.id(), id);

@@ -24,6 +24,7 @@ import com.fa26se088.filmlink.entity.order.FilmRollDamagePhoto;
 import com.fa26se088.filmlink.entity.order.OrderPrintLine;
 import com.fa26se088.filmlink.entity.order.ProcessingStageRecord;
 import com.fa26se088.filmlink.entity.order.ServiceOrder;
+import com.fa26se088.filmlink.entity.order.enums.ServiceOrderStatus;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
@@ -66,7 +67,7 @@ public class ServiceOrderMapper {
    * domain account, {@code handovers} đọc qua domain delivery, {@code stages} theo thứ tự thời
    * gian, {@code scanStatuses} ({@code filmRollId →} tình trạng scan) đọc qua domain archive,
    * {@code damagePhotosByRollId} đọc gộp từ {@code film_roll_damage_photos}; {@code
-   * filmReturnPending} do service tính (BR-25).
+   * filmReturnPending} do service tính (BR-25); {@code outstandingVnd} do service tính (BR-18).
    */
   public LabServiceOrderResponse toLabResponse(
       ServiceOrder order,
@@ -78,7 +79,8 @@ public class ServiceOrderMapper {
       Map<Long, List<FilmRollDamagePhotoResponse>> damagePhotosByRollId,
       boolean filmReturnPending,
       List<OrderPrintLineResponse> printLines,
-      long printSubtotalVnd) {
+      long printSubtotalVnd,
+      Long outstandingVnd) {
     return new LabServiceOrderResponse(
         order.getId(),
         order.getOrderCode(),
@@ -121,7 +123,8 @@ public class ServiceOrderMapper {
         order.getCreatedAt(),
         filmReturnPending,
         printLines,
-        printSubtotalVnd);
+        printSubtotalVnd,
+        outstandingVnd);
   }
 
   /** UC22: một dòng danh sách đơn của lab; {@code rollCount} do service đếm gộp cả trang. */
@@ -168,6 +171,8 @@ public class ServiceOrderMapper {
    * @param payment thông tin thanh toán do service dựng (hiện luôn {@code null})
    * @param filmReturnPending BR-25: do service tính từ các lần bàn giao
    * @param printLines BR-63: dòng in do service dựng ({@code billable} tính lúc đọc)
+   * @param outstandingVnd BR-18: số còn phải trả thêm do service tính ({@code null} nếu không áp
+   *     dụng)
    */
   public ServiceOrderDetailResponse toDetailResponse(
       ServiceOrder order,
@@ -180,7 +185,8 @@ public class ServiceOrderMapper {
       Object payment,
       boolean filmReturnPending,
       List<OrderPrintLineResponse> printLines,
-      long printSubtotalVnd) {
+      long printSubtotalVnd,
+      Long outstandingVnd) {
     return new ServiceOrderDetailResponse(
         order.getId(),
         order.getOrderCode(),
@@ -224,7 +230,8 @@ public class ServiceOrderMapper {
         order.getCreatedAt(),
         filmReturnPending,
         printLines,
-        printSubtotalVnd);
+        printSubtotalVnd,
+        outstandingVnd);
   }
 
   /**
@@ -316,7 +323,11 @@ public class ServiceOrderMapper {
         archive.coverPreviewUrl());
   }
 
-  /** UC28: chi tiết một cuộn trong archive của Photographer. */
+  /**
+   * UC28: chi tiết một cuộn trong archive của Photographer. BR-18: đơn {@code AWAITING_TOP_UP}
+   * (còn nợ khoản bổ sung) thì ẩn link file gốc ({@code null}) cho tới khi khách trả đủ; ảnh xem
+   * trước (có watermark) vẫn xem được.
+   */
   public FilmArchiveRollResponse toArchiveResponse(
       ArchiveRollResponse archive,
       FilmRoll roll,
@@ -337,7 +348,9 @@ public class ServiceOrderMapper {
         roll.getFilmFormatId(),
         filmFormatName,
         roll.getExposureCount(),
-        archive.fullResolutionLink(),
+        order.getStatus() == ServiceOrderStatus.AWAITING_TOP_UP
+            ? null
+            : archive.fullResolutionLink(),
         archive.linkVerifiedAt(),
         archive.deliveredAt(),
         archive.camera(),

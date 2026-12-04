@@ -6,11 +6,9 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -281,18 +279,30 @@ class LabFilmReceiptIntegrationTest {
     assertThat(body.getValue()).contains("1/2").contains("110.000 ₫");
   }
 
+  /**
+   * B1-06 (UH-25): trước đây 0 cuộn trả 422 {@code ORDER_OPTION_NOT_SUPPORTED}; nay huỷ đơn (đơn
+   * PAY_AT_LAB chưa trả gì nên không có hoàn tiền), vẫn ghi bàn giao 0 cuộn kèm ảnh.
+   */
   @Test
-  void noRollReceived_returns422AndChangesNothing() throws Exception {
+  @DisplayName("TC-F11-03 PAY_AT_LAB nhận 0 cuộn: CANCELLED, bàn giao roll_count 0, không có payment")
+  void noRollReceived_cancelsOrder() throws Exception {
     long orderId = createAcceptedOrder(2);
     clearInvocations(notificationService);
 
     receipt(owner, orderId, rollsJson(rollIds(orderId), false, false), null, png("a"))
-        .andExpect(status().isUnprocessableContent())
-        .andExpect(jsonPath("$.errorCode").value("ORDER_OPTION_NOT_SUPPORTED"))
-        .andExpect(jsonPath("$.detail", containsString("ít nhất 1 cuộn")));
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("CANCELLED"))
+        .andExpect(jsonPath("$.filmReturnPending").value(false))
+        .andExpect(jsonPath("$.handovers[0].rollCount").value(0));
 
-    assertUnchanged(orderId);
-    verify(notificationService, never()).notify(anyLong(), any(), any(), any(), any());
+    assertThat(statusOf(orderId)).isEqualTo("CANCELLED");
+    assertThat(handoverCount(orderId)).isEqualTo(1);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM payments WHERE service_order_id = ?", Integer.class, orderId))
+        .isZero();
+    verify(notificationService)
+        .notify(eq(photographer.getId()), eq(NotificationType.ORDER_STATUS), any(), any(), any());
   }
 
   @Test

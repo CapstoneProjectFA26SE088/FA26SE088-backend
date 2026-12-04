@@ -20,7 +20,8 @@ final class CancelledOrderFilmReturn {
   private CancelledOrderFilmReturn() {}
 
   /**
-   * {@code true} khi đơn {@code CANCELLED}, lab đã nhận phim ({@code RECEIVED_AT_LAB}) và chưa có
+   * {@code true} khi đơn {@code CANCELLED}, lab đã nhận phim ({@code RECEIVED_AT_LAB} có {@code
+   * roll_count > 0}; B1-06: nhận 0 cuộn vẫn ghi bàn giao nhưng không có phim để trả) và chưa có
    * bàn giao trả phim ({@code COLLECTED_AT_LAB} / {@code RETURNED_TO_PHOTOGRAPHER}) từ thời điểm
    * huỷ trở đi.
    *
@@ -31,7 +32,12 @@ final class CancelledOrderFilmReturn {
       return false;
     }
     boolean receivedAtLab =
-        handovers.stream().anyMatch(h -> h.handoverPoint() == HandoverPoint.RECEIVED_AT_LAB);
+        handovers.stream()
+            .anyMatch(
+                h ->
+                    h.handoverPoint() == HandoverPoint.RECEIVED_AT_LAB
+                        && h.rollCount() != null
+                        && h.rollCount() > 0);
     if (!receivedAtLab) {
       return false;
     }

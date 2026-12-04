@@ -145,6 +145,20 @@ public enum AuditAction {
   /** UC30, BR-17: Thanh toán trực tuyến thành công, đơn chuyển sang chờ Lab xác nhận. */
   ORDER_PAID,
 
+  /**
+   * UC30, BR-18: khoản thanh toán bổ sung ({@code ORDER_TOP_UP}) thành công; before/after ghi
+   * {@code status} (đơn {@code AWAITING_TOP_UP} trả đủ → {@code READY_FOR_HANDOVER}, trả sớm thì
+   * không đổi), after thêm {@code paymentId}, {@code amountVnd}, {@code netPaidVnd}.
+   */
+  ORDER_TOP_UP_PAID,
+
+  /**
+   * UH-25 (B1-06): đơn cần Admin xem xét (không có cột cờ; Admin lọc audit log theo action này).
+   * After ghi {@code reason} (ví dụ {@code ZERO_ROLLS_RECEIVED}), {@code declaredRollCount}, {@code
+   * photoCount}, {@code refundVnd}.
+   */
+  ORDER_FLAGGED_FOR_ADMIN,
+
   // --- payment ---
   PAYMENT_CREATED,
   PAYMENT_SUCCEEDED,

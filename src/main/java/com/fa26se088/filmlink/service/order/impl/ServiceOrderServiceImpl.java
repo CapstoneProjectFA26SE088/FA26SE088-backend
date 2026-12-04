@@ -35,6 +35,7 @@ import com.fa26se088.filmlink.dto.order.response.ServiceOrderQuoteResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderSummaryResponse;
 import com.fa26se088.filmlink.dto.payment.ClosedOrderCommission;
+import com.fa26se088.filmlink.dto.payment.response.OrderPaymentSummaryResponse;
 import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
 import com.fa26se088.filmlink.entity.audit.enums.AuditTargetType;
 import com.fa26se088.filmlink.entity.lab.enums.ServicePackageStatus;
@@ -154,6 +155,16 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
    * mất phí {@code ORDER_CANCELLATION_FEE_RATE}% số đã trả và lab phải trả phim cho khách (BR-25).
    */
   static final Set<ServiceOrderStatus> CANCELLABLE_AFTER_RECEIPT =
+      Set.of(
+          ServiceOrderStatus.AWAITING_MACHINE_ASSIGNMENT,
+          ServiceOrderStatus.IN_PROCESSING,
+          ServiceOrderStatus.AWAITING_TOP_UP);
+
+  /**
+   * BR-18: trạng thái nhận khoản {@code ORDER_TOP_UP}: sau khi chốt giá và trước khi bàn giao (trả
+   * sớm khi đang chờ xếp máy / đang xử lý, hoặc trả khi đơn chờ thanh toán thêm).
+   */
+  private static final Set<ServiceOrderStatus> TOP_UP_PAYABLE_STATUSES =
       Set.of(
           ServiceOrderStatus.AWAITING_MACHINE_ASSIGNMENT,
           ServiceOrderStatus.IN_PROCESSING,
@@ -1300,7 +1311,8 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
         filmLabService.getLabBriefs(List.of(order.getFilmLabId())).stream()
             .findFirst()
             .orElse(null);
-    Object payment = paymentService.getOrderPaymentSummary(order.getId(), "127.0.0.1");
+    OrderPaymentSummaryResponse payment =
+        paymentService.getOrderPaymentSummary(order.getId(), "127.0.0.1");
     List<FilmRoll> rolls =
         filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(order.getId());
     List<OrderPrintLine> printLines =
@@ -1317,7 +1329,24 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
         payment,
         filmReturnPending,
         printLineResponses(printLines, rolls),
-        OrderPriceCalculator.billablePrintSubtotal(printLines, rolls));
+        OrderPriceCalculator.billablePrintSubtotal(printLines, rolls),
+        outstandingVnd(order, payment));
+  }
+
+  /**
+   * BR-18: số Photographer còn phải trả thêm = {@code max(0, final_total_vnd − netPaid)}; {@code
+   * null} khi đơn không {@code ONLINE}, chưa chốt giá hoặc đã huỷ. {@code netPaid} lấy từ tóm tắt
+   * thanh toán đã đọc (không gọi thêm payment); không có giao dịch nào → 0.
+   */
+  private static Long outstandingVnd(ServiceOrder order, OrderPaymentSummaryResponse payment) {
+    if (order.getPaymentMethod() != PaymentMethod.ONLINE
+        || order.getFinalTotalVnd() == null
+        || order.getStatus() == ServiceOrderStatus.CANCELLED) {
+      return null;
+    }
+    long netPaid =
+        payment == null || payment.netPaidVnd() == null ? 0L : payment.netPaidVnd();
+    return Math.max(0L, order.getFinalTotalVnd() - netPaid);
   }
 
   /** BR-63: dòng in kèm tên khổ (đọc gộp một lần qua masterdata) và cờ {@code billable}. */
@@ -1457,12 +1486,19 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
   /**
    * UC30, BR-17 (SPEC-00 §4.5): khi khoản {@code ORDER_PAYMENT} thành công qua VNPay IPN, chuyển
    * đơn {@code AWAITING_PAYMENT -> AWAITING_LAB_CONFIRMATION} trong cùng transaction, gán hạn phản
-   * hồi của lab và báo chủ lab.
+   * hồi của lab và báo chủ lab. Khoản {@code ORDER_TOP_UP} → {@link #onTopUpSucceeded}.
    */
   @EventListener
   @Transactional(propagation = Propagation.MANDATORY)
   public void onPaymentSucceeded(PaymentSucceededEvent event) {
-    if (event.purpose() != PaymentPurpose.ORDER_PAYMENT || event.serviceOrderId() == null) {
+    if (event.serviceOrderId() == null) {
+      return;
+    }
+    if (event.purpose() == PaymentPurpose.ORDER_TOP_UP) {
+      onTopUpSucceeded(event);
+      return;
+    }
+    if (event.purpose() != PaymentPurpose.ORDER_PAYMENT) {
       return;
     }
     Optional<ServiceOrder> found = serviceOrderRepository.findByIdForUpdate(event.serviceOrderId());
@@ -1498,6 +1534,93 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
             Map.of("status", ServiceOrderStatus.AWAITING_PAYMENT.name()),
             auditAfter));
     notifyLabOwner(filmLabService.getLabForOrdering(order.getFilmLabId()), order);
+  }
+
+  /**
+   * UC30, BR-18 (TC-SM05-14): khoản bổ sung {@code ORDER_TOP_UP} thành công qua IPN.
+   *
+   * <ul>
+   *   <li>Khoá đơn ({@code SELECT ... FOR UPDATE}). Không có đơn → log, bỏ qua.
+   *   <li>{@code netPaid} đọc bằng {@link PaymentService#netPaidForOrder} trong cùng transaction
+   *       IPN: payment vừa {@code SUCCEEDED} là entity đang được quản lý trong cùng persistence
+   *       context (đã {@code save} trước khi publish), query đọc danh sách payment trả lại đúng
+   *       instance đó (và Hibernate auto-flush trước query) nên khoản vừa trả đã được tính.
+   *   <li>{@code AWAITING_TOP_UP} và {@code netPaid ≥ final_total_vnd} → {@code
+   *       READY_FOR_HANDOVER}; báo Photographer và chủ lab có thể bàn giao.
+   *   <li>{@code AWAITING_MACHINE_ASSIGNMENT} / {@code IN_PROCESSING} (khách trả sớm) hoặc {@code
+   *       AWAITING_TOP_UP} chưa đủ → không đổi trạng thái; báo chủ lab. Khi giao scan, đơn hết nợ
+   *       đi thẳng {@code READY_FOR_HANDOVER}.
+   *   <li>Trạng thái khác (đã huỷ…) → log, bỏ qua.
+   *   <li>BR-32: audit {@code ORDER_TOP_UP_PAID} (before/after {@code status}, {@code paymentId},
+   *       {@code amountVnd}, {@code netPaidVnd}).
+   * </ul>
+   */
+  private void onTopUpSucceeded(PaymentSucceededEvent event) {
+    Optional<ServiceOrder> found = serviceOrderRepository.findByIdForUpdate(event.serviceOrderId());
+    if (found.isEmpty()) {
+      log.warn(
+          "Top-up PaymentSucceededEvent for unknown service order {}, skipping",
+          event.serviceOrderId());
+      return;
+    }
+    ServiceOrder order = found.get();
+    ServiceOrderStatus before = order.getStatus();
+    if (!TOP_UP_PAYABLE_STATUSES.contains(before)) {
+      log.info(
+          "Top-up PaymentSucceededEvent for service order {} in status {}, skipping",
+          order.getId(),
+          before);
+      return;
+    }
+
+    long netPaid = paymentService.netPaidForOrder(order.getId());
+    boolean settled = order.getFinalTotalVnd() != null && netPaid >= order.getFinalTotalVnd();
+    if (before == ServiceOrderStatus.AWAITING_TOP_UP && settled) {
+      order.setStatus(ServiceOrderStatus.READY_FOR_HANDOVER);
+      order = serviceOrderRepository.saveAndFlush(order);
+    }
+
+    Map<String, Object> auditAfter = new LinkedHashMap<>();
+    auditAfter.put("status", order.getStatus().name());
+    auditAfter.put("paymentId", event.paymentId());
+    auditAfter.put("amountVnd", event.amountVnd());
+    auditAfter.put("netPaidVnd", netPaid);
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.ORDER_TOP_UP_PAID,
+            AuditTargetType.SERVICE_ORDER,
+            order.getId(),
+            null,
+            Map.of("status", before.name()),
+            auditAfter));
+
+    OrderingFilmLabResponse lab = filmLabService.getLabForOrdering(order.getFilmLabId());
+    if (order.getStatus() == ServiceOrderStatus.READY_FOR_HANDOVER) {
+      eventPublisher.publishEvent(
+          new NotificationEvent(
+              order.getPhotographerAccountId(),
+              NotificationType.ORDER_STATUS,
+              "Đã nhận thanh toán bổ sung đơn " + order.getOrderCode(),
+              "Đã nhận thanh toán bổ sung. Kết quả đơn "
+                  + order.getOrderCode()
+                  + " sẵn sàng bàn giao.",
+              null));
+      eventPublisher.publishEvent(
+          new NotificationEvent(
+              lab.ownerAccountId(),
+              NotificationType.ORDER_STATUS,
+              "Đơn " + order.getOrderCode() + " đã thanh toán bổ sung",
+              "Khách đã thanh toán bổ sung đơn " + order.getOrderCode() + ", có thể bàn giao.",
+              null));
+    } else {
+      eventPublisher.publishEvent(
+          new NotificationEvent(
+              lab.ownerAccountId(),
+              NotificationType.ORDER_STATUS,
+              "Đơn " + order.getOrderCode() + " đã thanh toán bổ sung",
+              "Khách đã thanh toán bổ sung đơn " + order.getOrderCode() + ".",
+              null));
+    }
   }
 
   /** UC71, UC04: báo Photographer ngày hẹn trả mới (gửi sau khi commit). */
