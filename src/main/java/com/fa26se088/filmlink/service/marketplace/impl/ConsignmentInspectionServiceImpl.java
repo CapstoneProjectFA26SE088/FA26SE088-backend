@@ -48,7 +48,7 @@ import com.fa26se088.filmlink.service.lab.FilmLabService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentInspectionService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
-import com.fa26se088.filmlink.service.notification.NotificationService;
+import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import java.io.IOException;
 import java.io.InputStream;
 import java.security.SecureRandom;
@@ -68,6 +68,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -103,7 +104,7 @@ public class ConsignmentInspectionServiceImpl implements ConsignmentInspectionSe
   private final SystemParameterService systemParameterService;
   private final StorageClient storageClient;
   private final AuditLogService auditLogService;
-  private final NotificationService notificationService;
+  private final ApplicationEventPublisher eventPublisher;
   private final Clock clock;
 
   @Override
@@ -289,12 +290,13 @@ public class ConsignmentInspectionServiceImpl implements ConsignmentInspectionSe
             null,
             Map.of("status", savedBooking.getStatus().name(), "itemId", savedItem.getId())));
 
-    notificationService.notify(
-        lab.ownerAccountId(),
-        NotificationType.MARKETPLACE,
-        "Lịch hẹn ký gửi mới " + savedBooking.getBookingCode(),
-        "Có lịch hẹn mang thiết bị " + savedItem.getItemName() + " tới kiểm định.",
-        null);
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            lab.ownerAccountId(),
+            NotificationType.MARKETPLACE,
+            "Lịch hẹn ký gửi mới " + savedBooking.getBookingCode(),
+            "Có lịch hẹn mang thiết bị " + savedItem.getItemName() + " tới kiểm định.",
+            null));
 
     return consignmentMapper.toBookingResponse(savedBooking, savedItem);
   }
@@ -428,12 +430,13 @@ public class ConsignmentInspectionServiceImpl implements ConsignmentInspectionSe
                 "conclusion", savedReport.getConclusion().name(),
                 "photoCount", savedPhotos.size())));
 
-    notificationService.notify(
-        item.getBooking().getSellerAccountId(),
-        NotificationType.MARKETPLACE,
-        "Đã có kết quả kiểm định cho " + item.getItemName(),
-        "Kết luận kiểm định: " + savedReport.getConclusion().name() + ".",
-        null);
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            item.getBooking().getSellerAccountId(),
+            NotificationType.MARKETPLACE,
+            "Đã có kết quả kiểm định cho " + item.getItemName(),
+            "Kết luận kiểm định: " + savedReport.getConclusion().name() + ".",
+            null));
 
     return consignmentMapper.toReportResponse(savedReport, item, savedChecks, savedPhotos);
   }

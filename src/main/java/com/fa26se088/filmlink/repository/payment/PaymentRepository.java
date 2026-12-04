@@ -3,8 +3,10 @@ package com.fa26se088.filmlink.repository.payment;
 import com.fa26se088.filmlink.entity.payment.Payment;
 import com.fa26se088.filmlink.entity.payment.enums.PaymentPurpose;
 import com.fa26se088.filmlink.entity.payment.enums.PaymentStatus;
+import com.fa26se088.filmlink.entity.payment.enums.PaymentDirection;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Page;
@@ -34,6 +36,8 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
   List<Payment> findByServiceOrderIdOrderByCreatedAtDesc(Long serviceOrderId);
 
   List<Payment> findByServiceOrderId(Long serviceOrderId);
+
+  List<Payment> findByConsignmentSaleId(Long consignmentSaleId);
 
   /** Giao dịch PENDING còn hạn cùng đơn, mục đích và số tiền — để trả lại link cũ (UC30). */
   @Query(
@@ -76,6 +80,23 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
   Page<Payment> findByCounterpartyAccountId(Long accountId, Pageable pageable);
 
   List<Payment> findByStatusAndPaymentUrlExpiresAtBefore(PaymentStatus status, Instant threshold);
+
+  /** Lượt thu tiền PENDING của đơn dịch vụ đã quá hạn link, khoá để job chuyển EXPIRED. */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query(
+      """
+      SELECT p FROM Payment p
+      WHERE p.status = :status
+        AND p.direction = :direction
+        AND p.purpose IN :purposes
+        AND p.paymentUrlExpiresAt < :now
+      ORDER BY p.id
+      """)
+  List<Payment> findStalePendingForUpdate(
+      @Param("status") PaymentStatus status,
+      @Param("direction") PaymentDirection direction,
+      @Param("purposes") Collection<PaymentPurpose> purposes,
+      @Param("now") Instant now);
 
   boolean existsByTransactionCode(String transactionCode);
 }

@@ -41,6 +41,7 @@ filmlink:
     hash-secret: ${VNPAY_HASH_SECRET:}
     pay-url: ${VNPAY_PAY_URL:https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
     return-url: ${VNPAY_RETURN_URL:}
+    allowed-return-urls: ${VNPAY_ALLOWED_RETURN_URLS:http://localhost:3000/payments/vnpay-return}
   # Lưu trữ file (client/storage). DB chỉ lưu blobKey, link tải là link ký có hạn.
   storage:
     provider: ${STORAGE_PROVIDER:local}

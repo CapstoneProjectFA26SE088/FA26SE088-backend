@@ -82,7 +82,8 @@ public class PaymentServiceImpl implements PaymentService {
         payerAccountId,
         amountVnd,
         clientIp,
-        "Thanh toan don hang FilmLink #" + serviceOrderId);
+        "Thanh toan don hang FilmLink #" + serviceOrderId,
+        null);
   }
 
   /** BR-18: thanh toán bổ sung (ORDER_TOP_UP) sau khi lab chốt giá; số tiền do {@code order} tính. */
@@ -96,7 +97,8 @@ public class PaymentServiceImpl implements PaymentService {
         payerAccountId,
         amountVnd,
         clientIp,
-        "Thanh toan bo sung don hang FilmLink #" + serviceOrderId);
+        "Thanh toan bo sung don hang FilmLink #" + serviceOrderId,
+        null);
   }
 
   /** UC62: tạo link thanh toán trực tuyến cho giao dịch mua thiết bị ký gửi (SALE_PAYMENT). */
@@ -104,6 +106,19 @@ public class PaymentServiceImpl implements PaymentService {
   @Transactional
   public PaymentLink createSalePayment(
       Long consignmentSaleId, Long buyerAccountId, long amountVnd, String clientIp) {
+    return createSalePayment(consignmentSaleId, buyerAccountId, amountVnd, clientIp, null);
+  }
+
+  /** Như trên, trình duyệt quay về {@code returnUrl} do FE gửi (phải nằm trong allowlist). */
+  @Override
+  @Transactional
+  public PaymentLink createSalePayment(
+      Long consignmentSaleId,
+      Long buyerAccountId,
+      long amountVnd,
+      String clientIp,
+      String returnUrl) {
+    requireAllowedReturnUrl(returnUrl);
     if (consignmentSaleId == null || buyerAccountId == null) {
       throw new BusinessException(
           ErrorCode.VALIDATION_ERROR, "Thiếu mã giao dịch ký gửi hoặc tài khoản người mua.");
@@ -130,13 +145,12 @@ public class PaymentServiceImpl implements PaymentService {
     if (pending.isPresent()) {
       Payment existing = pending.get();
       String url =
-          paymentGatewayClient.buildPaymentUrl(
+          buildGatewayUrl(
               existing.getTransactionCode(),
               existing.getAmountVnd(),
               orderInfo,
-              null,
-              DEFAULT_LOCALE,
-              clientIp);
+              clientIp,
+              returnUrl);
       return new PaymentLink(
           existing.getId(), existing.getTransactionCode(), url, existing.getPaymentUrlExpiresAt());
     }
@@ -176,8 +190,7 @@ public class PaymentServiceImpl implements PaymentService {
             null));
 
     String paymentUrl =
-        paymentGatewayClient.buildPaymentUrl(
-            txnRef, amountVnd, orderInfo, null, DEFAULT_LOCALE, clientIp);
+        buildGatewayUrl(txnRef, amountVnd, orderInfo, clientIp, returnUrl);
     return new PaymentLink(saved.getId(), txnRef, paymentUrl, expiresAt);
   }
 
@@ -255,8 +268,67 @@ public class PaymentServiceImpl implements PaymentService {
 
   @Override
   @Transactional
+  public int expireStalePendingPayments() {
+    List<Payment> stale =
+        paymentRepository.findStalePendingForUpdate(
+            PaymentStatus.PENDING,
+            PaymentDirection.IN,
+            List.of(PaymentPurpose.ORDER_PAYMENT, PaymentPurpose.ORDER_TOP_UP),
+            clock.instant());
+    for (Payment p : stale) {
+      p.setStatus(PaymentStatus.EXPIRED);
+      p.setFailureReason("Link thanh toán đã hết hạn hiệu lực.");
+      Payment saved = paymentRepository.save(p);
+      auditLogService.recordSuccess(
+          new AuditEntry(
+              AuditAction.PAYMENT_EXPIRED,
+              AuditTargetType.PAYMENT,
+              saved.getId(),
+              "Hết hạn lượt thanh toán " + saved.getTransactionCode(),
+              Map.of("status", PaymentStatus.PENDING.name()),
+              Map.of("status", saved.getStatus().name())));
+    }
+    log.info("[PaymentService] Hết hạn {} lượt thanh toán chưa có IPN.", stale.size());
+    return stale.size();
+  }
+
+  @Override
+  @Transactional
+  public void expirePendingSalePayments(Long consignmentSaleId, String reason) {
+    for (Payment p : paymentRepository.findByConsignmentSaleId(consignmentSaleId)) {
+      if (p.getStatus() != PaymentStatus.PENDING || p.getPurpose() != PaymentPurpose.SALE_PAYMENT) {
+        continue;
+      }
+      p.setStatus(PaymentStatus.EXPIRED);
+      p.setFailureReason(reason);
+      Payment saved = paymentRepository.save(p);
+      auditLogService.recordSuccess(
+          new AuditEntry(
+              AuditAction.PAYMENT_EXPIRED,
+              AuditTargetType.PAYMENT,
+              saved.getId(),
+              "Hết hạn lượt thanh toán " + saved.getTransactionCode() + ": " + reason,
+              Map.of("status", PaymentStatus.PENDING.name()),
+              Map.of("status", saved.getStatus().name())));
+    }
+  }
+
+  @Override
+  @Transactional
   public PaymentLink recreateOrderPaymentLink(
       Long serviceOrderId, AuthenticatedAccount currentAccount, String clientIp) {
+    return recreateOrderPaymentLink(serviceOrderId, currentAccount, clientIp, null);
+  }
+
+  /** Như trên, trình duyệt quay về {@code returnUrl} do FE gửi (phải nằm trong allowlist). */
+  @Override
+  @Transactional
+  public PaymentLink recreateOrderPaymentLink(
+      Long serviceOrderId,
+      AuthenticatedAccount currentAccount,
+      String clientIp,
+      String returnUrl) {
+    requireAllowedReturnUrl(returnUrl);
     if (currentAccount == null) {
       throw new BusinessException(
           ErrorCode.AUTHENTICATION_REQUIRED, "Cần đăng nhập để tạo link thanh toán.");
@@ -307,17 +379,23 @@ public class PaymentServiceImpl implements PaymentService {
 
     String safeIp = clientIp == null || clientIp.isBlank() ? "127.0.0.1" : clientIp;
     if (latestInbound.getPurpose() == PaymentPurpose.ORDER_TOP_UP) {
-      return createOrderTopUp(
+      return createOrderInPayment(
+          PaymentPurpose.ORDER_TOP_UP,
           serviceOrderId,
           latestInbound.getCounterpartyAccountId(),
           latestInbound.getAmountVnd(),
-          safeIp);
+          safeIp,
+          "Thanh toan bo sung don hang FilmLink #" + serviceOrderId,
+          returnUrl);
     }
-    return createOrderPayment(
+    return createOrderInPayment(
+        PaymentPurpose.ORDER_PAYMENT,
         serviceOrderId,
         latestInbound.getCounterpartyAccountId(),
         latestInbound.getAmountVnd(),
-        safeIp);
+        safeIp,
+        "Thanh toan don hang FilmLink #" + serviceOrderId,
+        returnUrl);
   }
 
   private PaymentLink createOrderInPayment(
@@ -326,7 +404,8 @@ public class PaymentServiceImpl implements PaymentService {
       Long payerAccountId,
       long amountVnd,
       String clientIp,
-      String orderInfo) {
+      String orderInfo,
+      String returnUrl) {
     if (serviceOrderId == null || payerAccountId == null) {
       throw new BusinessException(
           ErrorCode.VALIDATION_ERROR, "Thiếu mã đơn hàng hoặc tài khoản thanh toán.");
@@ -350,13 +429,12 @@ public class PaymentServiceImpl implements PaymentService {
     if (pending.isPresent()) {
       Payment existing = pending.get();
       String url =
-          paymentGatewayClient.buildPaymentUrl(
+          buildGatewayUrl(
               existing.getTransactionCode(),
               existing.getAmountVnd(),
               orderInfo,
-              null,
-              DEFAULT_LOCALE,
-              clientIp);
+              clientIp,
+              returnUrl);
       return new PaymentLink(
           existing.getId(), existing.getTransactionCode(), url, existing.getPaymentUrlExpiresAt());
     }
@@ -397,8 +475,7 @@ public class PaymentServiceImpl implements PaymentService {
             null));
 
     String paymentUrl =
-        paymentGatewayClient.buildPaymentUrl(
-            txnRef, amountVnd, orderInfo, null, DEFAULT_LOCALE, clientIp);
+        buildGatewayUrl(txnRef, amountVnd, orderInfo, clientIp, returnUrl);
     return new PaymentLink(saved.getId(), txnRef, paymentUrl, expiresAt);
   }
 
@@ -829,6 +906,30 @@ public class PaymentServiceImpl implements PaymentService {
             event.getResponseCode());
     if (!exists) {
       paymentGatewayEventRepository.save(event);
+    }
+  }
+
+  private String buildGatewayUrl(
+      String txnRef, long amountVnd, String orderInfo, String clientIp, String returnUrl) {
+    if (returnUrl == null || returnUrl.isBlank()) {
+      return paymentGatewayClient.buildPaymentUrl(
+          txnRef, amountVnd, orderInfo, null, DEFAULT_LOCALE, clientIp);
+    }
+    return paymentGatewayClient.buildPaymentUrl(
+        txnRef, amountVnd, orderInfo, null, DEFAULT_LOCALE, clientIp, returnUrl);
+  }
+
+  /** Return URL do FE gửi chỉ được dùng khi nằm trong allowlist cấu hình (P-06). */
+  private void requireAllowedReturnUrl(String returnUrl) {
+    if (returnUrl == null || returnUrl.isBlank()) {
+      return;
+    }
+    if (!paymentGatewayClient.isAllowedReturnUrl(returnUrl)) {
+      String message = "returnUrl không nằm trong danh sách được phép.";
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR,
+          message,
+          Map.of("errors", List.of(Map.of("field", "returnUrl", "message", message))));
     }
   }
 

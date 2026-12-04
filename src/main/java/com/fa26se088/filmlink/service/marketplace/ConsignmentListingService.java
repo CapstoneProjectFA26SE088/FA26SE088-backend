@@ -2,8 +2,11 @@ package com.fa26se088.filmlink.service.marketplace;
 
 import com.fa26se088.filmlink.dto.marketplace.request.CreatePriceOfferRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.PublishConsignmentListingRequest;
+import com.fa26se088.filmlink.dto.marketplace.request.ConsignmentListingFilter;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentListingDetailResponse;
+import com.fa26se088.filmlink.dto.marketplace.request.ConsignmentListingFilter;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentListingSummaryResponse;
+import com.fa26se088.filmlink.dto.marketplace.request.ConsignmentListingFilter;
 import com.fa26se088.filmlink.dto.marketplace.response.PriceOfferResponse;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import org.springframework.data.domain.Page;
@@ -25,6 +28,10 @@ public interface ConsignmentListingService {
 
   /** Danh sách tin đăng ký gửi đang mở bán công khai (UC61). */
   Page<ConsignmentListingSummaryResponse> listPublicListings(Pageable pageable);
+
+  /** UC61: như trên nhưng lọc theo loại, khoảng giá, hạng, lab và sắp xếp theo giá / mới nhất. */
+  Page<ConsignmentListingSummaryResponse> listPublicListings(
+      ConsignmentListingFilter filter, Pageable pageable);
 
   /** Chi tiết tin đăng ký gửi công khai kèm Condition Report (UC61). */
   ConsignmentListingDetailResponse getPublicListingDetail(Long listingId);

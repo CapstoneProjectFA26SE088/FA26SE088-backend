@@ -1,8 +1,12 @@
 package com.fa26se088.filmlink.repository.marketplace;
 
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentListing;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConditionGrade;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentItemType;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentListingStatus;
 import jakarta.persistence.LockModeType;
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -20,8 +24,34 @@ public interface ConsignmentListingRepository extends JpaRepository<ConsignmentL
 
   Page<ConsignmentListing> findByStatus(ConsignmentListingStatus status, Pageable pageable);
 
+  /** Tin đăng công khai có lọc; tham số {@code null} nghĩa là không lọc (UC61). */
+  @Query(
+      """
+      SELECT l FROM ConsignmentListing l
+      WHERE l.status = :status
+        AND (:filmLabId IS NULL OR l.filmLabId = :filmLabId)
+        AND (:minPrice IS NULL OR l.priceVnd >= :minPrice)
+        AND (:maxPrice IS NULL OR l.priceVnd <= :maxPrice)
+        AND (:itemType IS NULL OR EXISTS (
+              SELECT 1 FROM ConsignmentItem i
+              WHERE i.id = l.consignmentItemId AND i.itemType = :itemType))
+        AND (:grade IS NULL OR EXISTS (
+              SELECT 1 FROM ConditionReport r
+              WHERE r.consignmentItemId = l.consignmentItemId AND r.overallGrade = :grade))
+      """)
+  Page<ConsignmentListing> findPublic(
+      @Param("status") ConsignmentListingStatus status,
+      @Param("filmLabId") Long filmLabId,
+      @Param("minPrice") Long minPrice,
+      @Param("maxPrice") Long maxPrice,
+      @Param("itemType") ConsignmentItemType itemType,
+      @Param("grade") ConditionGrade grade,
+      Pageable pageable);
+
   /** Khoá dòng tin đăng khi người mua tạo đơn mua (UH-46: chỉ người đầu tiên khoá được ON_SALE). */
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT l FROM ConsignmentListing l WHERE l.id = :id")
   Optional<ConsignmentListing> findByIdForUpdate(@Param("id") Long id);
+
+  List<ConsignmentListing> findByConsignmentItemIdIn(Collection<Long> consignmentItemIds);
 }

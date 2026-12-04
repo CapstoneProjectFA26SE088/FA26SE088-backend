@@ -7,6 +7,9 @@ import static org.hamcrest.Matchers.notNullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -17,12 +20,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fa26se088.filmlink.client.payment.PaymentGatewayClient;
 import com.fa26se088.filmlink.client.storage.StorageClient;
-import com.fa26se088.filmlink.entity.account.UserAccount;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
+import com.fa26se088.filmlink.entity.account.UserAccount;
+import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.repository.account.UserAccountRepository;
 import com.fa26se088.filmlink.scheduler.PayoutGenerationJob;
 import com.fa26se088.filmlink.security.JwtTokenProvider;
 import com.fa26se088.filmlink.service.lab.impl.FilmLabFixture;
+import com.fa26se088.filmlink.service.marketplace.ConsignmentSaleService;
 import com.fa26se088.filmlink.service.notification.NotificationService;
 import com.jayway.jsonpath.JsonPath;
 import java.awt.image.BufferedImage;
@@ -55,8 +60,8 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockMultipartHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -78,6 +83,7 @@ class ConsignmentMarketplaceIntegrationTest {
   @Autowired private TransactionTemplate transactionTemplate;
   @Autowired private StorageClient storageClient;
   @Autowired private PayoutGenerationJob payoutGenerationJob;
+  @Autowired private ConsignmentSaleService consignmentSaleService;
 
   @MockitoBean private NotificationService notificationService;
   @MockitoBean private PaymentGatewayClient paymentGatewayClient;
@@ -462,6 +468,464 @@ class ConsignmentMarketplaceIntegrationTest {
     assertThat(sellerPayout.get("status")).isEqualTo("PENDING");
     assertThat(((Number) sellerPayout.get("amount_vnd")).longValue()).isEqualTo(2_550_000L);
     assertThat(sellerPayout.get("bank_account_number")).isEqualTo("1903999888777");
+
+    // 7. Seller thấy payout PENDING ở danh sách payout và danh sách giao dịch của mình
+    mockMvc
+        .perform(get("/api/v1/me/payouts").header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.content[0].status").value("PENDING"))
+        .andExpect(jsonPath("$.content[0].amountVnd").value(2_550_000));
+    mockMvc
+        .perform(get("/api/v1/me/payouts").header(HttpHeaders.AUTHORIZATION, bearer(buyer)))
+        .andExpect(jsonPath("$.totalElements").value(0));
+    mockMvc
+        .perform(
+            get("/api/v1/consignments/sales").header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(jsonPath("$.content[0].status").value("COMPLETED"))
+        .andExpect(jsonPath("$.content[0].payoutStatus").value("PENDING"));
+
+    // 8. Admin ghi nhận đã chuyển khoản kèm biên lai -> payout PAID, seller được thông báo
+    UserAccount admin = fixture.createAccount(UserAccountRole.ADMIN);
+    long payoutId =
+        jdbcTemplate.queryForObject(
+            "SELECT payout_id FROM payout_items WHERE consignment_sale_id = ?", Long.class, saleId);
+    mockMvc
+        .perform(
+            multipart("/api/v1/admin/payouts/" + payoutId + "/paid")
+                .file(new MockMultipartFile("receipt", "bill.jpg", "image/jpeg", sampleJpeg(99)))
+                .header(HttpHeaders.AUTHORIZATION, bearer(admin)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("PAID"));
+    mockMvc
+        .perform(get("/api/v1/me/payouts").header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(jsonPath("$.content[0].status").value("PAID"));
+    mockMvc
+        .perform(
+            get("/api/v1/consignments/sales").header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(jsonPath("$.content[0].payoutStatus").value("PAID"));
+
+    // 9. Các bên đều được thông báo dọc theo luồng
+    verify(notificationService, atLeastOnce())
+        .notify(eq(seller.getId()), eq(NotificationType.MARKETPLACE), anyString(), anyString(), any());
+    verify(notificationService, atLeastOnce())
+        .notify(eq(owner.getId()), eq(NotificationType.MARKETPLACE), anyString(), anyString(), any());
+    verify(notificationService, atLeastOnce())
+        .notify(eq(seller.getId()), eq(NotificationType.PAYMENT), anyString(), anyString(), any());
+
+    String receiptKey =
+        jdbcTemplate.queryForObject(
+            "SELECT receipt_blob_key FROM payouts WHERE id = ?", String.class, payoutId);
+    if (receiptKey != null) {
+      storageClient.delete(receiptKey);
+    }
+  }
+
+  @Test
+  @DisplayName("TC-F22-02, TC-SM16-04 không trả trong 15 phút thì sale huỷ, tin về ON_SALE")
+  void tcF2202_unpaidSaleExpires_listingBackOnSale() throws Exception {
+    long itemId = createInspectedItem();
+    long offerId =
+        ((Number)
+                JsonPath.read(
+                    offerPrice(itemId, 3_000_000L)
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(StandardCharsets.UTF_8),
+                    "$.id"))
+            .longValue();
+    mockMvc
+        .perform(
+            post("/api/v1/consignments/offers/" + offerId + "/accept")
+                .header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(status().isOk());
+    long listingId =
+        ((Number)
+                JsonPath.read(
+                    publishListing(itemId)
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(StandardCharsets.UTF_8),
+                    "$.id"))
+            .longValue();
+
+    String purchaseJson =
+        mockMvc
+            .perform(
+                post("/api/v1/consignment-listings/" + listingId + "/purchases")
+                    .header(HttpHeaders.AUTHORIZATION, bearer(buyer))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(
+                        """
+                        {
+                          "idempotencyKey": "%s",
+                          "paymentMethod": "ONLINE",
+                          "handoverMethod": "PICKUP_AT_LAB"
+                        }
+                        """
+                            .formatted(UUID.randomUUID())))
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+    long saleId = ((Number) JsonPath.read(purchaseJson, "$.id")).longValue();
+
+    // Chưa quá hạn: job không đổi gì.
+    consignmentSaleService.expireUnpaidSales();
+    assertThat(saleStatus(saleId)).isEqualTo("AWAITING_PAYMENT");
+
+    jdbcTemplate.update(
+        "UPDATE consignment_sales SET payment_due_at = ? WHERE id = ?",
+        Timestamp.from(Instant.now().minus(Duration.ofMinutes(1))),
+        saleId);
+
+    consignmentSaleService.expireUnpaidSales();
+
+    assertThat(saleStatus(saleId)).isEqualTo("CANCELLED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT cancellation_reason FROM consignment_sales WHERE id = ?",
+                String.class,
+                saleId))
+        .isEqualTo("PAYMENT_EXPIRED");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM consignment_listings WHERE id = ?", String.class, listingId))
+        .isEqualTo("ON_SALE");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM payments WHERE consignment_sale_id = ?",
+                String.class,
+                saleId))
+        .isEqualTo("EXPIRED");
+
+    // Chạy lần hai: không đổi thêm.
+    assertThat(consignmentSaleService.expireUnpaidSales()).isZero();
+    assertThat(saleStatus(saleId)).isEqualTo("CANCELLED");
+  }
+
+  @Test
+  @DisplayName("P-03 P-04 P-12 list APIs show own data only and other ids return 404")
+  void listApis_ownDataOnly_otherIds404() throws Exception {
+    UserAccount otherSeller = fixture.createAccount(UserAccountRole.PHOTOGRAPHER);
+    long itemId = createInspectedItem();
+    long offerId =
+        ((Number)
+                JsonPath.read(
+                    offerPrice(itemId, 3_000_000L)
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(StandardCharsets.UTF_8),
+                    "$.id"))
+            .longValue();
+
+    // Offer PENDING: seller và lab đều thấy pendingOffer.
+    mockMvc
+        .perform(
+            get("/api/v1/consignments/items").header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.content[0].id").value(itemId))
+        .andExpect(jsonPath("$.content[0].labName").value("Lab Consignment B"))
+        .andExpect(jsonPath("$.content[0].grade").value("B"))
+        .andExpect(jsonPath("$.content[0].pendingOffer.id").value(offerId))
+        .andExpect(jsonPath("$.content[0].pendingOffer.priceVnd").value(3_000_000));
+    mockMvc
+        .perform(
+            get("/api/v1/lab/consignments/items").header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.content[0].pendingOffer.id").value(offerId));
+
+    mockMvc
+        .perform(
+            post("/api/v1/consignments/offers/" + offerId + "/accept")
+                .header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(status().isOk());
+    long listingId =
+        ((Number)
+                JsonPath.read(
+                    publishListing(itemId)
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(StandardCharsets.UTF_8),
+                    "$.id"))
+            .longValue();
+    String purchaseJson =
+        mockMvc
+            .perform(
+                post("/api/v1/consignment-listings/" + listingId + "/purchases")
+                    .header(HttpHeaders.AUTHORIZATION, bearer(buyer))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(
+                        """
+                        {
+                          "idempotencyKey": "%s",
+                          "paymentMethod": "ONLINE",
+                          "handoverMethod": "PICKUP_AT_LAB"
+                        }
+                        """
+                            .formatted(UUID.randomUUID())))
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+    long saleId = ((Number) JsonPath.read(purchaseJson, "$.id")).longValue();
+
+    // Buyer thấy giao dịch của mình; người khác nhận 404.
+    mockMvc
+        .perform(
+            get("/api/v1/consignment-sales/" + saleId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(buyer)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("AWAITING_PAYMENT"))
+        .andExpect(jsonPath("$.labName").value("Lab Consignment B"))
+        .andExpect(jsonPath("$.listingId").value(listingId));
+    mockMvc
+        .perform(
+            get("/api/v1/consignment-sales/" + saleId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(otherSeller)))
+        .andExpect(status().isNotFound());
+    mockMvc
+        .perform(
+            get("/api/v1/consignment-sales").header(HttpHeaders.AUTHORIZATION, bearer(buyer)))
+        .andExpect(jsonPath("$.totalElements").value(1));
+    mockMvc
+        .perform(
+            get("/api/v1/consignment-sales")
+                .header(HttpHeaders.AUTHORIZATION, bearer(otherSeller)))
+        .andExpect(jsonPath("$.totalElements").value(0));
+
+    // Seller: bookings, sales, detail; người khác không thấy và item 404.
+    mockMvc
+        .perform(
+            get("/api/v1/consignments/bookings").header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.content[0].labName").value("Lab Consignment B"))
+        .andExpect(jsonPath("$.content[0].itemCount").value(1));
+    mockMvc
+        .perform(
+            get("/api/v1/consignments/bookings")
+                .header(HttpHeaders.AUTHORIZATION, bearer(otherSeller)))
+        .andExpect(jsonPath("$.totalElements").value(0));
+    mockMvc
+        .perform(
+            get("/api/v1/consignments/sales").header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.content[0].itemName").value("Nikon FM2 Chrome Body"))
+        .andExpect(jsonPath("$.content[0].sellerPayoutVnd").value(2_550_000));
+    mockMvc
+        .perform(
+            get("/api/v1/consignments/sales")
+                .header(HttpHeaders.AUTHORIZATION, bearer(otherSeller)))
+        .andExpect(jsonPath("$.totalElements").value(0));
+    mockMvc
+        .perform(
+            get("/api/v1/consignments/items/" + itemId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.item.saleStatus").value("AWAITING_PAYMENT"))
+        .andExpect(jsonPath("$.offers", hasSize(1)))
+        .andExpect(jsonPath("$.conditionReport.photos", hasSize(4)));
+    mockMvc
+        .perform(
+            get("/api/v1/consignments/items/" + itemId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(otherSeller)))
+        .andExpect(status().isNotFound());
+
+    // Lab: bookings trong ngày, sales, detail.
+    String tomorrow = LocalDate.now(VIETNAM_ZONE).plusDays(1).toString();
+    mockMvc
+        .perform(
+            get("/api/v1/lab/consignments/bookings")
+                .param("date", tomorrow)
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$", hasSize(1)))
+        .andExpect(jsonPath("$[0].itemName").value("Nikon FM2 Chrome Body"));
+    mockMvc
+        .perform(
+            get("/api/v1/lab/consignments/bookings")
+                .param("date", LocalDate.now(VIETNAM_ZONE).plusDays(2).toString())
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(jsonPath("$", hasSize(0)));
+    mockMvc
+        .perform(
+            get("/api/v1/lab/consignments/sales").header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.content[0].saleCode").exists())
+        .andExpect(jsonPath("$.content[0].totalVnd").value(3_000_000));
+    mockMvc
+        .perform(
+            get("/api/v1/lab/consignments/items/" + itemId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.item.id").value(itemId));
+
+    // Lab khác (không có lab) không thấy item của lab này.
+    UserAccount otherOwner = fixture.createAccount(UserAccountRole.FILM_LAB_OWNER);
+    long otherLabId = fixture.createLab(otherOwner, "Lab Consignment Other");
+    labIds.add(otherLabId);
+    mockMvc
+        .perform(
+            get("/api/v1/lab/consignments/items/" + itemId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(otherOwner)))
+        .andExpect(status().isNotFound());
+    mockMvc
+        .perform(
+            get("/api/v1/lab/consignments/items")
+                .header(HttpHeaders.AUTHORIZATION, bearer(otherOwner)))
+        .andExpect(jsonPath("$.totalElements").value(0));
+    mockMvc
+        .perform(
+            get("/api/v1/lab/consignments/sales")
+                .header(HttpHeaders.AUTHORIZATION, bearer(otherOwner)))
+        .andExpect(jsonPath("$.totalElements").value(0));
+  }
+
+  @Test
+  @DisplayName("P-06 returnUrl ngoài allowlist trả 400 và tin vẫn ON_SALE")
+  void returnUrlOutsideAllowlistReturns400() throws Exception {
+    long listingId = onSaleListingId();
+    when(paymentGatewayClient.isAllowedReturnUrl(anyString())).thenReturn(false);
+
+    mockMvc
+        .perform(
+            post("/api/v1/consignment-listings/" + listingId + "/purchases")
+                .header(HttpHeaders.AUTHORIZATION, bearer(buyer))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(purchaseBody("https://evil.example.test/steal")))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"))
+        .andExpect(jsonPath("$.errors[0].field").value("returnUrl"));
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM consignment_listings WHERE id = ?", String.class, listingId))
+        .isEqualTo("ON_SALE");
+  }
+
+  @Test
+  @DisplayName("P-06 returnUrl trong allowlist được đưa vào link thanh toán")
+  void allowedReturnUrlIsPassedToGateway() throws Exception {
+    long listingId = onSaleListingId();
+    String webReturn = "https://web.example.test/payments/vnpay-return";
+    when(paymentGatewayClient.isAllowedReturnUrl(webReturn)).thenReturn(true);
+    when(paymentGatewayClient.buildPaymentUrl(
+            anyString(), anyLong(), anyString(), any(), anyString(), anyString(), anyString()))
+        .thenAnswer(i -> "https://sandbox.vnpayment.vn/pay?vnp_ReturnUrl=" + i.getArgument(6));
+
+    mockMvc
+        .perform(
+            post("/api/v1/consignment-listings/" + listingId + "/purchases")
+                .header(HttpHeaders.AUTHORIZATION, bearer(buyer))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(purchaseBody(webReturn)))
+        .andExpect(status().isCreated())
+        .andExpect(
+            jsonPath("$.paymentLink.paymentUrl")
+                .value("https://sandbox.vnpayment.vn/pay?vnp_ReturnUrl=" + webReturn));
+  }
+
+  @Test
+  @DisplayName("P-25 lọc theo loại, giá, hạng, lab và sắp xếp tin ký gửi công khai")
+  void publicListingsSupportFiltersAndSort() throws Exception {
+    long listingId = onSaleListingId();
+    String base = "/api/v1/public/consignment-listings";
+    String lab = String.valueOf(labId);
+
+    mockMvc
+        .perform(get(base).param("filmLabId", lab))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.content[0].id").value(listingId));
+    mockMvc
+        .perform(get(base).param("filmLabId", lab).param("itemType", "CAMERA_BODY"))
+        .andExpect(jsonPath("$.totalElements").value(1));
+    mockMvc
+        .perform(get(base).param("filmLabId", lab).param("itemType", "LENS"))
+        .andExpect(jsonPath("$.totalElements").value(0));
+    mockMvc
+        .perform(get(base).param("filmLabId", lab).param("grade", "B"))
+        .andExpect(jsonPath("$.totalElements").value(1));
+    mockMvc
+        .perform(get(base).param("filmLabId", lab).param("grade", "A"))
+        .andExpect(jsonPath("$.totalElements").value(0));
+    mockMvc
+        .perform(get(base).param("filmLabId", lab).param("minPriceVnd", "3500000"))
+        .andExpect(jsonPath("$.totalElements").value(0));
+    mockMvc
+        .perform(
+            get(base)
+                .param("filmLabId", lab)
+                .param("minPriceVnd", "3000000")
+                .param("maxPriceVnd", "3000000"))
+        .andExpect(jsonPath("$.totalElements").value(1));
+    mockMvc
+        .perform(get(base).param("filmLabId", String.valueOf(labId + 1_000_000)))
+        .andExpect(jsonPath("$.totalElements").value(0));
+    mockMvc
+        .perform(get(base).param("filmLabId", lab).param("sort", "price"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1));
+    mockMvc
+        .perform(get(base).param("filmLabId", lab).param("sort", "newest"))
+        .andExpect(status().isOk());
+    mockMvc
+        .perform(get(base).param("sort", "random"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"));
+    mockMvc
+        .perform(get(base).param("size", "101"))
+        .andExpect(status().isBadRequest());
+  }
+  private String purchaseBody(String returnUrl) {
+    return """
+        {
+          "idempotencyKey": "%s",
+          "paymentMethod": "ONLINE",
+          "handoverMethod": "PICKUP_AT_LAB",
+          "returnUrl": "%s"
+        }
+        """
+        .formatted(UUID.randomUUID(), returnUrl);
+  }
+
+  private long onSaleListingId() throws Exception {
+    long itemId = createInspectedItem();
+    long offerId =
+        ((Number)
+                JsonPath.read(
+                    offerPrice(itemId, 3_000_000L)
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(StandardCharsets.UTF_8),
+                    "$.id"))
+            .longValue();
+    mockMvc
+        .perform(
+            post("/api/v1/consignments/offers/" + offerId + "/accept")
+                .header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(status().isOk());
+    return ((Number)
+            JsonPath.read(
+                publishListing(itemId)
+                    .andExpect(status().isCreated())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString(StandardCharsets.UTF_8),
+                "$.id"))
+        .longValue();
+  }
+
+  private String saleStatus(long saleId) {
+    return jdbcTemplate.queryForObject(
+        "SELECT status FROM consignment_sales WHERE id = ?", String.class, saleId);
   }
 
   private long createInspectedItem() throws Exception {

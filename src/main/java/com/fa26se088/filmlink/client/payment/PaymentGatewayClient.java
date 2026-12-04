@@ -42,6 +42,26 @@ public interface PaymentGatewayClient {
   boolean verifySignature(Map<String, String> params);
 
   /**
+   * Như {@link #buildPaymentUrl(String, long, String, String, String, String)} nhưng trình duyệt
+   * quay về {@code returnUrl} do FE gửi. Cổng không hỗ trợ thì dùng URL cấu hình sẵn.
+   */
+  default String buildPaymentUrl(
+      String txnRef,
+      long amountVnd,
+      String orderInfo,
+      String bankCode,
+      String locale,
+      String clientIp,
+      String returnUrl) {
+    return buildPaymentUrl(txnRef, amountVnd, orderInfo, bankCode, locale, clientIp);
+  }
+
+  /** {@code returnUrl} có nằm trong danh sách được phép hay không. */
+  default boolean isAllowedReturnUrl(String returnUrl) {
+    return false;
+  }
+
+  /**
    * Hoàn tiền giao dịch trực tuyến qua API cổng thanh toán.
    *
    * @param txnRef mã giao dịch gốc của FilmLink

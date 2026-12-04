@@ -20,6 +20,7 @@ import com.fa26se088.filmlink.entity.account.UserAccount;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.repository.account.UserAccountRepository;
+import com.fa26se088.filmlink.scheduler.PaymentExpiryJob;
 import com.fa26se088.filmlink.security.JwtTokenProvider;
 import com.fa26se088.filmlink.service.lab.impl.FilmLabFixture;
 import com.fa26se088.filmlink.service.notification.NotificationService;
@@ -81,6 +82,7 @@ class OrderPaymentVnPayIntegrationTest {
   @Autowired private ApplicationEventPublisher eventPublisher;
   @Autowired private TransactionTemplate transactionTemplate;
   @Autowired private StorageClient storageClient;
+  @Autowired private PaymentExpiryJob paymentExpiryJob;
 
   @MockitoBean private NotificationService notificationService;
 
@@ -194,6 +196,51 @@ class OrderPaymentVnPayIntegrationTest {
         .andExpect(jsonPath("$[0].transactionCode").value(txnRef))
         .andExpect(jsonPath("$[0].status").value("PENDING"))
         .andExpect(jsonPath("$[0].paymentUrl", startsWith("https://sandbox.vnpayment.vn")));
+  }
+
+  @Test
+  @DisplayName("TC-SM08-04 job: không có IPN trong hạn thì payment EXPIRED, đơn vẫn chờ thanh toán")
+  void tcSm0804_expiryJob_marksStalePendingPaymentExpired() throws Exception {
+    MvcResult created =
+        mockMvc
+            .perform(
+                post(ORDERS_PATH)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(photographer))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(onlineOrderJson(UUID.randomUUID(), 2)))
+            .andExpect(status().isCreated())
+            .andReturn();
+    long orderId =
+        ((Number)
+                JsonPath.read(created.getResponse().getContentAsString(StandardCharsets.UTF_8), "$.id"))
+            .longValue();
+
+    // Còn hạn: job không đổi gì.
+    paymentExpiryJob.run();
+    assertThat(paymentStatusOf(orderId)).isEqualTo("PENDING");
+
+    jdbcTemplate.update(
+        "UPDATE payments SET payment_url_expires_at = now() - interval '1 minute'"
+            + " WHERE service_order_id = ?",
+        orderId);
+
+    paymentExpiryJob.run();
+
+    assertThat(paymentStatusOf(orderId)).isEqualTo("EXPIRED");
+    // UH-18: đơn dịch vụ không bị huỷ bởi job này.
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM service_orders WHERE id = ?", String.class, orderId))
+        .isEqualTo("AWAITING_PAYMENT");
+
+    // Chạy lại: không đổi thêm.
+    paymentExpiryJob.run();
+    assertThat(paymentStatusOf(orderId)).isEqualTo("EXPIRED");
+  }
+
+  private String paymentStatusOf(long orderId) {
+    return jdbcTemplate.queryForObject(
+        "SELECT status FROM payments WHERE service_order_id = ?", String.class, orderId);
   }
 
   @Test
