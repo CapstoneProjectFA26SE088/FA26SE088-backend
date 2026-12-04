@@ -5,6 +5,7 @@ import com.fa26se088.filmlink.dto.masterdata.response.FilmProcessResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.FilmStockResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.ServiceTypeResponse;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Đọc danh mục thông số kỹ thuật ngành phim (MD-01, UC53, BR-16).
@@ -44,4 +45,10 @@ public interface MasterdataService {
    * @param query Từ khoá tìm kiếm (có thể null hoặc rỗng để lấy tất cả)
    */
   List<FilmStockResponse> getFilmStocks(String query);
+
+  /**
+   * Đọc một dòng phim theo id, <b>mọi trạng thái</b> (người gọi tự quyết dòng {@code DISCONTINUED}
+   * có dùng được không). Không có thì rỗng.
+   */
+  Optional<FilmStockResponse> findFilmStock(Long id);
 }
