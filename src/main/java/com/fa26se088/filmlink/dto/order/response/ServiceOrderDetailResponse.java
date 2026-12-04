@@ -28,6 +28,9 @@ import java.util.List;
  *     nhận trả phim cho khách
  * @param printLines BR-63: các dòng in (giá đã chụp), kèm cờ {@code billable}
  * @param printSubtotalVnd BR-63: tổng tiền các dòng in có {@code billable = true}
+ * @param outstandingVnd BR-18: số còn phải trả thêm (top-up) = {@code max(0, finalTotalVnd −
+ *     số đã trả ròng)}; {@code null} khi đơn chưa chốt giá, không phải {@code ONLINE} hoặc đã huỷ.
+ *     Khách trả qua {@code POST /api/v1/payments/by-order/{id}/payment-url}
  */
 public record ServiceOrderDetailResponse(
     Long id,
@@ -63,4 +66,5 @@ public record ServiceOrderDetailResponse(
     Instant createdAt,
     boolean filmReturnPending,
     List<OrderPrintLineResponse> printLines,
-    long printSubtotalVnd) {}
+    long printSubtotalVnd,
+    Long outstandingVnd) {}

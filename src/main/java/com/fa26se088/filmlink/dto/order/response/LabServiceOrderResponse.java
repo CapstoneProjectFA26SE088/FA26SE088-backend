@@ -28,7 +28,10 @@ import java.util.List;
  * <p>{@code printLines} (BR-63): các dòng in (giá đã chụp, cờ {@code billable}); {@code
  * printSubtotalVnd} = tổng tiền các dòng {@code billable}.
  *
- * <p>Chưa có shipment, thanh toán (task sau).
+ * <p>{@code outstandingVnd} (BR-18): số khách còn phải trả thêm = {@code max(0, finalTotalVnd −
+ * số đã trả ròng)}; {@code null} khi đơn chưa chốt giá, không phải {@code ONLINE} hoặc đã huỷ.
+ *
+ * <p>Chưa có shipment (task sau).
  */
 public record LabServiceOrderResponse(
     Long id,
@@ -65,4 +68,5 @@ public record LabServiceOrderResponse(
     Instant createdAt,
     boolean filmReturnPending,
     List<OrderPrintLineResponse> printLines,
-    long printSubtotalVnd) {}
+    long printSubtotalVnd,
+    Long outstandingVnd) {}

@@ -62,12 +62,14 @@ public interface LabServiceOrderService {
 
   /**
    * UC23, BR-25: lab xác nhận đã nhận phim của đơn {@code AWAITING_FILM}, đếm từng cuộn, ghi bằng
-   * chứng bàn giao kèm 1–10 ảnh và chốt giá → {@code AWAITING_MACHINE_ASSIGNMENT}.
+   * chứng bàn giao kèm 1–10 ảnh và chốt giá → {@code AWAITING_MACHINE_ASSIGNMENT}. UH-40: nhận
+   * thêm tối đa 5 cuộn. BR-18: chênh lệch → top-up PENDING hoặc hoàn. UH-25: nhận 0 cuộn → đơn
+   * {@code CANCELLED}, hoàn 100%, gắn cờ Admin.
    *
    * @throws com.fa26se088.filmlink.exception.BusinessException {@code ORDER_NOT_FOUND} (404),
-   *     {@code ORDER_STATUS_CONFLICT} (409), {@code VALIDATION_ERROR} (400: danh sách cuộn sai, số
-   *     ảnh ngoài 1–10), {@code ORDER_OPTION_NOT_SUPPORTED} (422: không nhận cuộn nào), lỗi {@code
-   *     STORAGE_*} khi ảnh sai loại / quá dung lượng
+   *     {@code ORDER_STATUS_CONFLICT} (409), {@code VALIDATION_ERROR} (400: danh sách cuộn sai,
+   *     cuộn thêm sai / quá 5, số ảnh ngoài 1–10), lỗi {@code STORAGE_*} khi ảnh sai loại / quá
+   *     dung lượng
    */
   LabServiceOrderResponse confirmFilmReceipt(
       Long ownerAccountId,
@@ -149,7 +151,8 @@ public interface LabServiceOrderService {
       Long ownerAccountId, Long orderId, Long rollId, SetFullResolutionLinkRequest request);
 
   /**
-   * UC26: lab giao scan sau công đoạn QC → {@code READY_FOR_HANDOVER}.
+   * UC26: lab giao scan sau công đoạn QC → {@code READY_FOR_HANDOVER}; BR-18: đơn ONLINE còn nợ →
+   * {@code AWAITING_TOP_UP} kèm khoản top-up PENDING.
    *
    * @throws com.fa26se088.filmlink.exception.BusinessException {@code ORDER_NOT_FOUND} (404),
    *     {@code ORDER_STATUS_CONFLICT} (409), {@code ORDER_STAGE_OUT_OF_ORDER} (422: chưa tới QC),
