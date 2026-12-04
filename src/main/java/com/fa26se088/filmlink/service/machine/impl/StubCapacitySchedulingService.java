@@ -63,5 +63,10 @@ public class StubCapacitySchedulingService implements CapacitySchedulingService 
         finalPromisedAt,
         finalPromisedAt);
   }
+
+  @Override
+  public void release(Long serviceOrderId) {
+    log.info("[STUB CapacityScheduling] release for orderId={}", serviceOrderId);
+  }
 }
 

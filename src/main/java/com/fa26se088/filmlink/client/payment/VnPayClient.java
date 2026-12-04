@@ -52,6 +52,10 @@ public class VnPayClient {
     return properties.isConfigured();
   }
 
+  public boolean isAllowedReturnUrl(String returnUrl) {
+    return properties.isAllowedReturnUrl(returnUrl);
+  }
+
   /**
    * Tạo URL chuyển người dùng sang cổng VNPay.
    *
@@ -69,6 +73,18 @@ public class VnPayClient {
       String bankCode,
       String locale,
       String clientIp) {
+    return buildPaymentUrl(txnRef, amountVnd, orderInfo, bankCode, locale, clientIp, null);
+  }
+
+  /** Như trên, {@code returnUrl} do FE gửi (đã kiểm allowlist); {@code null} thì dùng cấu hình. */
+  public String buildPaymentUrl(
+      String txnRef,
+      long amountVnd,
+      String orderInfo,
+      String bankCode,
+      String locale,
+      String clientIp,
+      String returnUrl) {
     ZonedDateTime now = ZonedDateTime.now(VNPAY_ZONE);
     SortedMap<String, String> params = new TreeMap<>();
     params.put("vnp_Version", VERSION);
@@ -83,7 +99,9 @@ public class VnPayClient {
     params.put("vnp_OrderInfo", orderInfo);
     params.put("vnp_OrderType", ORDER_TYPE_OTHER);
     params.put("vnp_Locale", locale);
-    params.put("vnp_ReturnUrl", properties.returnUrl());
+    params.put(
+        "vnp_ReturnUrl",
+        returnUrl != null && !returnUrl.isBlank() ? returnUrl : properties.returnUrl());
     params.put("vnp_IpAddr", clientIp);
     params.put("vnp_CreateDate", now.format(VNPAY_TIME));
     params.put("vnp_ExpireDate", now.plusMinutes(EXPIRE_MINUTES).format(VNPAY_TIME));

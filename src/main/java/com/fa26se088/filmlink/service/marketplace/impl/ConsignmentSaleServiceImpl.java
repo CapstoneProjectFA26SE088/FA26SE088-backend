@@ -23,6 +23,7 @@ import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentHandoverMethod
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentItemStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentListingStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentPaymentMethod;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentSaleCancellationReason;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentSaleStatus;
 import com.fa26se088.filmlink.entity.masterdata.enums.SystemParameterKey;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
@@ -42,7 +43,7 @@ import com.fa26se088.filmlink.service.lab.FilmLabService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentSaleService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
-import com.fa26se088.filmlink.service.notification.NotificationService;
+import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import com.fa26se088.filmlink.service.payment.CommissionService;
 import com.fa26se088.filmlink.service.payment.PaymentService;
 import com.fa26se088.filmlink.service.payment.PayoutService;
@@ -62,6 +63,7 @@ import java.util.Objects;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -98,7 +100,7 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
   private final SystemParameterService systemParameterService;
   private final StorageClient storageClient;
   private final AuditLogService auditLogService;
-  private final NotificationService notificationService;
+  private final ApplicationEventPublisher eventPublisher;
   private final Clock clock;
 
   /**
@@ -124,7 +126,7 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
         saleRepository.findByBuyerAccountIdAndIdempotencyKey(
             buyerAccount.id(), request.idempotencyKey());
     if (idempotent.isPresent()) {
-      return buildExistingSaleResponse(idempotent.get(), clientIp);
+      return buildExistingSaleResponse(idempotent.get(), clientIp, request.returnUrl());
     }
 
     ConsignmentListing listing =
@@ -193,8 +195,12 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
 
     ConsignmentSale savedSale = saleRepository.save(sale);
     PaymentLink link =
-        paymentService.createSalePayment(
-            savedSale.getId(), buyerAccount.id(), savedSale.getTotalVnd(), clientIp);
+        createSaleLink(
+            savedSale.getId(),
+            buyerAccount.id(),
+            savedSale.getTotalVnd(),
+            clientIp,
+            request.returnUrl());
 
     auditLogService.recordSuccess(
         new AuditEntry(
@@ -268,18 +274,20 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
             Map.of("status", saved.getStatus().name())));
 
     OrderingFilmLabResponse lab = filmLabService.getLabForOrdering(saved.getFilmLabId());
-    notificationService.notify(
-        lab.ownerAccountId(),
-        NotificationType.MARKETPLACE,
-        "Đơn ký gửi " + saved.getSaleCode() + " đã thanh toán",
-        "Người mua đã thanh toán trực tuyến; thiết bị sẵn sàng bàn giao tại quầy.",
-        null);
-    notificationService.notify(
-        item.getBooking().getSellerAccountId(),
-        NotificationType.MARKETPLACE,
-        "Thiết bị " + item.getItemName() + " đã có người mua thanh toán",
-        "Đơn mua " + saved.getSaleCode() + " đang chờ bàn giao cho người mua tại Lab.",
-        null);
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            lab.ownerAccountId(),
+            NotificationType.MARKETPLACE,
+            "Đơn ký gửi " + saved.getSaleCode() + " đã thanh toán",
+            "Người mua đã thanh toán trực tuyến; thiết bị sẵn sàng bàn giao tại quầy.",
+            null));
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            item.getBooking().getSellerAccountId(),
+            NotificationType.MARKETPLACE,
+            "Thiết bị " + item.getItemName() + " đã có người mua thanh toán",
+            "Đơn mua " + saved.getSaleCode() + " đang chờ bàn giao cho người mua tại Lab.",
+            null));
   }
 
   /**
@@ -397,14 +405,15 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
                 "commissionVnd", savedSale.getCommissionVnd(),
                 "sellerPayoutVnd", savedSale.getSellerPayoutVnd())));
 
-    notificationService.notify(
-        item.getBooking().getSellerAccountId(),
-        NotificationType.MARKETPLACE,
-        "Đã bàn giao thiết bị " + item.getItemName(),
-        "Người mua đã nhận thiết bị; khoản thanh toán "
-            + savedSale.getSellerPayoutVnd()
-            + " VND sẽ được giải ngân sau thời hạn đổi trả.",
-        null);
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            item.getBooking().getSellerAccountId(),
+            NotificationType.MARKETPLACE,
+            "Đã bàn giao thiết bị " + item.getItemName(),
+            "Người mua đã nhận thiết bị; khoản thanh toán "
+                + savedSale.getSellerPayoutVnd()
+                + " VND sẽ được giải ngân sau thời hạn đổi trả.",
+            null));
 
     ConsignmentHandoverResponse handoverDto =
         consignmentMapper.toHandoverResponse(savedHandover, savedPhotos);
@@ -443,8 +452,62 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
     return created;
   }
 
+  @Override
+  @Transactional
+  public int expireUnpaidSales() {
+    Instant now = clock.instant();
+    List<ConsignmentSale> overdue =
+        saleRepository.findOverdueForUpdate(ConsignmentSaleStatus.AWAITING_PAYMENT, now);
+    for (ConsignmentSale sale : overdue) {
+      sale.setStatus(ConsignmentSaleStatus.CANCELLED);
+      sale.setCancellationReason(ConsignmentSaleCancellationReason.PAYMENT_EXPIRED);
+      sale.setCancelledAt(now);
+      saleRepository.save(sale);
+
+      listingRepository
+          .findByIdForUpdate(sale.getConsignmentListingId())
+          .filter(listing -> listing.getStatus() == ConsignmentListingStatus.LOCKED)
+          .ifPresent(
+              listing -> {
+                listing.setStatus(ConsignmentListingStatus.ON_SALE);
+                listingRepository.save(listing);
+              });
+
+      paymentService.expirePendingSalePayments(sale.getId(), "Quá hạn thanh toán giao dịch ký gửi");
+
+      auditLogService.recordSuccess(
+          new AuditEntry(
+              AuditAction.CONSIGNMENT_SALE_EXPIRED,
+              AuditTargetType.CONSIGNMENT_SALE,
+              sale.getId(),
+              "Giao dịch ký gửi " + sale.getSaleCode() + " quá hạn thanh toán",
+              Map.of("status", ConsignmentSaleStatus.AWAITING_PAYMENT.name()),
+              Map.of(
+                  "status", ConsignmentSaleStatus.CANCELLED.name(),
+                  "cancellationReason", ConsignmentSaleCancellationReason.PAYMENT_EXPIRED.name())));
+
+      eventPublisher.publishEvent(
+          new NotificationEvent(
+              sale.getBuyerAccountId(),
+              NotificationType.MARKETPLACE,
+              "Giao dịch " + sale.getSaleCode() + " đã hết hạn thanh toán",
+              "Bạn chưa thanh toán trong thời hạn nên giao dịch đã bị huỷ và sản phẩm được mở bán lại.",
+              null));
+    }
+    log.info("[ConsignmentSaleService] Hết hạn thanh toán {} giao dịch ký gửi.", overdue.size());
+    return overdue.size();
+  }
+
+  private PaymentLink createSaleLink(
+      Long saleId, Long buyerId, long amountVnd, String clientIp, String returnUrl) {
+    if (returnUrl == null || returnUrl.isBlank()) {
+      return paymentService.createSalePayment(saleId, buyerId, amountVnd, clientIp);
+    }
+    return paymentService.createSalePayment(saleId, buyerId, amountVnd, clientIp, returnUrl);
+  }
+
   private ConsignmentSaleResponse buildExistingSaleResponse(
-      ConsignmentSale sale, String clientIp) {
+      ConsignmentSale sale, String clientIp, String returnUrl) {
     ConsignmentListing listing =
         listingRepository
             .findById(sale.getConsignmentListingId())
@@ -462,8 +525,8 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
                         ErrorCode.CONSIGNMENT_ITEM_NOT_FOUND, "Không tìm thấy thiết bị ký gửi."));
     PaymentLink link =
         sale.getStatus() == ConsignmentSaleStatus.AWAITING_PAYMENT
-            ? paymentService.createSalePayment(
-                sale.getId(), sale.getBuyerAccountId(), sale.getTotalVnd(), clientIp)
+            ? createSaleLink(
+                sale.getId(), sale.getBuyerAccountId(), sale.getTotalVnd(), clientIp, returnUrl)
             : null;
     ConsignmentHandoverResponse handoverDto =
         handoverRepository

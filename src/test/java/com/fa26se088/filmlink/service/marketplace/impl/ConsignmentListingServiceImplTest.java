@@ -41,7 +41,6 @@ import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.lab.FilmLabService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
-import com.fa26se088.filmlink.service.notification.NotificationService;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -53,6 +52,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
@@ -74,7 +74,7 @@ class ConsignmentListingServiceImplTest {
   @Mock private SystemParameterService systemParameterService;
   @Mock private StorageClient storageClient;
   @Mock private AuditLogService auditLogService;
-  @Mock private NotificationService notificationService;
+  @Mock private ApplicationEventPublisher eventPublisher;
 
   private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
 
@@ -97,7 +97,7 @@ class ConsignmentListingServiceImplTest {
             labAccessService,
             systemParameterService,
             auditLogService,
-            notificationService,
+            eventPublisher,
             clock);
     ownerAuth = new AuthenticatedAccount(OWNER_ID, "owner@test.com", UserAccountRole.FILM_LAB_OWNER);
     sellerAuth = new AuthenticatedAccount(SELLER_ID, "seller@test.com", UserAccountRole.PHOTOGRAPHER);

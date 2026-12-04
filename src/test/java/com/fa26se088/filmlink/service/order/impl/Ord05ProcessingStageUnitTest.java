@@ -43,6 +43,7 @@ import com.fa26se088.filmlink.exception.ErrorCode;
 import com.fa26se088.filmlink.mapper.order.ServiceOrderMapper;
 import com.fa26se088.filmlink.repository.order.FilmRollDamagePhotoRepository;
 import com.fa26se088.filmlink.repository.order.FilmRollRepository;
+import com.fa26se088.filmlink.repository.order.OrderPrintLineRepository;
 import com.fa26se088.filmlink.repository.order.ProcessingStageRecordRepository;
 import com.fa26se088.filmlink.repository.order.ServiceOrderRepository;
 import com.fa26se088.filmlink.service.account.UserAccountService;
@@ -54,10 +55,12 @@ import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.machine.CapacitySchedulingService;
 import com.fa26se088.filmlink.service.machine.ScheduleChangeService;
 import com.fa26se088.filmlink.service.masterdata.MasterdataService;
+import com.fa26se088.filmlink.service.masterdata.PrintSizeService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import com.fa26se088.filmlink.service.payment.CommissionService;
 import com.fa26se088.filmlink.service.payment.PaymentService;
+import com.fa26se088.filmlink.service.order.ServiceOrderService;
 import java.io.InputStream;
 import java.net.URI;
 import java.time.Clock;
@@ -112,6 +115,9 @@ class Ord05ProcessingStageUnitTest {
   @Mock private StorageClient storageClient;
   @Mock private PaymentService paymentService;
   @Mock private CommissionService commissionService;
+  @Mock private OrderPrintLineRepository orderPrintLineRepository;
+  @Mock private PrintSizeService printSizeService;
+  @Mock private ServiceOrderService serviceOrderService;
 
   private final ServiceOrderMapper serviceOrderMapper = new ServiceOrderMapper();
   private final Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
@@ -138,6 +144,9 @@ class Ord05ProcessingStageUnitTest {
             archiveService,
             storageClient,
             paymentService,
+            orderPrintLineRepository,
+            printSizeService,
+            serviceOrderService,
             clock);
     adminService =
         new AdminServiceOrderServiceImpl(
@@ -166,6 +175,9 @@ class Ord05ProcessingStageUnitTest {
             storageClient,
             commissionService,
             paymentService,
+            capacitySchedulingService,
+            orderPrintLineRepository,
+            printSizeService,
             clock);
   }
 
@@ -340,7 +352,7 @@ class Ord05ProcessingStageUnitTest {
         .thenReturn(List.of(roll1, roll2));
     when(serviceOrderRepository.saveAndFlush(any(ServiceOrder.class)))
         .thenAnswer(invocation -> invocation.getArgument(0));
-    when(paymentService.netPaidForOrder(ORDER_ID)).thenReturn(0L);
+    // B1-05: đơn PAY_AT_LAB không đọc payment khi chốt chênh lệch (settlePriceDifference).
 
     when(storageClient.upload(
             eq(StoragePurpose.DAMAGE_PHOTO), anyString(), any(InputStream.class), anyLong()))
@@ -391,6 +403,7 @@ class Ord05ProcessingStageUnitTest {
     assertThat(response.rolls().get(0).damagePhotos()).hasSize(2);
 
     verify(paymentService, never()).createOrderRefund(anyLong(), anyLong(), anyString());
+    verify(paymentService, never()).netPaidForOrder(anyLong());
 
     ArgumentCaptor<AuditEntry> auditCaptor = ArgumentCaptor.forClass(AuditEntry.class);
     verify(auditLogService).recordSuccess(auditCaptor.capture());

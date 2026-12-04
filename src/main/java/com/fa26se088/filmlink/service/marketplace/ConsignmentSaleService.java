@@ -29,4 +29,11 @@ public interface ConsignmentSaleService {
    * hạn yêu cầu trả hàng. Idempotent theo giao dịch.
    */
   int generateDueSellerPayouts();
+
+  /**
+   * UC62, UH-46: giao dịch {@code AWAITING_PAYMENT} quá hạn thanh toán chuyển {@code CANCELLED}
+   * ({@code PAYMENT_EXPIRED}), tin đăng {@code LOCKED} trở về {@code ON_SALE}. Idempotent; trả số
+   * giao dịch đã xử lý.
+   */
+  int expireUnpaidSales();
 }

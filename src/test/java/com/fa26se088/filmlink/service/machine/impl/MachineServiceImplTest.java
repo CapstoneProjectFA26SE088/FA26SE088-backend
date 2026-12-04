@@ -611,6 +611,45 @@ class MachineServiceImplTest {
   }
 
   @Test
+  @DisplayName(
+      "Khai báo thêm sự cố có expectedAvailableAt khi máy đang DOWN -> giữ nguyên trạng thái DOWN")
+  void reportIncident_whenMachineAlreadyDownWithExpectedAvailableAt_keepsStatusDown() {
+    FilmLab lab = createLab(10L, 100L);
+    when(labAccessService.requireOwnedLab(100L)).thenReturn(lab);
+
+    Machine p1 = new Machine();
+    ReflectionTestUtils.setField(p1, "id", 1L);
+    p1.setFilmLabId(10L);
+    p1.setMachineCode("P1");
+    p1.setMachineType(MachineType.PROCESSOR);
+    p1.setCapacityPerHour(2);
+    p1.setStatus(MachineStatus.DOWN);
+    when(machineRepository.findByIdAndFilmLabId(1L, 10L)).thenReturn(Optional.of(p1));
+    when(machineRepository.saveAndFlush(any(Machine.class))).thenAnswer(inv -> inv.getArgument(0));
+    when(machineIncidentRepository.saveAndFlush(any(MachineIncident.class)))
+        .thenAnswer(
+            inv -> {
+              MachineIncident inc = inv.getArgument(0);
+              ReflectionTestUtils.setField(inc, "id", 90L);
+              return inc;
+            });
+    when(orderCapacityAllocationRepository.findByFilmLabIdAndWorkDateGreaterThanEqual(any(), any()))
+        .thenReturn(List.of());
+
+    ReportMachineIncidentRequest request =
+        new ReportMachineIncidentRequest(
+            MachineIncidentCause.CHEMICALS_RUN_OUT,
+            "Hết hóa chất C-41 trong lúc máy vẫn đang DOWN",
+            Instant.parse("2026-11-18T02:00:00Z"),
+            Instant.parse("2026-11-18T08:00:00Z"));
+
+    MachineIncidentResponse response = machineService.reportIncident(100L, 1L, request);
+
+    assertThat(response.machineStatusAfter()).isEqualTo(MachineStatus.DOWN);
+    assertThat(p1.getStatus()).isEqualTo(MachineStatus.DOWN);
+  }
+
+  @Test
   @DisplayName("Khai báo sự cố cause = OTHER nhưng thiếu mô tả -> ném 400 VALIDATION_ERROR")
   void reportIncident_causeOtherWithoutDescription_throwsValidationError() {
     FilmLab lab = createLab(10L, 100L);
@@ -756,6 +795,124 @@ class MachineServiceImplTest {
             ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.MACHINE_INCIDENT_NOT_FOUND));
 
     verify(machineIncidentRepository, never()).saveAndFlush(any());
+  }
+
+  @Test
+  @DisplayName("getMyMachines trả về kèm openIncidents và scheduleChanges cho máy đang gặp sự cố")
+  void getMyMachines_includesOpenIncidentsWithScheduleChanges() {
+    FilmLab lab = createLab(10L, 100L);
+
+    Machine p1 = new Machine();
+    ReflectionTestUtils.setField(p1, "id", 1L);
+    p1.setFilmLabId(10L);
+    p1.setMachineCode("P1");
+    p1.setMachineType(MachineType.PROCESSOR);
+    p1.setCapacityPerHour(26);
+    p1.setStatus(MachineStatus.MAINTENANCE);
+    addStandardWeekHours(p1);
+
+    Machine s1 = new Machine();
+    ReflectionTestUtils.setField(s1, "id", 2L);
+    s1.setFilmLabId(10L);
+    s1.setMachineCode("S1");
+    s1.setMachineType(MachineType.SCANNER);
+    s1.setCapacityPerHour(327);
+    s1.setStatus(MachineStatus.ACTIVE);
+    addStandardWeekHours(s1);
+
+    MachineIncident openIncident = new MachineIncident();
+    ReflectionTestUtils.setField(openIncident, "id", 77L);
+    openIncident.setMachineId(1L);
+    openIncident.setCause(MachineIncidentCause.MACHINE_FAILURE);
+    openIncident.setDescription("Bảo trì đầu bơm");
+    openIncident.setUnavailableFrom(Instant.parse("2026-11-18T01:00:00Z"));
+    openIncident.setExpectedAvailableAt(Instant.parse("2026-11-18T09:00:00Z"));
+    openIncident.setMachineStatusAfter(MachineStatus.MAINTENANCE);
+    openIncident.setReportedByAccountId(100L);
+
+    ScheduleChange change = new ScheduleChange();
+    ReflectionTestUtils.setField(change, "id", 501L);
+    change.setServiceOrderId(301L);
+    change.setMachineIncidentId(77L);
+    change.setStepApplied(ScheduleChangeStep.RESCHEDULED);
+    change.setOldPromisedAt(Instant.parse("2026-11-19T11:00:00Z"));
+    change.setNewPromisedAt(Instant.parse("2026-11-20T11:00:00Z"));
+    change.setRequiresResponse(true);
+    change.setResponseDueAt(Instant.parse("2026-11-20T01:00:00Z"));
+
+    when(labAccessService.requireOwnedLab(100L)).thenReturn(lab);
+    when(machineRepository.findByFilmLabIdOrderByIdAsc(10L)).thenReturn(List.of(p1, s1));
+    when(machineIncidentRepository.findByMachineIdInAndResolvedAtIsNullOrderByIdDesc(
+            List.of(1L, 2L)))
+        .thenReturn(List.of(openIncident));
+    when(scheduleChangeRepository.findByMachineIncidentIdInOrderByIdAsc(List.of(77L)))
+        .thenReturn(List.of(change));
+
+    List<MachineResponse> result = machineService.getMyMachines(100L);
+
+    assertThat(result).hasSize(2);
+    assertThat(result.get(0).openIncidents()).hasSize(1);
+    MachineIncidentResponse incidentRes = result.get(0).openIncidents().get(0);
+    assertThat(incidentRes.id()).isEqualTo(77L);
+    assertThat(incidentRes.machineCode()).isEqualTo("P1");
+    assertThat(incidentRes.resolvedAt()).isNull();
+    assertThat(incidentRes.affectedOrderCount()).isEqualTo(1);
+    assertThat(incidentRes.scheduleChanges()).hasSize(1);
+    assertThat(incidentRes.scheduleChanges().get(0).id()).isEqualTo(501L);
+
+    assertThat(result.get(1).openIncidents()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("getMachineIncidents hỗ trợ lọc openOnly=true/false và kiểm tra quyền sở hữu máy")
+  void getMachineIncidents_supportsOpenOnlyFilterAndChecksOwnership() {
+    FilmLab lab = createLab(10L, 100L);
+    when(labAccessService.requireOwnedLab(100L)).thenReturn(lab);
+
+    Machine p1 = new Machine();
+    ReflectionTestUtils.setField(p1, "id", 1L);
+    p1.setFilmLabId(10L);
+    p1.setMachineCode("P1");
+    p1.setStatus(MachineStatus.DOWN);
+    when(machineRepository.findByIdAndFilmLabId(1L, 10L)).thenReturn(Optional.of(p1));
+    when(machineRepository.findByIdAndFilmLabId(999L, 10L)).thenReturn(Optional.empty());
+
+    MachineIncident open = new MachineIncident();
+    ReflectionTestUtils.setField(open, "id", 12L);
+    open.setMachineId(1L);
+    open.setCause(MachineIncidentCause.POWER_OUTAGE);
+    open.setUnavailableFrom(Instant.parse("2026-11-18T02:00:00Z"));
+    open.setMachineStatusAfter(MachineStatus.DOWN);
+    open.setReportedByAccountId(100L);
+
+    MachineIncident resolved = new MachineIncident();
+    ReflectionTestUtils.setField(resolved, "id", 11L);
+    resolved.setMachineId(1L);
+    resolved.setCause(MachineIncidentCause.MACHINE_FAILURE);
+    resolved.setUnavailableFrom(Instant.parse("2026-11-17T02:00:00Z"));
+    resolved.setExpectedAvailableAt(Instant.parse("2026-11-17T08:00:00Z"));
+    resolved.setMachineStatusAfter(MachineStatus.MAINTENANCE);
+    resolved.setReportedByAccountId(100L);
+    resolved.setResolvedAt(Instant.parse("2026-11-17T07:00:00Z"));
+
+    when(machineIncidentRepository.findByMachineIdAndResolvedAtIsNullOrderByIdDesc(1L))
+        .thenReturn(List.of(open));
+    when(machineIncidentRepository.findByMachineIdOrderByIdDesc(1L))
+        .thenReturn(List.of(open, resolved));
+
+    List<MachineIncidentResponse> openResult = machineService.getMachineIncidents(100L, 1L, true);
+    assertThat(openResult).hasSize(1);
+    assertThat(openResult.get(0).id()).isEqualTo(12L);
+
+    List<MachineIncidentResponse> allResult = machineService.getMachineIncidents(100L, 1L, false);
+    assertThat(allResult).hasSize(2);
+    assertThat(allResult.get(1).id()).isEqualTo(11L);
+    assertThat(allResult.get(1).resolvedAt()).isNotNull();
+
+    assertThatThrownBy(() -> machineService.getMachineIncidents(100L, 999L, false))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.MACHINE_NOT_FOUND));
   }
 
   private ServiceOrder createInProcessingOrder(

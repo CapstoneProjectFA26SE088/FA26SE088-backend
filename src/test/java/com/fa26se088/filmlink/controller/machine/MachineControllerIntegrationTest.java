@@ -757,6 +757,122 @@ class MachineControllerIntegrationTest {
 
   @Test
   @DisplayName(
+      "GET /machines trả về danh sách openIncidents (mới nhất trước) và GET /machines/{id}/incidents hỗ trợ openOnly; resolve hết toàn bộ sự cố mới trả máy về ACTIVE")
+  void getMyMachinesAndGetIncidents_exposesMultipleOpenIncidentsUntilAllResolved()
+      throws Exception {
+    // 1. Sự cố #1 không có expectedAvailableAt -> máy DOWN
+    String incident1Body =
+        """
+        {
+          "cause": "MACHINE_FAILURE",
+          "description": "Sự cố cũ chưa rõ giờ sửa",
+          "unavailableFrom": "2026-11-18T01:00:00Z"
+        }
+        """;
+    String incident1Response =
+        mockMvc
+            .perform(
+                post(API_PATH + "/" + savedP1Id + "/incidents")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerToken)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(incident1Body))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.machineStatusAfter", is("DOWN")))
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+    long incident1Id = objectMapper.readTree(incident1Response).get("id").asLong();
+
+    // 2. Sự cố #2 có expectedAvailableAt -> tổng cộng 2 sự cố mở trên P1
+    String incident2Body =
+        """
+        {
+          "cause": "CHEMICALS_RUN_OUT",
+          "description": "Hết hóa chất C-41",
+          "unavailableFrom": "2026-11-18T02:00:00Z",
+          "expectedAvailableAt": "2026-11-18T08:00:00Z"
+        }
+        """;
+    String incident2Response =
+        mockMvc
+            .perform(
+                post(API_PATH + "/" + savedP1Id + "/incidents")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerToken)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(incident2Body))
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+    long incident2Id = objectMapper.readTree(incident2Response).get("id").asLong();
+
+    // 3. GET /machines phải trả P1 status=DOWN kèm 2 openIncidents (mới nhất trước)
+    mockMvc
+        .perform(get(API_PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerToken))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].id", is(savedP1Id.intValue())))
+        .andExpect(jsonPath("$[0].status", is("DOWN")))
+        .andExpect(jsonPath("$[0].openIncidents", hasSize(2)))
+        .andExpect(jsonPath("$[0].openIncidents[0].id", is((int) incident2Id)))
+        .andExpect(jsonPath("$[0].openIncidents[1].id", is((int) incident1Id)))
+        .andExpect(jsonPath("$[1].id", is(savedS1Id.intValue())))
+        .andExpect(jsonPath("$[1].openIncidents", hasSize(0)));
+
+    // 4. GET /machines/{id}/incidents?openOnly=true trả về đúng 2 sự cố mở
+    mockMvc
+        .perform(
+            get(API_PATH + "/" + savedP1Id + "/incidents")
+                .param("openOnly", "true")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerToken))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$", hasSize(2)))
+        .andExpect(jsonPath("$[0].id", is((int) incident2Id)))
+        .andExpect(jsonPath("$[1].id", is((int) incident1Id)));
+
+    // 5. Giải quyết sự cố #2 -> máy vẫn DOWN vì còn sự cố #1; GET /machines chỉ còn 1 openIncident
+    mockMvc
+        .perform(
+            post(API_PATH + "/" + savedP1Id + "/incidents/" + incident2Id + "/resolve")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerToken))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.machineStatusAfter", is("DOWN")));
+
+    mockMvc
+        .perform(get(API_PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerToken))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].status", is("DOWN")))
+        .andExpect(jsonPath("$[0].openIncidents", hasSize(1)))
+        .andExpect(jsonPath("$[0].openIncidents[0].id", is((int) incident1Id)));
+
+    // GET /machines/{id}/incidents mặc định (openOnly=false) vẫn thấy cả 2 (1 mở, 1 đã đóng)
+    mockMvc
+        .perform(
+            get(API_PATH + "/" + savedP1Id + "/incidents")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerToken))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$", hasSize(2)))
+        .andExpect(jsonPath("$[0].id", is((int) incident2Id)))
+        .andExpect(jsonPath("$[0].resolvedAt", notNullValue()))
+        .andExpect(jsonPath("$[1].id", is((int) incident1Id)))
+        .andExpect(jsonPath("$[1].resolvedAt").value(nullValue()));
+
+    // 6. Giải quyết nốt sự cố #1 -> máy về ACTIVE và openIncidents rỗng
+    mockMvc
+        .perform(
+            post(API_PATH + "/" + savedP1Id + "/incidents/" + incident1Id + "/resolve")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerToken))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.machineStatusAfter", is("ACTIVE")));
+
+    mockMvc
+        .perform(get(API_PATH).header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerToken))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$[0].status", is("ACTIVE")))
+        .andExpect(jsonPath("$[0].openIncidents", hasSize(0)));
+  }
+
+  @Test
+  @DisplayName(
       "TC-WF04: Luồng Onboarding Lab End-to-End (Guest nộp đơn -> Admin duyệt -> Chủ lab tạo gói, bị chặn 422 khi thiếu máy -> Khai báo P1 & S1 + settings -> Bật nhận đơn thành công)")
   void tcWf04_endToEndLabOnboardingAndMachineReadinessWorkflow() throws Exception {
     Long activeServiceTypeId =

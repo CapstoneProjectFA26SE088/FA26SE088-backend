@@ -69,8 +69,13 @@ public class LabServiceOrderController {
 
   @GetMapping("/{id}")
   @Operation(
-      summary = "Chi tiết đơn của lab mình: cuộn (kèm giá đã chụp) và Photographer",
-      description = "Đơn không tồn tại hoặc thuộc lab khác → 404 ORDER_NOT_FOUND.")
+      summary = "Chi tiết đơn của lab mình: cuộn, dòng in (kèm giá đã chụp) và Photographer",
+      description =
+          "Đơn không tồn tại hoặc thuộc lab khác → 404 ORDER_NOT_FOUND. printLines (BR-63): khổ,"
+              + " kích thước, số lượng, cuộn (null = in cả đơn), giá đã chụp, billable (false khi"
+              + " cuộn không nhận / hỏng, không tính vào finalTotalVnd); printSubtotalVnd = tổng"
+              + " dòng billable. outstandingVnd (BR-18): số khách còn phải trả thêm (ONLINE, đã chốt"
+              + " giá, chưa huỷ), khác → null.")
   public LabServiceOrderResponse getMyOrder(
       @AuthenticationPrincipal AuthenticatedAccount account, @PathVariable Long id) {
     return labServiceOrderService.getMyOrder(account.id(), id);
@@ -102,12 +107,19 @@ public class LabServiceOrderController {
   @PostMapping(path = "/{id}/receipt", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
   @Operation(
       summary =
-          "Xác nhận đã nhận phim, đếm cuộn, chốt giá: AWAITING_FILM → AWAITING_MACHINE_ASSIGNMENT",
+          "Xác nhận đã nhận phim, đếm cuộn, chốt giá: AWAITING_FILM → AWAITING_MACHINE_ASSIGNMENT"
+              + " (0 cuộn → CANCELLED)",
       description =
-          "UC23, BR-25. Part `data` (JSON, Content-Type application/json): mỗi cuộn đã khai báo"
-              + " đúng một lần với received true/false, note ≤ 500. Part `photos`: 1–10 ảnh JPG/PNG"
-              + " ≤ 10 MB. Danh sách cuộn sai hoặc số ảnh sai → 400 VALIDATION_ERROR; không nhận"
-              + " cuộn nào → 422 ORDER_OPTION_NOT_SUPPORTED; sai trạng thái → 409"
+          "UC23, BR-25, BR-18, UH-40, UH-25. Part `data` (JSON, Content-Type application/json):"
+              + " mỗi cuộn đã khai báo đúng một lần với received true/false, note ≤ 500, addedRolls"
+              + " (tuỳ chọn, tối đa 5, tổng đơn ≤ 25): mỗi phần tử một cuộn nhận thêm"
+              + " {sameAsRollId, filmStockNameText?} cùng cấu hình và giá với cuộn mẫu. Part"
+              + " `photos`: 1–10 ảnh JPG/PNG ≤ 10 MB (kiểm cả khi nhận 0 cuộn). Giá chốt > số đã"
+              + " trả (ONLINE) → tạo một ORDER_TOP_UP PENDING, khách trả qua POST"
+              + " /api/v1/payments/by-order/{id}/payment-url; giá chốt < số đã trả → hoàn phần dư."
+              + " Nhận 0 cuộn và không có cuộn thêm → đơn CANCELLED, hoàn 100%, audit"
+              + " ORDER_FLAGGED_FOR_ADMIN, trả 200 với đơn đã huỷ. Danh sách cuộn sai, cuộn thêm"
+              + " sai / quá giới hạn, số ảnh sai → 400 VALIDATION_ERROR; sai trạng thái → 409"
               + " ORDER_STATUS_CONFLICT.")
   @io.swagger.v3.oas.annotations.parameters.RequestBody(
       content =
@@ -197,7 +209,12 @@ public class LabServiceOrderController {
               + " STORAGE_FILE_TOO_LARGE; JPEG hỏng / quá 2048 px → 422 ARCHIVE_PREVIEW_INVALID;"
               + " quá 100 ảnh → 422 ARCHIVE_PREVIEW_LIMIT_REACHED. Một file lỗi thì không file nào"
               + " được lưu. Cuộn không thuộc đơn / chưa nhận → 404 ORDER_ROLL_NOT_FOUND; đơn không"
-              + " IN_PROCESSING → 409 ORDER_STATUS_CONFLICT.")
+              + " IN_PROCESSING → 409 ORDER_STATUS_CONFLICT. BR-69: mỗi ảnh được đóng watermark"
+              + " `© <tên Photographer> · FilmLink` ở góc dưới phải và ghi metadata tác giả (EXIF"
+              + " Artist/Copyright, XMP dc:creator/dc:rights); metadata gốc (kể cả GPS) bị bỏ."
+              + " `checksumSha256`, `sizeBytes` là của file sau khi đóng dấu (file tải về khớp"
+              + " hash); `createdAt` là thời điểm upload. Không decode được → 422"
+              + " ARCHIVE_PREVIEW_INVALID; sau khi đóng dấu vẫn > 5 MB → 400 VALIDATION_ERROR.")
   public List<ScanFileResponse> addPreviewScans(
       @AuthenticationPrincipal AuthenticatedAccount account,
       @PathVariable Long id,
@@ -223,9 +240,11 @@ public class LabServiceOrderController {
 
   @PostMapping("/{id}/scan-delivery")
   @Operation(
-      summary = "Giao scan: IN_PROCESSING (công đoạn QC) → READY_FOR_HANDOVER",
+      summary = "Giao scan: IN_PROCESSING (công đoạn QC) → READY_FOR_HANDOVER / AWAITING_TOP_UP",
       description =
-          "UC26. Chưa tới QC → 422 ORDER_STAGE_OUT_OF_ORDER; còn cuộn RECEIVED thiếu ảnh xem trước"
+          "UC26, BR-18. Đơn ONLINE còn nợ (finalTotalVnd > số đã trả) → AWAITING_TOP_UP, có đúng"
+              + " một ORDER_TOP_UP PENDING bằng outstandingVnd; khách trả xong (IPN) → đơn sang"
+              + " READY_FOR_HANDOVER. Chưa tới QC → 422 ORDER_STAGE_OUT_OF_ORDER; còn cuộn RECEIVED thiếu ảnh xem trước"
               + " hoặc link file gốc → 422 ARCHIVE_DELIVERY_INCOMPLETE (property incompleteRolls);"
               + " đơn không IN_PROCESSING → 409 ORDER_STATUS_CONFLICT.")
   public LabServiceOrderResponse deliverScans(
@@ -241,8 +260,12 @@ public class LabServiceOrderController {
               + " (bắt buộc), note ≤ 500. keepNegativesAtLab = false: part `photos` 1–10 ảnh"
               + " JPG/PNG ≤ 10 MB, ghi bàn giao COLLECTED_AT_LAB; số ảnh sai → 400"
               + " VALIDATION_ERROR. keepNegativesAtLab = true: không ghi bàn giao, ảnh gửi kèm bị"
-              + " bỏ qua. Sai trạng thái → 409 ORDER_STATUS_CONFLICT; đơn của lab khác → 404"
-              + " ORDER_NOT_FOUND. Gửi phim về bằng vận chuyển chưa hỗ trợ.")
+              + " bỏ qua. Đơn CANCELLED còn filmReturnPending = true (huỷ sau khi lab nhận phim,"
+              + " BR-25): bắt buộc keepNegativesAtLab = false (true → 400 VALIDATION_ERROR) và 1–10"
+              + " ảnh; ghi COLLECTED_AT_LAB, đơn vẫn CANCELLED, filmReturnPending thành false. Sai"
+              + " trạng thái (kể cả đơn đã huỷ không còn phải trả phim) → 409"
+              + " ORDER_STATUS_CONFLICT; đơn của lab khác → 404 ORDER_NOT_FOUND. Gửi phim về bằng"
+              + " vận chuyển chưa hỗ trợ.")
   @io.swagger.v3.oas.annotations.parameters.RequestBody(
       content =
           @Content(

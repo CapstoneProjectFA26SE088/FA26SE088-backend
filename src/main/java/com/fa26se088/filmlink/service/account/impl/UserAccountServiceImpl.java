@@ -10,6 +10,7 @@ import com.fa26se088.filmlink.dto.account.request.ResetPasswordRequest;
 import com.fa26se088.filmlink.dto.account.request.UpdateAccountRequest;
 import com.fa26se088.filmlink.dto.account.request.VerifyEmailRequest;
 import com.fa26se088.filmlink.dto.account.request.VerifyPasswordResetOtpRequest;
+import com.fa26se088.filmlink.dto.account.response.AccountBriefResponse;
 import com.fa26se088.filmlink.dto.account.response.AccountNotificationPreferenceResponse;
 import com.fa26se088.filmlink.dto.account.response.PasswordResetTokenResponse;
 import com.fa26se088.filmlink.dto.account.response.TokenResponse;
@@ -38,6 +39,8 @@ import io.jsonwebtoken.JwtException;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
@@ -785,5 +788,21 @@ public class UserAccountServiceImpl implements UserAccountService {
             "Vô hiệu hoá tài khoản: " + account.getEmail(),
             null,
             null));
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public Map<Long, AccountBriefResponse> getAccountBriefs(Collection<Long> accountIds) {
+    if (accountIds == null || accountIds.isEmpty()) {
+      return Map.of();
+    }
+    Map<Long, AccountBriefResponse> result = new HashMap<>();
+    for (UserAccount account : userAccountRepository.findAllById(accountIds)) {
+      result.put(
+          account.getId(),
+          new AccountBriefResponse(
+              account.getId(), account.getFullName(), account.getPhoneNumber()));
+    }
+    return result;
   }
 }

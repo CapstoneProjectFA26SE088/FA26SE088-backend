@@ -9,11 +9,14 @@ import com.fa26se088.filmlink.dto.account.request.ResetPasswordRequest;
 import com.fa26se088.filmlink.dto.account.request.UpdateAccountRequest;
 import com.fa26se088.filmlink.dto.account.request.VerifyEmailRequest;
 import com.fa26se088.filmlink.dto.account.request.VerifyPasswordResetOtpRequest;
+import com.fa26se088.filmlink.dto.account.response.AccountBriefResponse;
 import com.fa26se088.filmlink.dto.account.response.AccountNotificationPreferenceResponse;
 import com.fa26se088.filmlink.dto.account.response.PasswordResetTokenResponse;
 import com.fa26se088.filmlink.dto.account.response.TokenResponse;
 import com.fa26se088.filmlink.dto.account.response.UserAccountResponse;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
+import java.util.Collection;
+import java.util.Map;
 import java.util.Optional;
 
 /** Vòng đời tài khoản: đăng ký Photographer, xác thực email, hồ sơ của chính mình (UC06), đổi mật khẩu (UC02), quên mật khẩu (SCR-03), tạo tài khoản Admin. */
@@ -50,6 +53,9 @@ public interface UserAccountService {
 
   /** Thông tin tài khoản đang đăng nhập. */
   UserAccountResponse getCurrentAccount(Long accountId);
+
+  /** P-04: lấy họ tên và số điện thoại của nhiều tài khoản trong một truy vấn. */
+  Map<Long, AccountBriefResponse> getAccountBriefs(Collection<Long> accountIds);
 
   /**
    * Lấy cấu hình nhận thông báo và thông tin người nhận của tài khoản (UC04).

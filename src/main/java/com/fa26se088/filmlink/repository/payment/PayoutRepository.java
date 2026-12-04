@@ -20,6 +20,8 @@ public interface PayoutRepository extends JpaRepository<Payout, Long> {
 
   Page<Payout> findByFilmLabId(Long filmLabId, Pageable pageable);
 
+  Page<Payout> findByRecipientAccountId(Long recipientAccountId, Pageable pageable);
+
   Page<Payout> findByStatus(PayoutStatus status, Pageable pageable);
 
   /** Khoá dòng payout để hai Admin không cùng ghi nhận chuyển khoản một đợt. */

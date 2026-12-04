@@ -12,14 +12,14 @@ import com.fa26se088.filmlink.entity.audit.enums.AuditTargetType;
 import com.fa26se088.filmlink.entity.lab.FilmLab;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.entity.payment.Commission;
-import com.fa26se088.filmlink.entity.payment.Payout;
-import com.fa26se088.filmlink.entity.payment.PayoutAccount;
-import com.fa26se088.filmlink.entity.payment.PayoutItem;
 import com.fa26se088.filmlink.entity.payment.enums.CommissionCollectionMode;
 import com.fa26se088.filmlink.entity.payment.enums.CommissionKind;
 import com.fa26se088.filmlink.entity.payment.enums.CommissionStatus;
 import com.fa26se088.filmlink.entity.payment.enums.PayoutRecipientType;
 import com.fa26se088.filmlink.entity.payment.enums.PayoutStatus;
+import com.fa26se088.filmlink.entity.payment.Payout;
+import com.fa26se088.filmlink.entity.payment.PayoutAccount;
+import com.fa26se088.filmlink.entity.payment.PayoutItem;
 import com.fa26se088.filmlink.exception.BusinessException;
 import com.fa26se088.filmlink.exception.ErrorCode;
 import com.fa26se088.filmlink.mapper.payment.PayoutAccountMapper;
@@ -35,19 +35,21 @@ import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.notification.NotificationService;
 import com.fa26se088.filmlink.service.payment.PaymentService;
 import com.fa26se088.filmlink.service.payment.PayoutService;
-import java.io.IOException;
 import java.io.InputStream;
+import java.io.IOException;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -88,6 +90,19 @@ public class PayoutServiceImpl implements PayoutService {
    * {@code service_order_id} chưa xuất hiện trong {@code payout_items} (được bảo vệ bởi unique
    * index {@code uq_payout_items_order}).
    */
+  @Override
+  @Transactional(readOnly = true)
+  public Map<Long, PayoutStatus> getPayoutStatusBySaleIds(Collection<Long> consignmentSaleIds) {
+    if (consignmentSaleIds == null || consignmentSaleIds.isEmpty()) {
+      return Map.of();
+    }
+    Map<Long, PayoutStatus> result = new HashMap<>();
+    for (PayoutItem item : payoutItemRepository.findByConsignmentSaleIdIn(consignmentSaleIds)) {
+      result.put(item.getConsignmentSaleId(), item.getPayout().getStatus());
+    }
+    return result;
+  }
+
   @Override
   @Transactional
   public int generateDuePayouts() {
@@ -315,6 +330,13 @@ public class PayoutServiceImpl implements PayoutService {
       Pageable pageable, AuthenticatedAccount ownerAccount) {
     FilmLab lab = labAccessService.requireOwnedLab(ownerAccount.id());
     return mapPageWithItems(payoutRepository.findByFilmLabId(lab.getId(), pageable));
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public Page<PayoutResponse> getMySellerPayouts(
+      Pageable pageable, AuthenticatedAccount account) {
+    return mapPageWithItems(payoutRepository.findByRecipientAccountId(account.id(), pageable));
   }
 
   @Override

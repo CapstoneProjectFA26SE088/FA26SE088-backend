@@ -32,6 +32,7 @@ import com.fa26se088.filmlink.mapper.lab.ServicePackageMapper;
 import com.fa26se088.filmlink.repository.lab.FilmLabImageRepository;
 import com.fa26se088.filmlink.repository.lab.FilmLabOpeningHourRepository;
 import com.fa26se088.filmlink.repository.lab.FilmLabRepository;
+import com.fa26se088.filmlink.repository.lab.PrintPriceTierRepository;
 import com.fa26se088.filmlink.repository.lab.ServicePackageRepository;
 import com.fa26se088.filmlink.repository.lab.ServicePackageScanOptionRepository;
 import com.fa26se088.filmlink.service.account.event.LabRegistrationApprovedEvent;
@@ -78,6 +79,7 @@ class FilmLabServiceImplTest {
   @Mock private StorageClient storageClient;
   @Mock private AuditLogService auditLogService;
   @Mock private ServicePackageScanOptionRepository scanOptionRepository;
+  @Mock private PrintPriceTierRepository printPriceTierRepository;
 
   private FilmLabServiceImpl service;
   private FilmLab lab;
@@ -96,7 +98,8 @@ class FilmLabServiceImplTest {
             auditLogService,
             new FilmLabMapper(),
             scanOptionRepository,
-            new ServicePackageMapper());
+            new ServicePackageMapper(),
+            printPriceTierRepository);
     lab = new FilmLab();
     ReflectionTestUtils.setField(lab, "id", LAB_ID);
     lab.setOwnerAccountId(OWNER_ID);

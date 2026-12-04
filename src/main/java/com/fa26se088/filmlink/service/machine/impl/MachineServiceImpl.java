@@ -98,9 +98,54 @@ public class MachineServiceImpl implements MachineService {
   @Transactional(readOnly = true)
   public List<MachineResponse> getMyMachines(Long ownerAccountId) {
     FilmLab lab = labAccessService.requireOwnedLab(ownerAccountId);
-    return machineRepository.findByFilmLabIdOrderByIdAsc(lab.getId()).stream()
-        .map(machineMapper::toResponse)
+    List<Machine> machines = machineRepository.findByFilmLabIdOrderByIdAsc(lab.getId());
+    if (machines.isEmpty()) {
+      return List.of();
+    }
+
+    List<Long> machineIds = machines.stream().map(Machine::getId).toList();
+    List<MachineIncident> openIncidents =
+        machineIncidentRepository.findByMachineIdInAndResolvedAtIsNullOrderByIdDesc(machineIds);
+    Map<Long, List<ScheduleChangeSummaryResponse>> changesByIncidentId =
+        loadScheduleChangesByIncidentId(openIncidents);
+
+    Map<Long, Machine> machinesById =
+        machines.stream().collect(Collectors.toMap(Machine::getId, Function.identity()));
+    Map<Long, List<MachineIncidentResponse>> openIncidentsByMachineId = new LinkedHashMap<>();
+    for (MachineIncident incident : openIncidents) {
+      Machine machine = machinesById.get(incident.getMachineId());
+      if (machine == null) {
+        continue;
+      }
+      List<ScheduleChangeSummaryResponse> changes =
+          changesByIncidentId.getOrDefault(incident.getId(), List.of());
+      openIncidentsByMachineId
+          .computeIfAbsent(machine.getId(), ignored -> new ArrayList<>())
+          .add(
+              toIncidentResponse(
+                  incident, machine, incident.getMachineStatusAfter(), changes.size(), changes));
+    }
+
+    return machines.stream()
+        .map(
+            machine ->
+                machineMapper.toResponse(
+                    machine, openIncidentsByMachineId.getOrDefault(machine.getId(), List.of())))
         .toList();
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public List<MachineIncidentResponse> getMachineIncidents(
+      Long ownerAccountId, Long machineId, boolean openOnly) {
+    FilmLab lab = labAccessService.requireOwnedLab(ownerAccountId);
+    Machine machine = requireOwnedMachine(machineId, lab.getId());
+    List<MachineIncident> incidents =
+        openOnly
+            ? machineIncidentRepository.findByMachineIdAndResolvedAtIsNullOrderByIdDesc(
+                machine.getId())
+            : machineIncidentRepository.findByMachineIdOrderByIdDesc(machine.getId());
+    return toIncidentResponses(machine, incidents);
   }
 
   @Override
@@ -250,7 +295,9 @@ public class MachineServiceImpl implements MachineService {
         machine.getMachineCode(),
         machine.getCapacityPerHour());
 
-    return machineMapper.toResponse(machine);
+    List<MachineIncident> openIncidents =
+        machineIncidentRepository.findByMachineIdAndResolvedAtIsNullOrderByIdDesc(machine.getId());
+    return machineMapper.toResponse(machine, toIncidentResponses(machine, openIncidents));
   }
 
   @Override
@@ -299,7 +346,10 @@ public class MachineServiceImpl implements MachineService {
     validateIncidentRequest(request, description);
 
     MachineStatus statusBefore = machine.getStatus();
-    MachineStatus statusAfter = request.expectedAvailableAt() != null ? MachineStatus.MAINTENANCE : MachineStatus.DOWN;
+    MachineStatus statusAfter =
+        (statusBefore == MachineStatus.DOWN || request.expectedAvailableAt() == null)
+            ? MachineStatus.DOWN
+            : MachineStatus.MAINTENANCE;
 
     MachineIncident incident = new MachineIncident();
     incident.setMachineId(machine.getId());
@@ -422,6 +472,44 @@ public class MachineServiceImpl implements MachineService {
     boolean hasUnboundedDowntime =
         openIncidents.stream().anyMatch(open -> open.getExpectedAvailableAt() == null);
     return hasUnboundedDowntime ? MachineStatus.DOWN : MachineStatus.MAINTENANCE;
+  }
+
+  private Map<Long, List<ScheduleChangeSummaryResponse>> loadScheduleChangesByIncidentId(
+      List<MachineIncident> incidents) {
+    if (incidents.isEmpty()) {
+      return Map.of();
+    }
+    List<Long> incidentIds = incidents.stream().map(MachineIncident::getId).toList();
+    Map<Long, List<ScheduleChangeSummaryResponse>> result = new LinkedHashMap<>();
+    for (ScheduleChange change :
+        scheduleChangeRepository.findByMachineIncidentIdInOrderByIdAsc(incidentIds)) {
+      result
+          .computeIfAbsent(change.getMachineIncidentId(), ignored -> new ArrayList<>())
+          .add(toScheduleChangeSummary(change));
+    }
+    return result;
+  }
+
+  private List<MachineIncidentResponse> toIncidentResponses(
+      Machine machine, List<MachineIncident> incidents) {
+    if (incidents.isEmpty()) {
+      return List.of();
+    }
+    Map<Long, List<ScheduleChangeSummaryResponse>> changesByIncidentId =
+        loadScheduleChangesByIncidentId(incidents);
+    return incidents.stream()
+        .map(
+            incident -> {
+              List<ScheduleChangeSummaryResponse> changes =
+                  changesByIncidentId.getOrDefault(incident.getId(), List.of());
+              return toIncidentResponse(
+                  incident,
+                  machine,
+                  incident.getMachineStatusAfter(),
+                  changes.size(),
+                  changes);
+            })
+        .toList();
   }
 
   private static MachineIncidentResponse toIncidentResponse(

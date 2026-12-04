@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fa26se088.filmlink.client.llm.LlmClient.ChatMessage;
+import com.fa26se088.filmlink.client.llm.LlmClient.ChatOptions;
 import com.fa26se088.filmlink.client.llm.LlmClient.ChatResult;
 import com.fa26se088.filmlink.client.llm.LlmClient.ChatRole;
 import com.fa26se088.filmlink.client.llm.LlmClient.EmbeddingResult;
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -108,6 +110,46 @@ class OpenAiLlmClientTest {
     assertThat(result.model()).isEqualTo("gpt-4o-mini-2024-07-18");
     assertThat(result.promptTokens()).isEqualTo(120);
     assertThat(result.completionTokens()).isEqualTo(15);
+  }
+
+  @Test
+  @DisplayName("B1-09 chat với json_object gửi response_format, temperature và max_tokens riêng")
+  void chatWithJsonObjectOption_sendsResponseFormatAndTemperature() {
+    responseBody =
+        """
+        {"model":"gpt-4o-mini",
+         "choices":[{"index":0,"message":{"role":"assistant","content":"{\\"relevant\\":false}"}}],
+         "usage":{"prompt_tokens":50,"completion_tokens":5}}
+        """;
+
+    ChatResult result =
+        client(FAKE_KEY)
+            .chat(
+                List.of(new ChatMessage(ChatRole.USER, "ấm, in giấy mờ")),
+                new ChatOptions(true, 0.4, 350));
+
+    assertThat(lastBody)
+        .contains("\"response_format\":{\"type\":\"json_object\"}")
+        .contains("\"temperature\":0.4")
+        .contains("\"max_tokens\":350");
+    assertThat(result.content()).isEqualTo("{\"relevant\":false}");
+  }
+
+  @Test
+  @DisplayName(
+      "B1-09 chat không tuỳ chọn giữ nguyên hành vi cũ, không gửi response_format / max_tokens")
+  void chatWithoutOptions_doesNotSendResponseFormat() {
+    responseBody =
+        """
+        {"model":"gpt-4o-mini","choices":[{"message":{"content":"ok"}}]}
+        """;
+
+    client(FAKE_KEY).chat(List.of(new ChatMessage(ChatRole.USER, "hi")));
+
+    assertThat(lastBody)
+        .doesNotContain("response_format")
+        .doesNotContain("max_tokens")
+        .contains("\"temperature\":0.2");
   }
 
   @ParameterizedTest

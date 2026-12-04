@@ -45,7 +45,13 @@ public enum StoragePurpose {
   CONSIGNMENT_PHOTO(
       "consignment-photo",
       10 * StoragePurpose.MB,
-      Set.of(StorageFileType.JPEG, StorageFileType.PNG));
+      Set.of(StorageFileType.JPEG, StorageFileType.PNG)),
+
+  /**
+   * Ảnh giả lập kết quả film (UC76, BR-70): chỉ JPEG do server sinh, tối đa 10 MB; xoá sau 24 giờ
+   * bởi {@code FilmSimulationCleanupJob}.
+   */
+  AI_SIMULATION("ai-simulation", 10 * StoragePurpose.MB, Set.of(StorageFileType.JPEG));
 
   private static final long MB = 1024L * 1024L;
 
