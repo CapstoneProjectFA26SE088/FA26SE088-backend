@@ -208,7 +208,16 @@ public enum ErrorCode {
    * UC77, BR-71: mô tả màu mong muốn không nói về màu sắc / cảm giác ảnh (LLM trả {@code relevant =
    * false}); Photographer cần viết lại.
    */
-  AI_PROFILE_NOT_RELEVANT(HttpStatus.UNPROCESSABLE_CONTENT, null);
+  AI_PROFILE_NOT_RELEVANT(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /**
+   * UC76, BR-70: dòng phim chưa có hồ sơ giả lập ACTIVE (hoặc hồ sơ hỏng, dòng phim ngừng bán), hoặc
+   * push/pull nằm ngoài −1 … +2 stop.
+   */
+  AI_SIMULATION_NOT_AVAILABLE(HttpStatus.UNPROCESSABLE_CONTENT, "MSG41"),
+  /** UC76: ảnh giả lập không tồn tại, đã bị job dọn xoá, hoặc của người khác. */
+  AI_SIMULATION_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** BR-70: ảnh giả lập đã quá 24 giờ; Photographer tạo lại. */
+  AI_SIMULATION_EXPIRED(HttpStatus.GONE, null);
 
   private final HttpStatus httpStatus;
   private final String messageCode;
