@@ -15,6 +15,7 @@ import com.fa26se088.filmlink.client.storage.FullResolutionLinkVerifier.LinkVeri
 import com.fa26se088.filmlink.client.storage.StorageClient;
 import com.fa26se088.filmlink.client.storage.StoragePurpose;
 import com.fa26se088.filmlink.dto.archive.response.RollScanStatusResponse;
+import com.fa26se088.filmlink.dto.archive.response.StampedImageResponse;
 import com.fa26se088.filmlink.entity.archive.ArchiveRoll;
 import com.fa26se088.filmlink.entity.archive.ScanFile;
 import com.fa26se088.filmlink.exception.BusinessException;
@@ -341,6 +342,46 @@ class ArchiveServiceImplTest {
     service.markDelivered(List.of(ROLL_ID));
 
     assertThat(roll.getDeliveredAt()).isEqualTo(NOW);
+  }
+
+  // --- stampCopyright (F-27) ---
+
+  /** BR-69 cho ảnh F-27: watermark + EXIF tác giả, SHA-256 khớp byte trả về, không upload. */
+  @Test
+  @DisplayName("B1-10 stampCopyright đóng EXIF Artist/Copyright, SHA-256 khớp byte, không upload")
+  void stampCopyright_returnsStampedBytesWithoutUploading() throws Exception {
+    byte[] original = jpeg(320, 200);
+
+    StampedImageResponse stamped = service.stampCopyright(original, HOLDER);
+
+    assertThat(stamped.bytes()).isNotEqualTo(original);
+    assertThat(stamped.width()).isEqualTo(320);
+    assertThat(stamped.height()).isEqualTo(200);
+    assertThat(stamped.sha256Hex()).isEqualTo(sha256(stamped.bytes()));
+    JpegImageMetadata metadata = (JpegImageMetadata) Imaging.getMetadata(stamped.bytes());
+    assertThat(
+            metadata.findExifValueWithExactMatch(TiffTagConstants.TIFF_TAG_ARTIST).getStringValue())
+        .isEqualTo(HOLDER);
+    assertThat(
+            metadata
+                .findExifValueWithExactMatch(TiffTagConstants.TIFF_TAG_COPYRIGHT)
+                .getStringValue())
+        .isEqualTo("© 2026 " + HOLDER);
+    verify(storageClient, never()).upload(any(), anyString(), any(), anyLong());
+  }
+
+  @Test
+  @DisplayName("B1-10 stampCopyright: tên null dùng FilmLink Photographer; ảnh hỏng → 422")
+  void stampCopyright_nullHolderAndInvalidImage() throws Exception {
+    StampedImageResponse stamped = service.stampCopyright(jpeg(64, 48), null);
+    JpegImageMetadata metadata = (JpegImageMetadata) Imaging.getMetadata(stamped.bytes());
+    assertThat(
+            metadata.findExifValueWithExactMatch(TiffTagConstants.TIFF_TAG_ARTIST).getStringValue())
+        .isEqualTo(ArchiveServiceImpl.FALLBACK_COPYRIGHT_HOLDER);
+
+    assertError(
+        () -> service.stampCopyright("not an image".getBytes(StandardCharsets.UTF_8), HOLDER),
+        ErrorCode.ARCHIVE_PREVIEW_INVALID);
   }
 
   // --- helpers ---

@@ -114,6 +114,25 @@ public class AzureBlobStorageClient implements StorageClient {
     }
   }
 
+  @Override
+  public byte[] download(String blobKey) {
+    StorageBlobKey.requireValid(blobKey);
+    try {
+      return container
+          .getBlobClient(blobKey)
+          .downloadContentWithResponse(null, null, OPERATION_TIMEOUT, Context.NONE)
+          .getValue()
+          .toBytes();
+    } catch (BlobStorageException ex) {
+      if (ex.getStatusCode() == 404) {
+        throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "File không còn tồn tại.");
+      }
+      throw unavailable("download", ex);
+    } catch (RuntimeException ex) {
+      throw unavailable("download", ex);
+    }
+  }
+
   /** NFR-PRI-02: ký tại chỗ bằng account key, không gọi Azure. */
   @Override
   public URI signedUrl(String blobKey) {

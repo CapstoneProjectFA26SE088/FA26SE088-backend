@@ -50,6 +50,19 @@ public interface LlmClient {
   ChatResult chat(List<ChatMessage> messages, ChatOptions options);
 
   /**
+   * Gọi chat completion có kèm một ảnh JPEG (model chat phải đọc được ảnh, ví dụ {@code
+   * gpt-4o-mini}). Ảnh được gắn vào message {@code USER} <b>cuối cùng</b>; các message khác gửi như
+   * {@link #chat(List, ChatOptions)}. F-27 (UC78) dùng để gợi ý cân bằng màu.
+   *
+   * @param messages hội thoại, phải có ít nhất một message {@code USER}
+   * @param jpeg ảnh JPEG (nên nhỏ, ví dụ cạnh dài 512 px), không rỗng
+   * @param options tuỳ chọn như {@link #chat(List, ChatOptions)}
+   * @throws LlmClientException khi gọi thất bại hoặc response không có nội dung; message không chứa
+   *     dữ liệu ảnh hay API key
+   */
+  ChatResult chatWithImage(List<ChatMessage> messages, byte[] jpeg, ChatOptions options);
+
+  /**
    * Tuỳ chọn của một lần chat completion.
    *
    * @param jsonObject {@code true} thì yêu cầu model trả một object JSON hợp lệ ({@code

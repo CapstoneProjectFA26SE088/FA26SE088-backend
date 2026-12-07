@@ -217,7 +217,16 @@ public enum ErrorCode {
   /** UC76: ảnh giả lập không tồn tại, đã bị job dọn xoá, hoặc của người khác. */
   AI_SIMULATION_NOT_FOUND(HttpStatus.NOT_FOUND, null),
   /** BR-70: ảnh giả lập đã quá 24 giờ; Photographer tạo lại. */
-  AI_SIMULATION_EXPIRED(HttpStatus.GONE, null);
+  AI_SIMULATION_EXPIRED(HttpStatus.GONE, null),
+  /**
+   * UC78, BR-72: ảnh gửi lên đã là dương bản (ảnh thường, ảnh in, slide E-6), không phải âm bản C-41
+   * hay đen trắng.
+   */
+  AI_NOT_A_NEGATIVE(HttpStatus.UNPROCESSABLE_CONTENT, "MSG43"),
+  /** UC78: bản chuyển âm bản không tồn tại, đã bị job dọn xoá, hoặc của người khác. */
+  AI_NEGATIVE_CONVERSION_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** BR-72, BR-70: bản chuyển chưa lưu đã quá 24 giờ (hoặc lưu lại sau 24 giờ); chuyển lại. */
+  AI_NEGATIVE_CONVERSION_EXPIRED(HttpStatus.GONE, null);
 
   private final HttpStatus httpStatus;
   private final String messageCode;

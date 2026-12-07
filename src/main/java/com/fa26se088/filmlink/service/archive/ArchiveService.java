@@ -4,6 +4,7 @@ import com.fa26se088.filmlink.dto.archive.response.ArchiveRollResponse;
 import com.fa26se088.filmlink.dto.archive.response.ArchiveRollSummaryResponse;
 import com.fa26se088.filmlink.dto.archive.response.RollScanStatusResponse;
 import com.fa26se088.filmlink.dto.archive.response.ScanFileResponse;
+import com.fa26se088.filmlink.dto.archive.response.StampedImageResponse;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -91,4 +92,18 @@ public interface ArchiveService {
    * @throws com.fa26se088.filmlink.exception.BusinessException {@code ARCHIVE_ROLL_NOT_FOUND} (404)
    */
   ArchiveRollResponse getArchiveRoll(Long archiveRollId);
+
+  /**
+   * BR-69 cho ảnh không thuộc cuộn nào (F-27, UC78: ảnh âm bản đã chuyển dương bản). Cùng quy trình
+   * với {@link #addPreviewScans}: decode → watermark {@code © <tên> · FilmLink} góc dưới phải →
+   * encode JPEG (bỏ metadata gốc) → EXIF {@code Artist}/{@code Copyright} → XMP {@code
+   * dc:creator}/{@code dc:rights} → SHA-256 của byte cuối. Không upload, không ghi DB.
+   *
+   * @param jpeg ảnh JPEG, cạnh dài ≤ 2048 px
+   * @param holderName tên chủ ảnh; null, rỗng hoặc toàn khoảng trắng → {@code "FilmLink
+   *     Photographer"}
+   * @throws com.fa26se088.filmlink.exception.BusinessException {@code ARCHIVE_PREVIEW_INVALID}
+   *     (không decode được), {@code VALIDATION_ERROR} (vẫn &gt; 5 MB sau khi giảm chất lượng)
+   */
+  StampedImageResponse stampCopyright(byte[] jpeg, String holderName);
 }

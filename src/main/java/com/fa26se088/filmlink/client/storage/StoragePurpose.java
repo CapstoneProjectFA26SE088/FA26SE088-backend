@@ -51,7 +51,15 @@ public enum StoragePurpose {
    * Ảnh giả lập kết quả film (UC76, BR-70): chỉ JPEG do server sinh, tối đa 10 MB; xoá sau 24 giờ
    * bởi {@code FilmSimulationCleanupJob}.
    */
-  AI_SIMULATION("ai-simulation", 10 * StoragePurpose.MB, Set.of(StorageFileType.JPEG));
+  AI_SIMULATION("ai-simulation", 10 * StoragePurpose.MB, Set.of(StorageFileType.JPEG)),
+
+  /**
+   * Ảnh âm bản → dương bản (UC78, BR-72): ảnh trung tính, ảnh đã áp gợi ý màu và bản đã lưu (có
+   * watermark, BR-69). Chỉ JPEG do server sinh, tối đa 20 MB (bằng giới hạn ảnh gốc UC78). Ảnh tạm
+   * xoá sau 24 giờ bởi {@code FilmSimulationCleanupJob}; bản đã lưu được giữ.
+   */
+  AI_NEGATIVE_CONVERSION(
+      "ai-negative-conversion", 20 * StoragePurpose.MB, Set.of(StorageFileType.JPEG));
 
   private static final long MB = 1024L * 1024L;
 

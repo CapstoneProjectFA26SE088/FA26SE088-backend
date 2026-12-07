@@ -14,8 +14,10 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.Set;
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReadParam;
 import javax.imageio.ImageReader;
 import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
@@ -33,6 +35,10 @@ import javax.imageio.stream.MemoryCacheImageOutputStream;
  *
  * <p>Lỗi đầu vào (không phải JPG / PNG, quá 10 MB, hỏng, quá lớn về pixel) ném {@link
  * BusinessException} {@code VALIDATION_ERROR} kèm {@code field = file}, {@code messageCode = MSG08}.
+ *
+ * <p>F-27 (UC78) dùng overload {@link #decode(byte[], long, Set, int)}: nhận thêm TIFF (reader có sẵn
+ * của JDK), giới hạn byte riêng (20 MB) và đọc lấy mẫu thưa khi ảnh lớn hơn nhiều so với cạnh đích.
+ * {@link #decode(byte[])} giữ nguyên hành vi của F-25.
  */
 public final class ImageCodec {
 
@@ -50,12 +56,25 @@ public final class ImageCodec {
     (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A
   };
 
+  /** TIFF little-endian {@code II*\0}. */
+  private static final byte[] TIFF_LE_MAGIC = {0x49, 0x49, 0x2A, 0x00};
+
+  /** TIFF big-endian {@code MM\0*}. */
+  private static final byte[] TIFF_BE_MAGIC = {0x4D, 0x4D, 0x00, 0x2A};
+
+  /** Định dạng F-25 nhận ({@link #decode(byte[])}). */
+  public static final Set<InputFormat> JPEG_PNG = Set.of(InputFormat.JPEG, InputFormat.PNG);
+
+  private static final long MB = 1024L * 1024L;
+
   private ImageCodec() {}
 
   /** Định dạng nhận diện bằng magic bytes. */
   public enum InputFormat {
     JPEG("jpeg"),
-    PNG("png");
+    PNG("png"),
+    /** F-27: đọc bằng TIFF reader có sẵn của JDK ({@code javax.imageio}, từ Java 9). */
+    TIFF("tiff");
 
     private final String imageIoName;
 
@@ -64,7 +83,10 @@ public final class ImageCodec {
     }
   }
 
-  /** JPEG bắt đầu {@code FF D8 FF}, PNG bắt đầu 8 byte chữ ký; khác thì {@code null}. */
+  /**
+   * JPEG bắt đầu {@code FF D8 FF}, PNG bắt đầu 8 byte chữ ký, TIFF bắt đầu {@code II*\0} hoặc
+   * {@code MM\0*}; khác thì {@code null}.
+   */
   public static InputFormat detect(byte[] content) {
     if (startsWith(content, JPEG_MAGIC)) {
       return InputFormat.JPEG;
@@ -72,23 +94,44 @@ public final class ImageCodec {
     if (startsWith(content, PNG_MAGIC)) {
       return InputFormat.PNG;
     }
+    if (startsWith(content, TIFF_LE_MAGIC) || startsWith(content, TIFF_BE_MAGIC)) {
+      return InputFormat.TIFF;
+    }
     return null;
   }
 
   /**
    * Giải mã JPG / PNG (≤ 10 MB) thành ảnh {@code TYPE_INT_RGB}. PNG trong suốt được đặt lên nền
-   * trắng.
+   * trắng. TIFF bị từ chối (MSG08) như F-25 trước đây.
    */
   public static BufferedImage decode(byte[] content) {
+    return decode(content, MAX_INPUT_BYTES, JPEG_PNG, 0);
+  }
+
+  /**
+   * Giải mã với giới hạn riêng (F-27).
+   *
+   * @param maxBytes dung lượng tối đa, quá thì MSG08
+   * @param allowed định dạng nhận; khác thì MSG08
+   * @param subsampleToEdge {@code > 0}: nếu cạnh dài lớn hơn ít nhất 2 lần giá trị này thì reader
+   *     chỉ đọc 1 trên {@code n} điểm ảnh mỗi chiều ({@code n = cạnh dài / subsampleToEdge}, chia
+   *     nguyên), nên ảnh nhận được vẫn có cạnh dài ≥ {@code subsampleToEdge} mà không phải giữ cả ảnh
+   *     gốc trong RAM. {@code 0} = đọc đủ. Tất định: cùng byte, cùng tham số → cùng ảnh.
+   */
+  public static BufferedImage decode(
+      byte[] content, long maxBytes, Set<InputFormat> allowed, int subsampleToEdge) {
     if (content == null || content.length == 0) {
       throw invalidImage("File ảnh trống.");
     }
-    if (content.length > MAX_INPUT_BYTES) {
-      throw invalidImage("Ảnh vượt quá 10 MB.");
+    if (content.length > maxBytes) {
+      throw invalidImage("Ảnh vượt quá " + maxBytes / MB + " MB.");
     }
     InputFormat format = detect(content);
-    if (format == null) {
-      throw invalidImage("Chỉ nhận ảnh JPG hoặc PNG.");
+    if (format == null || !allowed.contains(format)) {
+      throw invalidImage(
+          allowed.contains(InputFormat.TIFF)
+              ? "Chỉ nhận ảnh JPG, PNG hoặc TIFF."
+              : "Chỉ nhận ảnh JPG hoặc PNG.");
     }
     Iterator<ImageReader> readers = ImageIO.getImageReadersByFormatName(format.imageIoName);
     if (!readers.hasNext()) {
@@ -115,7 +158,13 @@ public final class ImageCodec {
                 + MAX_INPUT_EDGE
                 + " px.");
       }
-      source = reader.read(0);
+      ImageReadParam param = reader.getDefaultReadParam();
+      int longEdge = Math.max(width, height);
+      if (subsampleToEdge > 0 && longEdge >= 2 * subsampleToEdge) {
+        int step = longEdge / subsampleToEdge;
+        param.setSourceSubsampling(step, step, 0, 0);
+      }
+      source = reader.read(0, param);
     } catch (IOException | RuntimeException ex) {
       if (ex instanceof BusinessException business) {
         throw business;

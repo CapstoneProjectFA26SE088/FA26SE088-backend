@@ -166,7 +166,7 @@ spring:
   servlet:
     multipart:
       # Trần chung của request; giới hạn theo loại file nằm ở StoragePurpose.
-      max-file-size: 10MB
+      max-file-size: 30MB
       max-request-size: 50MB
   mvc:
     problemdetails:
