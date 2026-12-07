@@ -105,6 +105,19 @@ public class LocalStorageClient implements StorageClient {
   }
 
   @Override
+  public byte[] download(String blobKey) {
+    Path path = resolveOrThrow(blobKey);
+    if (!Files.isRegularFile(path)) {
+      throw new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "File không còn tồn tại.");
+    }
+    try {
+      return Files.readAllBytes(path);
+    } catch (IOException ex) {
+      throw unavailable("download", ex);
+    }
+  }
+
+  @Override
   public URI signedUrl(String blobKey) {
     resolveOrThrow(blobKey);
     long expires = clock.instant().plus(signedUrlTtl).getEpochSecond();

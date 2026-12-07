@@ -36,6 +36,16 @@ public interface StorageClient {
   /** Xoá file. Không lỗi nếu file đã không còn. */
   void delete(String blobKey);
 
+  /**
+   * Đọc toàn bộ nội dung một file do server đã lưu (F-27: đọc lại ảnh trung tính để lưu bản đã cân
+   * bằng màu). Chỉ dùng cho file nhỏ (vài MB); không dùng để phục vụ người dùng tải về (dùng {@link
+   * #signedUrl}).
+   *
+   * @throws com.fa26se088.filmlink.exception.BusinessException {@code RESOURCE_NOT_FOUND} nếu file
+   *     không còn, {@code STORAGE_UNAVAILABLE} nếu storage lỗi
+   */
+  byte[] download(String blobKey);
+
   /** Link tải có chữ ký, hết hạn sau {@code filmlink.storage.signed-url-ttl} (NFR-PRI-02). */
   URI signedUrl(String blobKey);
 }

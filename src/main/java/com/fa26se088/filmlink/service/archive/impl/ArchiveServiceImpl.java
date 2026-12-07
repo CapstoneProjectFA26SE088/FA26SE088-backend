@@ -8,6 +8,7 @@ import com.fa26se088.filmlink.dto.archive.response.ArchiveRollResponse;
 import com.fa26se088.filmlink.dto.archive.response.ArchiveRollSummaryResponse;
 import com.fa26se088.filmlink.dto.archive.response.RollScanStatusResponse;
 import com.fa26se088.filmlink.dto.archive.response.ScanFileResponse;
+import com.fa26se088.filmlink.dto.archive.response.StampedImageResponse;
 import com.fa26se088.filmlink.entity.archive.ArchiveRoll;
 import com.fa26se088.filmlink.entity.archive.ScanFile;
 import com.fa26se088.filmlink.exception.BusinessException;
@@ -314,6 +315,22 @@ public class ArchiveServiceImpl implements ArchiveService {
                         ErrorCode.ARCHIVE_ROLL_NOT_FOUND,
                         "Không tìm thấy cuộn trong kho phim số."));
     return archiveMapper.toResponse(roll, currentPreviews(roll.getFilmRollId()));
+  }
+
+  /**
+   * BR-69 (F-27): bọc {@link CopyrightStamper} cho ảnh không thuộc cuộn. Năm trong Copyright theo
+   * giờ Việt Nam như {@link #addPreviewScans}. Không đọc / ghi DB nên không có transaction.
+   */
+  @Override
+  public StampedImageResponse stampCopyright(byte[] jpeg, String holderName) {
+    Objects.requireNonNull(jpeg, "jpeg");
+    String holder = holderName == null ? "" : holderName.strip();
+    if (holder.isEmpty()) {
+      holder = FALLBACK_COPYRIGHT_HOLDER;
+    }
+    Year year = Year.now(clock.withZone(COPYRIGHT_ZONE));
+    StampedImage image = stamp(jpeg, holder, year, "Ảnh", 1);
+    return new StampedImageResponse(image.bytes(), image.width(), image.height(), image.sha256Hex());
   }
 
   private List<ScanFileResponse> currentPreviews(Long filmRollId) {
