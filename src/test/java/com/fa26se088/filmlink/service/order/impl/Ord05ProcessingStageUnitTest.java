@@ -80,6 +80,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
@@ -117,6 +118,7 @@ class Ord05ProcessingStageUnitTest {
   @Mock private CommissionService commissionService;
   @Mock private OrderPrintLineRepository orderPrintLineRepository;
   @Mock private PrintSizeService printSizeService;
+  @Mock private PlatformTransactionManager transactionManager;
   @Mock private ServiceOrderService serviceOrderService;
 
   private final ServiceOrderMapper serviceOrderMapper = new ServiceOrderMapper();
@@ -178,6 +180,7 @@ class Ord05ProcessingStageUnitTest {
             capacitySchedulingService,
             orderPrintLineRepository,
             printSizeService,
+            transactionManager,
             clock);
   }
 
