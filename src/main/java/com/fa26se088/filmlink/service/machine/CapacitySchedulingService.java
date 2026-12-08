@@ -2,7 +2,11 @@ package com.fa26se088.filmlink.service.machine;
 
 import com.fa26se088.filmlink.dto.machine.CapacityProposal;
 import com.fa26se088.filmlink.dto.machine.CapacityRequest;
+import com.fa26se088.filmlink.dto.machine.RollGroup;
+import com.fa26se088.filmlink.entity.machine.enums.MachineType;
 import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
 
 /**
  * Dịch vụ tính toán công suất lab và xác nhận lịch hẹn trả đơn hàng (BR-58–BR-61, UC69).
@@ -25,5 +29,19 @@ public interface CapacitySchedulingService {
    * @return kết quả xác nhận lịch hẹn trả
    */
   CapacityProposal confirm(CapacityRequest request, Instant promisedReturnAt);
+
+  /**
+   * Kiểm tra phòng lab có máy tương thích đang ở trạng thái {@code ACTIVE} để thực hiện công đoạn
+   * tráng ({@code PROCESSOR}) hoặc scan ({@code SCANNER}) cho toàn bộ nhóm cuộn phim đã nhận.
+   *
+   * @param filmLabId ID phòng lab
+   * @param machineType loại máy cần kiểm tra ({@code PROCESSOR} hoặc {@code SCANNER})
+   * @param groups danh sách nhóm cuộn phim {@code RECEIVED} của đơn
+   * @return lý do không khả dụng nếu thiếu máy tương thích đang hoạt động; rỗng nếu đạt yêu cầu
+   */
+  default Optional<String> findStageMachineUnavailabilityReason(
+      Long filmLabId, MachineType machineType, List<RollGroup> groups) {
+    return Optional.empty();
+  }
 }
 

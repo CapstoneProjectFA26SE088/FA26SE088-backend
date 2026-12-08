@@ -653,6 +653,55 @@ class OrderProcessingStageIntegrationTest {
         .doesNotContain(owner.getEmail());
   }
 
+  @Test
+  @DisplayName(
+      "TC019: Máy tráng/scan đang sự cố -> chặn DEVELOPING/SCANNING 422 ORDER_MACHINE_UNAVAILABLE;"
+          + " WASHING/DRYING/QC vẫn ghi bình thường")
+  void tc019_recordStage_blocksDevelopingAndScanningWhenMachineNotActive() throws Exception {
+    long orderId = createOrderInProcessing(photographer, 1);
+
+    // 1. Máy tráng sang MAINTENANCE -> chặn DEVELOPING (422)
+    jdbcTemplate.update(
+        "UPDATE machines SET status = 'MAINTENANCE' WHERE film_lab_id = ? AND machine_type ="
+            + " 'PROCESSOR'",
+        labId);
+    recordStage(owner, orderId, "DEVELOPING", null)
+        .andExpect(status().isUnprocessableContent())
+        .andExpect(jsonPath("$.errorCode").value("ORDER_MACHINE_UNAVAILABLE"));
+    assertThat(stageCount(orderId)).isEqualTo(1);
+
+    // 2. Máy tráng về ACTIVE -> ghi DEVELOPING thành công (200)
+    jdbcTemplate.update(
+        "UPDATE machines SET status = 'ACTIVE' WHERE film_lab_id = ? AND machine_type ="
+            + " 'PROCESSOR'",
+        labId);
+    recordStage(owner, orderId, "DEVELOPING", null).andExpect(status().isOk());
+
+    // 3. Máy tráng sang DOWN -> WASHING & DRYING vẫn ghi bình thường (200)
+    jdbcTemplate.update(
+        "UPDATE machines SET status = 'DOWN' WHERE film_lab_id = ? AND machine_type = 'PROCESSOR'",
+        labId);
+    recordStage(owner, orderId, "WASHING", null).andExpect(status().isOk());
+    recordStage(owner, orderId, "DRYING", null).andExpect(status().isOk());
+
+    // 4. Máy scan sang MAINTENANCE -> chặn SCANNING (422)
+    jdbcTemplate.update(
+        "UPDATE machines SET status = 'MAINTENANCE' WHERE film_lab_id = ? AND machine_type ="
+            + " 'SCANNER'",
+        labId);
+    recordStage(owner, orderId, "SCANNING", null)
+        .andExpect(status().isUnprocessableContent())
+        .andExpect(jsonPath("$.errorCode").value("ORDER_MACHINE_UNAVAILABLE"));
+
+    // 5. Máy scan về ACTIVE -> ghi SCANNING & QC thành công (200)
+    jdbcTemplate.update(
+        "UPDATE machines SET status = 'ACTIVE' WHERE film_lab_id = ? AND machine_type = 'SCANNER'",
+        labId);
+    recordStage(owner, orderId, "SCANNING", null).andExpect(status().isOk());
+    recordStage(owner, orderId, "QC", null).andExpect(status().isOk());
+    assertThat(stageCount(orderId)).isEqualTo(6);
+  }
+
   // --- helpers ---
 
   /** Đơn {@code rollCount} cuộn C-41 35 mm của {@code account}, đã tới {@code IN_PROCESSING}. */

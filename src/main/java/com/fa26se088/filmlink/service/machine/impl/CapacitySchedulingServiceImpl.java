@@ -3,12 +3,15 @@ package com.fa26se088.filmlink.service.machine.impl;
 import com.fa26se088.filmlink.dto.machine.CapacityProposal;
 import com.fa26se088.filmlink.dto.machine.CapacityRequest;
 import com.fa26se088.filmlink.dto.machine.DayAllocation;
+import com.fa26se088.filmlink.dto.machine.RollGroup;
 import com.fa26se088.filmlink.entity.BaseEntity;
 import com.fa26se088.filmlink.entity.lab.FilmLab;
 import com.fa26se088.filmlink.entity.lab.FilmLabOpeningHour;
 import com.fa26se088.filmlink.entity.machine.Machine;
 import com.fa26se088.filmlink.entity.machine.MachineWorkingHour;
 import com.fa26se088.filmlink.entity.machine.OrderCapacityAllocation;
+import com.fa26se088.filmlink.entity.machine.enums.MachineStatus;
+import com.fa26se088.filmlink.entity.machine.enums.MachineType;
 import com.fa26se088.filmlink.entity.machine.enums.ServiceTier;
 import com.fa26se088.filmlink.exception.BusinessException;
 import com.fa26se088.filmlink.exception.ErrorCode;
@@ -30,6 +33,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -180,6 +184,66 @@ public class CapacitySchedulingServiceImpl implements CapacitySchedulingService 
 
     return new CapacityProposal(
         true, null, proposal.allocations(), finalPromisedAt, proposal.tierCommitmentAt());
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public Optional<String> findStageMachineUnavailabilityReason(
+      Long filmLabId, MachineType machineType, List<RollGroup> groups) {
+    Objects.requireNonNull(filmLabId, "filmLabId must not be null");
+    Objects.requireNonNull(machineType, "machineType must not be null");
+    if (groups == null || groups.isEmpty()) {
+      return Optional.empty();
+    }
+
+    List<Machine> machines = machineRepository.findByFilmLabIdOrderByIdAsc(filmLabId);
+    List<Machine> activeMachines =
+        machines.stream()
+            .filter(
+                m -> m.getMachineType() == machineType && m.getStatus() == MachineStatus.ACTIVE)
+            .toList();
+
+    if (isFixtureOnlyMachines(machines)) {
+      if (activeMachines.isEmpty()) {
+        return Optional.of(unavailableStageMessage(machineType));
+      }
+      return Optional.empty();
+    }
+
+    for (RollGroup group : groups) {
+      boolean hasCompatible =
+          activeMachines.stream().anyMatch(machine -> supportsGroup(machine, machineType, group));
+      if (!hasCompatible) {
+        return Optional.of(unavailableStageMessage(machineType));
+      }
+    }
+    return Optional.empty();
+  }
+
+  private static boolean supportsGroup(
+      Machine machine, MachineType machineType, RollGroup group) {
+    boolean supportsFormat = containsEntityId(machine.getFilmFormats(), group.filmFormatId());
+    if (!supportsFormat) {
+      return false;
+    }
+    if (machineType == MachineType.PROCESSOR) {
+      return containsEntityId(machine.getFilmProcesses(), group.filmProcessId());
+    }
+    return true;
+  }
+
+  private static boolean containsEntityId(Set<? extends BaseEntity> entities, Long targetId) {
+    if (entities == null || targetId == null) {
+      return false;
+    }
+    return entities.stream().anyMatch(entity -> Objects.equals(entity.getId(), targetId));
+  }
+
+  private static String unavailableStageMessage(MachineType machineType) {
+    if (machineType == MachineType.PROCESSOR) {
+      return "Không thể ghi công đoạn Đang tráng vì lab không có máy tráng phù hợp đang hoạt động.";
+    }
+    return "Không thể ghi công đoạn Đang scan vì lab không có máy scan phù hợp đang hoạt động.";
   }
 
   private static boolean isFixtureOnlyMachines(List<Machine> machines) {

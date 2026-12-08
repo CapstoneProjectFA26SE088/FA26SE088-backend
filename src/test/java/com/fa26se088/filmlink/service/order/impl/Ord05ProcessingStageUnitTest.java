@@ -27,6 +27,7 @@ import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountStatus;
 import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
 import com.fa26se088.filmlink.entity.lab.FilmLab;
+import com.fa26se088.filmlink.entity.machine.enums.MachineType;
 import com.fa26se088.filmlink.entity.machine.enums.ServiceTier;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.entity.order.FilmRoll;
@@ -222,6 +223,101 @@ class Ord05ProcessingStageUnitTest {
 
     verify(processingStageRecordRepository, never()).save(any());
     verify(eventPublisher, never()).publishEvent(any());
+  }
+
+  @Test
+  @DisplayName("TC019: Không có máy tráng phù hợp đang ACTIVE -> chặn DEVELOPING 422")
+  void tc019_recordDeveloping_whenProcessorUnavailable_throws422() {
+    FilmLab lab = buildLab();
+    ServiceOrder order = buildOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.PAY_AT_LAB);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    when(serviceOrderRepository.findByIdAndFilmLabIdForUpdate(ORDER_ID, LAB_ID))
+        .thenReturn(Optional.of(order));
+    when(processingStageRecordRepository.findFirstByServiceOrderIdOrderByRecordedAtDescIdDesc(
+            ORDER_ID))
+        .thenReturn(Optional.of(stageRecord(1L, ProcessingStage.RECEIVED, false)));
+    when(filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(ORDER_ID))
+        .thenReturn(List.of(buildRoll(10L, (short) 1, 100L, 80_000L, 30_000L, FilmRollStatus.RECEIVED)));
+    when(capacitySchedulingService.findStageMachineUnavailabilityReason(
+            eq(LAB_ID), eq(MachineType.PROCESSOR), any()))
+        .thenReturn(Optional.of("Không có máy tráng phù hợp đang hoạt động."));
+
+    assertThatThrownBy(
+            () ->
+                labService.recordStage(
+                    OWNER_ID,
+                    ORDER_ID,
+                    new RecordProcessingStageRequest(ProcessingStage.DEVELOPING, null)))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> {
+              assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.ORDER_MACHINE_UNAVAILABLE);
+              assertThat(ex.getProperties())
+                  .containsEntry("stage", "DEVELOPING")
+                  .containsEntry("requiredMachineType", "PROCESSOR");
+            });
+
+    verify(processingStageRecordRepository, never()).save(any());
+    verify(eventPublisher, never()).publishEvent(any());
+  }
+
+  @Test
+  @DisplayName("TC019: Không có máy scan phù hợp đang ACTIVE -> chặn SCANNING 422")
+  void tc019_recordScanning_whenScannerUnavailable_throws422() {
+    FilmLab lab = buildLab();
+    ServiceOrder order = buildOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.PAY_AT_LAB);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    when(serviceOrderRepository.findByIdAndFilmLabIdForUpdate(ORDER_ID, LAB_ID))
+        .thenReturn(Optional.of(order));
+    when(processingStageRecordRepository.findFirstByServiceOrderIdOrderByRecordedAtDescIdDesc(
+            ORDER_ID))
+        .thenReturn(Optional.of(stageRecord(4L, ProcessingStage.DRYING, false)));
+    when(filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(ORDER_ID))
+        .thenReturn(List.of(buildRoll(10L, (short) 1, 100L, 80_000L, 30_000L, FilmRollStatus.RECEIVED)));
+    when(capacitySchedulingService.findStageMachineUnavailabilityReason(
+            eq(LAB_ID), eq(MachineType.SCANNER), any()))
+        .thenReturn(Optional.of("Không có máy scan phù hợp đang hoạt động."));
+
+    assertThatThrownBy(
+            () ->
+                labService.recordStage(
+                    OWNER_ID,
+                    ORDER_ID,
+                    new RecordProcessingStageRequest(ProcessingStage.SCANNING, null)))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> {
+              assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.ORDER_MACHINE_UNAVAILABLE);
+              assertThat(ex.getProperties())
+                  .containsEntry("stage", "SCANNING")
+                  .containsEntry("requiredMachineType", "SCANNER");
+            });
+
+    verify(processingStageRecordRepository, never()).save(any());
+    verify(eventPublisher, never()).publishEvent(any());
+  }
+
+  @Test
+  @DisplayName("TC019: Các bước WASHING / DRYING / QC không kiểm tra trạng thái máy")
+  void tc019_recordNonMachineStage_doesNotCheckMachineAvailability() {
+    FilmLab lab = buildLab();
+    ServiceOrder order = buildOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.PAY_AT_LAB);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    when(serviceOrderRepository.findByIdAndFilmLabIdForUpdate(ORDER_ID, LAB_ID))
+        .thenReturn(Optional.of(order));
+    when(processingStageRecordRepository.findFirstByServiceOrderIdOrderByRecordedAtDescIdDesc(
+            ORDER_ID))
+        .thenReturn(Optional.of(stageRecord(2L, ProcessingStage.DEVELOPING, false)));
+    when(filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(ORDER_ID))
+        .thenReturn(List.of());
+    stubToLabResponseDependencies();
+
+    labService.recordStage(
+        OWNER_ID, ORDER_ID, new RecordProcessingStageRequest(ProcessingStage.WASHING, null));
+
+    verify(capacitySchedulingService, never())
+        .findStageMachineUnavailabilityReason(anyLong(), any(), any());
+    verify(processingStageRecordRepository).save(any(ProcessingStageRecord.class));
   }
 
   @Test
