@@ -102,4 +102,34 @@ public interface ServiceOrderService {
    * Tham gia transaction đang mở hoặc tự mở (REQUIRED) — gọi được từ job lẫn từ listener.
    */
   void cancelBySystem(Long serviceOrderId, SystemCancellationReason reason, String note);
+
+  // --- Job tự động (actor System). Mỗi đơn một transaction riêng (REQUIRES_NEW): một đơn lỗi chỉ
+  // log warn rồi chạy tiếp. Trong transaction của đơn: khoá dòng, kiểm lại trạng thái + mốc thời
+  // gian; đơn đã đổi thì bỏ qua (idempotent). Trả số đơn đã xử lý trong lần chạy. ---
+
+  /**
+   * UH-18: huỷ ({@link SystemCancellationReason#PAYMENT_EXPIRED}) đơn {@code ONLINE} còn {@code
+   * AWAITING_PAYMENT} sau {@code UNPAID_ORDER_AUTO_CANCEL_HOURS} giờ kể từ khi tạo.
+   */
+  int cancelUnpaidOverdueOrders();
+
+  /**
+   * BR-39, UC22: huỷ ({@link SystemCancellationReason#LAB_NO_RESPONSE}) đơn còn {@code
+   * AWAITING_LAB_CONFIRMATION} đã quá {@code lab_response_due_at}; hoàn 100% số đã trả.
+   */
+  int cancelLabNoResponseOrders();
+
+  /**
+   * Huỷ ({@link SystemCancellationReason#FILM_NOT_DELIVERED}) đơn {@code SELF_DROP_OFF} còn {@code
+   * AWAITING_FILM} sau {@code SELF_DROPOFF_AUTO_CANCEL_DAYS} ngày kể từ khi lab nhận đơn. Đơn
+   * {@code PICKUP} / {@code PARCEL_SHIPPING} không xử lý ở đây (do shipment lo).
+   */
+  int cancelFilmNotDeliveredOrders();
+
+  /**
+   * UC29, BR-24: tự đóng đơn {@code ONLINE} còn {@code DELIVERED} sau {@code ORDER_AUTO_CLOSE_DAYS}
+   * ngày kể từ {@code delivered_at}; ghi hoa hồng như khi Photographer xác nhận (UC28). UH-22: đơn
+   * {@code PAY_AT_LAB} / {@code COD} chưa tự đóng (chờ contract ghi nhận thu tiền).
+   */
+  int autoCloseDeliveredOrders();
 }

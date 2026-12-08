@@ -97,6 +97,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -105,10 +106,14 @@ import org.springframework.context.event.EventListener;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Slf4j
 @Service
@@ -190,6 +195,11 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
 
   private static final BigDecimal ONE_HUNDRED = BigDecimal.valueOf(100);
 
+  /** Job tự động: số đơn tối đa mỗi lần chạy (lần chạy sau lấy tiếp, cũ nhất trước). */
+  static final int JOB_BATCH_SIZE = 200;
+
+  private static final Pageable JOB_BATCH = PageRequest.of(0, JOB_BATCH_SIZE);
+
   /** CR-01: danh sách đơn của Photographer, 20 dòng mặc định, tối đa 100. */
   private static final int DEFAULT_PAGE_SIZE = 20;
 
@@ -220,6 +230,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
   private final CapacitySchedulingService capacitySchedulingService;
   private final OrderPrintLineRepository orderPrintLineRepository;
   private final PrintSizeService printSizeService;
+  private final PlatformTransactionManager transactionManager;
   private final Clock clock;
 
   /**
@@ -856,6 +867,19 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
               + ".");
     }
 
+    return toDetailResponse(closeDeliveredOrder(order, null));
+  }
+
+  /**
+   * UC28 / UC29: đóng đơn {@code DELIVERED} đã khoá dòng → {@code CLOSED}, {@code closed_at = now};
+   * ghi hoa hồng (BR-10, BR-26), audit {@code ORDER_CLOSED} (BR-32), báo chủ lab (UC04).
+   *
+   * @param autoClosedAfterDays {@code null}: Photographer xác nhận (UC28); có giá trị: job tự đóng
+   *     sau số ngày đó (UC29) — audit thêm {@code autoClosed = true}, báo cả Photographer
+   */
+  private ServiceOrder closeDeliveredOrder(ServiceOrder order, Integer autoClosedAfterDays) {
+    final ServiceOrderStatus before = order.getStatus();
+    final boolean autoClosed = autoClosedAfterDays != null;
     order.setClosedAt(clock.instant());
     order.setStatus(ServiceOrderStatus.CLOSED);
     try {
@@ -890,11 +914,18 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
             AuditAction.ORDER_CLOSED,
             AuditTargetType.SERVICE_ORDER,
             order.getId(),
-            null,
+            autoClosed ? "System: ORDER_AUTO_CLOSE" : null,
             Map.of("status", before.name()),
-            Map.of("status", order.getStatus().name())));
-    notifyLabOwnerClosed(filmLabService.getLabForOrdering(order.getFilmLabId()), order);
-    return toDetailResponse(order);
+            autoClosed
+                ? Map.of("status", order.getStatus().name(), "autoClosed", true)
+                : Map.of("status", order.getStatus().name())));
+    OrderingFilmLabResponse lab = filmLabService.getLabForOrdering(order.getFilmLabId());
+    if (autoClosed) {
+      notifyAutoClosed(lab, order, autoClosedAfterDays);
+    } else {
+      notifyLabOwnerClosed(lab, order);
+    }
+    return order;
   }
 
   /**
@@ -1173,6 +1204,172 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
         "Thay đổi lịch #" + event.scheduleChangeId());
   }
 
+  /**
+   * UH-18: đơn {@code ONLINE} còn {@code AWAITING_PAYMENT} sau {@code
+   * UNPAID_ORDER_AUTO_CANCEL_HOURS} giờ kể từ {@code created_at} → {@link #cancelBySystem} với
+   * {@link SystemCancellationReason#PAYMENT_EXPIRED}. Trước hạn khách vẫn tạo lại link được.
+   */
+  @Override
+  public int cancelUnpaidOverdueOrders() {
+    int hours =
+        systemParameterService.getInteger(SystemParameterKey.UNPAID_ORDER_AUTO_CANCEL_HOURS);
+    Instant cutoff = clock.instant().minus(Duration.ofHours(hours));
+    List<Long> ids =
+        serviceOrderRepository.findIdsByStatusAndPaymentMethodCreatedBefore(
+            ServiceOrderStatus.AWAITING_PAYMENT, PaymentMethod.ONLINE, cutoff, JOB_BATCH);
+    return processEachInOwnTransaction(
+        "UnpaidOrderAutoCancel",
+        ids,
+        id ->
+            cancelIfStillOverdue(
+                id,
+                order ->
+                    order.getStatus() == ServiceOrderStatus.AWAITING_PAYMENT
+                        && order.getPaymentMethod() == PaymentMethod.ONLINE
+                        && order.getCreatedAt().isBefore(cutoff),
+                SystemCancellationReason.PAYMENT_EXPIRED,
+                order ->
+                    "Quá "
+                        + hours
+                        + " giờ chưa thanh toán kể từ khi tạo đơn lúc "
+                        + vietnamTime(order.getCreatedAt())));
+  }
+
+  /**
+   * BR-39, UC22: lab không nhận / từ chối trước {@code lab_response_due_at} → {@link
+   * #cancelBySystem} với {@link SystemCancellationReason#LAB_NO_RESPONSE} (hoàn 100%, không cần
+   * Admin).
+   */
+  @Override
+  public int cancelLabNoResponseOrders() {
+    Instant now = clock.instant();
+    List<Long> ids =
+        serviceOrderRepository.findIdsByStatusAndLabResponseDueBefore(
+            ServiceOrderStatus.AWAITING_LAB_CONFIRMATION, now, JOB_BATCH);
+    return processEachInOwnTransaction(
+        "LabResponseTimeout",
+        ids,
+        id ->
+            cancelIfStillOverdue(
+                id,
+                order ->
+                    order.getStatus() == ServiceOrderStatus.AWAITING_LAB_CONFIRMATION
+                        && order.getLabResponseDueAt() != null
+                        && order.getLabResponseDueAt().isBefore(now),
+                SystemCancellationReason.LAB_NO_RESPONSE,
+                order -> "Hạn phản hồi " + vietnamTime(order.getLabResponseDueAt())));
+  }
+
+  /**
+   * Khách không mang phim tới: đơn {@code SELF_DROP_OFF} còn {@code AWAITING_FILM} sau {@code
+   * SELF_DROPOFF_AUTO_CANCEL_DAYS} ngày kể từ {@code accepted_at} → {@link #cancelBySystem} với
+   * {@link SystemCancellationReason#FILM_NOT_DELIVERED}. Đơn {@code PICKUP} do shipment xử lý,
+   * không chọn ở đây.
+   */
+  @Override
+  public int cancelFilmNotDeliveredOrders() {
+    int days = systemParameterService.getInteger(SystemParameterKey.SELF_DROPOFF_AUTO_CANCEL_DAYS);
+    Instant cutoff = clock.instant().minus(Duration.ofDays(days));
+    List<Long> ids =
+        serviceOrderRepository.findIdsByStatusAndHandoverMethodAcceptedBefore(
+            ServiceOrderStatus.AWAITING_FILM, FilmHandoverMethod.SELF_DROP_OFF, cutoff, JOB_BATCH);
+    return processEachInOwnTransaction(
+        "FilmNotDeliveredTimeout",
+        ids,
+        id ->
+            cancelIfStillOverdue(
+                id,
+                order ->
+                    order.getStatus() == ServiceOrderStatus.AWAITING_FILM
+                        && order.getFilmHandoverMethod() == FilmHandoverMethod.SELF_DROP_OFF
+                        && order.getAcceptedAt() != null
+                        && order.getAcceptedAt().isBefore(cutoff),
+                SystemCancellationReason.FILM_NOT_DELIVERED,
+                order ->
+                    "Quá "
+                        + days
+                        + " ngày kể từ khi lab nhận đơn lúc "
+                        + vietnamTime(order.getAcceptedAt())));
+  }
+
+  /**
+   * UC29, BR-24: đơn {@code DELIVERED} Photographer không xác nhận trong {@code
+   * ORDER_AUTO_CLOSE_DAYS} ngày kể từ {@code delivered_at} → {@code CLOSED}, ghi hoa hồng như UC28
+   * ({@link #closeDeliveredOrder}); audit {@code autoClosed = true}, báo Photographer và chủ lab.
+   *
+   * <p>UH-22: chỉ tự đóng đơn {@code ONLINE}.
+   */
+  @Override
+  public int autoCloseDeliveredOrders() {
+    int days = systemParameterService.getInteger(SystemParameterKey.ORDER_AUTO_CLOSE_DAYS);
+    Instant cutoff = clock.instant().minus(Duration.ofDays(days));
+    // TODO(PAY_AT_LAB): UH-22 — tự đóng PAY_AT_LAB / COD khi có contract recordPayAtLabCollection.
+    List<Long> ids =
+        serviceOrderRepository.findIdsByStatusAndPaymentMethodDeliveredBefore(
+            ServiceOrderStatus.DELIVERED, PaymentMethod.ONLINE, cutoff, JOB_BATCH);
+    return processEachInOwnTransaction(
+        "OrderAutoClose",
+        ids,
+        id -> {
+          ServiceOrder order = serviceOrderRepository.findByIdForUpdate(id).orElse(null);
+          if (order == null
+              || order.getStatus() != ServiceOrderStatus.DELIVERED
+              || order.getPaymentMethod() != PaymentMethod.ONLINE
+              || order.getDeliveredAt() == null
+              || !order.getDeliveredAt().isBefore(cutoff)) {
+            return false;
+          }
+          closeDeliveredOrder(order, days);
+          return true;
+        });
+  }
+
+  /**
+   * Job: chạy {@code action} cho từng đơn trong một transaction mới ({@code REQUIRES_NEW}). Đơn lỗi
+   * → rollback riêng đơn đó, log warn kèm id, chạy tiếp các đơn còn lại.
+   *
+   * @param action trả {@code true} nếu đã xử lý đơn, {@code false} nếu bỏ qua (đơn đã đổi)
+   * @return số đơn đã xử lý
+   */
+  private int processEachInOwnTransaction(
+      String jobName, List<Long> orderIds, Function<Long, Boolean> action) {
+    TransactionTemplate perOrder = new TransactionTemplate(transactionManager);
+    perOrder.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+    int processed = 0;
+    for (Long orderId : orderIds) {
+      try {
+        if (Boolean.TRUE.equals(perOrder.execute(status -> action.apply(orderId)))) {
+          processed++;
+        }
+      } catch (RuntimeException ex) {
+        log.warn("[{}] Lỗi khi xử lý đơn {}, bỏ qua: {}", jobName, orderId, ex.toString());
+      }
+    }
+    return processed;
+  }
+
+  /**
+   * Job huỷ: khoá dòng đơn ({@code SELECT ... FOR UPDATE}), kiểm lại {@code stillOverdue}; còn quá
+   * hạn thì {@link #cancelBySystem} trong cùng transaction. Đơn đã đổi (khách vừa trả, lab vừa
+   * nhận, đơn đã huỷ) → {@code false}, không lỗi.
+   */
+  private boolean cancelIfStillOverdue(
+      Long orderId,
+      Predicate<ServiceOrder> stillOverdue,
+      SystemCancellationReason reason,
+      Function<ServiceOrder, String> note) {
+    ServiceOrder order = serviceOrderRepository.findByIdForUpdate(orderId).orElse(null);
+    if (order == null || !stillOverdue.test(order)) {
+      return false;
+    }
+    cancelBySystem(orderId, reason, note.apply(order));
+    return true;
+  }
+
+  private static String vietnamTime(Instant instant) {
+    return NOTIFICATION_TIME.format(instant.atZone(VIETNAM_ZONE));
+  }
+
   /** {@code saveAndFlush} đơn vừa huỷ; xung đột optimistic lock → 409. */
   private ServiceOrder saveCancelledOrder(ServiceOrder order) {
     try {
@@ -1295,6 +1492,23 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
                 + lab.labName()
                 + ". Đơn đã đóng.",
             null));
+  }
+
+  /** UC29, UC04: báo Photographer và chủ lab đơn đã tự đóng (gửi sau khi commit). */
+  private void notifyAutoClosed(OrderingFilmLabResponse lab, ServiceOrder order, int days) {
+    String title = "Đơn " + order.getOrderCode() + " đã hoàn tất";
+    String body =
+        "Đơn "
+            + order.getOrderCode()
+            + " đã tự đóng sau "
+            + days
+            + " ngày kể từ khi lab trả phim.";
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            order.getPhotographerAccountId(), NotificationType.ORDER_STATUS, title, body, null));
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            lab.ownerAccountId(), NotificationType.ORDER_STATUS, title, body, null));
   }
 
   /** UC25, UC28: dựng chi tiết đơn cho Photographer (lab, cuộn, công đoạn, bàn giao, archive). */
