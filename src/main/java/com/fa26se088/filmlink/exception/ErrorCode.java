@@ -210,6 +210,11 @@ public enum ErrorCode {
   /** UC19: session chatbot không tồn tại hoặc của người khác (không lộ session của người khác). */
   AI_CHAT_SESSION_NOT_FOUND(HttpStatus.NOT_FOUND, null),
   /**
+   * B1-12, UC19: tài khoản đã dùng hết hạn mức câu hỏi chatbot trong ngày (giờ Việt Nam), tham số
+   * {@code CHATBOT_DAILY_QUESTION_QUOTA}.
+   */
+  AI_CHATBOT_QUOTA_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "MSG27"),
+  /**
    * UC77, BR-71: mô tả màu mong muốn không nói về màu sắc / cảm giác ảnh (LLM trả {@code relevant =
    * false}); Photographer cần viết lại.
    */

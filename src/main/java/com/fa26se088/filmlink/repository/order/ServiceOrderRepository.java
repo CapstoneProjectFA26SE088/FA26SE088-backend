@@ -6,6 +6,7 @@ import com.fa26se088.filmlink.entity.order.enums.PaymentMethod;
 import com.fa26se088.filmlink.entity.order.enums.ServiceOrderStatus;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -70,6 +71,24 @@ public interface ServiceOrderRepository extends JpaRepository<ServiceOrder, Long
   /** UC22: đơn của lab theo một trạng thái. */
   Page<ServiceOrder> findByFilmLabIdAndStatus(
       Long filmLabId, ServiceOrderStatus status, Pageable pageable);
+
+  // --- B1-17, BR-36: khoá / mở khoá tài khoản ---
+
+  /** B1-17: id đơn của Photographer có trạng thái thuộc {@code statuses}, cũ nhất trước. */
+  @Query(
+      "select o.id from ServiceOrder o where o.photographerAccountId = :photographerAccountId"
+          + " and o.status in :statuses order by o.id asc")
+  List<Long> findIdsByPhotographerAccountIdAndStatusIn(
+      @Param("photographerAccountId") Long photographerAccountId,
+      @Param("statuses") Collection<ServiceOrderStatus> statuses);
+
+  /** B1-17: id đơn của lab có trạng thái thuộc {@code statuses}, cũ nhất trước. */
+  @Query(
+      "select o.id from ServiceOrder o where o.filmLabId = :filmLabId"
+          + " and o.status in :statuses order by o.id asc")
+  List<Long> findIdsByFilmLabIdAndStatusIn(
+      @Param("filmLabId") Long filmLabId,
+      @Param("statuses") Collection<ServiceOrderStatus> statuses);
 
   // --- Job tự động (B1-16, B1-18, B1-19, UH-18): chỉ lấy id, cũ nhất trước, giới hạn lô ---
 

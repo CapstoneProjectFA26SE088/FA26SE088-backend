@@ -159,6 +159,27 @@ public enum AuditAction {
    */
   ORDER_FLAGGED_FOR_ADMIN,
 
+  /**
+   * BR-36 (B1-17, UC11): tài khoản Photographer hoặc chủ lab của đơn bị khoá, đơn đang mở chuyển
+   * sang {@code SUSPENDED}. Before ghi {@code status}; after ghi {@code status}, {@code
+   * statusBeforeSuspension}, {@code accountId} (tài khoản bị khoá), {@code actorAccountId}.
+   */
+  ORDER_SUSPENDED,
+
+  /**
+   * BR-36 (B1-17, UC11): tài khoản được mở khoá và bên còn lại của đơn không bị khoá, đơn {@code
+   * SUSPENDED} quay về {@code status_before_suspension}. Before / after ghi {@code status}; after
+   * thêm {@code accountId}, {@code actorAccountId}.
+   */
+  ORDER_RESUMED,
+
+  /**
+   * BR-44 (TC-F15-03): request vào Digital Film Archive của Photographer ({@code
+   * /api/v1/me/archive/**}) bị từ chối 403 ở tầng security (ví dụ Film Lab Owner gọi). Target
+   * {@code USER_ACCOUNT} là tài khoản gọi; after ghi {@code method}, {@code path}.
+   */
+  ARCHIVE_ACCESS_DENIED,
+
   // --- payment ---
   PAYMENT_CREATED,
   PAYMENT_SUCCEEDED,
