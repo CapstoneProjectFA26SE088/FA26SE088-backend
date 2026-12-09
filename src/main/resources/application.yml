@@ -69,6 +69,9 @@ filmlink:
     # UC77 / F-26: thời gian chờ LLM tối đa khi đề xuất profile scan + in (quá thì dùng profile dự phòng).
     profile:
       timeout: 5s
+    # UC18 / B1-01: thời gian chờ LLM viết lý do gợi ý lab (quá thì dùng câu rule-based, NFR-REL-04 ≤ 2 s).
+    recommendation:
+      timeout: 1500ms
   # Bật @Scheduled (config/SchedulingConfig). Test đặt false.
   scheduling:
     enabled: true
