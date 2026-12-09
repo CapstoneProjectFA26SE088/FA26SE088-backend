@@ -36,7 +36,10 @@ public class ChatbotController {
       summary = "[Photographer] Hỏi chatbot (UC19)",
       description =
           "Chỉ trả lời từ các Expert Article đã duyệt vào Knowledge Base và trích dẫn bài (BR-29)."
-              + " Không có sessionId thì tạo session mới. LLM không khả dụng: vẫn 200, fallback = true.")
+              + " Không có sessionId thì tạo session mới. LLM không khả dụng: vẫn 200, fallback = true."
+              + " Đã hỏi đủ CHATBOT_DAILY_QUESTION_QUOTA câu (mặc định 30) trong ngày theo giờ"
+              + " Việt Nam: 429, errorCode AI_CHATBOT_QUOTA_EXCEEDED, messageCode MSG27, không gọi"
+              + " LLM (B1-12).")
   public ChatbotAnswerResponse ask(
       @Valid @RequestBody AskChatbotQuestionRequest request,
       @AuthenticationPrincipal AuthenticatedAccount account) {

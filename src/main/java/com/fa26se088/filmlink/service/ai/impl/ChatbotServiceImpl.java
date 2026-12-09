@@ -30,6 +30,8 @@ import com.fa26se088.filmlink.service.ai.ChatbotService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -59,6 +61,9 @@ public class ChatbotServiceImpl implements ChatbotService {
 
   /** {@code ck_chatbot_messages_citations}: DB chặn quá 3 trích dẫn dù tham số đặt cao hơn. */
   static final int DB_MAX_CITATIONS = 3;
+
+  /** B1-12: ngày tính hạn mức câu hỏi theo giờ Việt Nam (JVM chạy UTC). */
+  static final ZoneId VIETNAM_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
 
   static final int SESSION_TITLE_MAX = 150;
   static final int ERROR_MESSAGE_MAX = 1_000;
@@ -153,6 +158,7 @@ public class ChatbotServiceImpl implements ChatbotService {
   // ---------------------------------------------------------------- bước 1: đọc
 
   private Conversation loadConversation(Long accountId, Long sessionId) {
+    checkDailyQuota(accountId);
     int contextTurns = Math.max(0, systemParameterService.getInteger(SystemParameterKey.CHATBOT_CONTEXT_TURNS));
     int maxCitations =
         Math.clamp(
@@ -183,6 +189,26 @@ public class ChatbotServiceImpl implements ChatbotService {
       }
     }
     return new Conversation(sessionId, history, maxCitations, embeddingModel);
+  }
+
+  /**
+   * B1-12, UC19 (MSG27): mỗi tài khoản hỏi tối đa {@code CHATBOT_DAILY_QUESTION_QUOTA} câu mỗi ngày
+   * theo giờ Việt Nam. Đếm mọi câu đã gửi (một câu = một dòng {@code ai_interactions} với feature
+   * ADVISORY_CHATBOT, mọi status). Kiểm trước khi gọi embedding / LLM; câu bị từ chối vì hạn mức
+   * không được ghi nên không tự đếm chính nó.
+   */
+  private void checkDailyQuota(Long accountId) {
+    int quota = systemParameterService.getInteger(SystemParameterKey.CHATBOT_DAILY_QUESTION_QUOTA);
+    Instant startOfDay =
+        LocalDate.now(clock.withZone(VIETNAM_ZONE)).atStartOfDay(VIETNAM_ZONE).toInstant();
+    long asked =
+        aiInteractionRepository.countByUserAccountIdAndFeatureAndCreatedAtGreaterThanEqual(
+            accountId, AiFeature.ADVISORY_CHATBOT, startOfDay);
+    if (asked >= quota) {
+      throw new BusinessException(
+          ErrorCode.AI_CHATBOT_QUOTA_EXCEEDED,
+          "Bạn đã dùng hết " + quota + " câu hỏi hôm nay. Vui lòng quay lại vào ngày mai.");
+    }
   }
 
   private ChatbotSession findOwnSession(Long accountId, Long sessionId) {

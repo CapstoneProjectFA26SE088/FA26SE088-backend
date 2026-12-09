@@ -43,6 +43,7 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -466,6 +467,45 @@ class ScanDeliveryIntegrationTest {
     assertThat(previewBlobCount()).isEqualTo(blobsBefore);
   }
 
+  /**
+   * TC-F15-02 (UC26, BR-08): bước upload của lab — ảnh xem trước JPG 6 MB (giới hạn 5 MB), JPG
+   * cạnh 3000 px (giới hạn 2048 px, code từ chối chứ không tự thu nhỏ), link file gốc trả HTTP 404
+   * → cả ba bị từ chối kèm thông báo; không lưu file / link nào.
+   */
+  @Test
+  @DisplayName("TC-F15-02 preview 6 MB, preview 3000 px, link gốc 404 đều bị từ chối kèm thông báo")
+  void tcF1502_oversizedPreviewWidePreviewAndDeadLink_rejected() throws Exception {
+    long orderId = createOrderInProcessing(photographer, 1);
+    long rollId = rollIds(orderId).get(0);
+    long blobsBefore = previewBlobCount();
+    // JPEG hợp lệ, đệm thêm byte 0 sau EOI cho đủ 6 MB.
+    byte[] sixMb = Arrays.copyOf(jpeg(16, 16, 1), 6 * 1024 * 1024);
+    byte[] threeThousandPx = jpeg(3000, 2000, 2);
+
+    uploadScans(owner, orderId, rollId, List.of(sixMb))
+        .andExpect(status().is4xxClientError())
+        .andExpect(jsonPath("$.errorCode").value("STORAGE_FILE_TOO_LARGE"))
+        .andExpect(jsonPath("$.detail", containsString("5 MB")));
+    uploadScans(owner, orderId, rollId, List.of(threeThousandPx))
+        .andExpect(status().isUnprocessableContent())
+        .andExpect(jsonPath("$.errorCode").value("ARCHIVE_PREVIEW_INVALID"))
+        .andExpect(jsonPath("$.detail", containsString("3000")))
+        .andExpect(jsonPath("$.detail", containsString("2048")));
+    when(fullResolutionLinkVerifier.verify("https://drive.example.com/khong-ton-tai"))
+        .thenReturn(LinkVerification.failed("Link trả mã HTTP 404, không truy cập được."));
+    setLink(owner, orderId, rollId, "https://drive.example.com/khong-ton-tai")
+        .andExpect(status().isUnprocessableContent())
+        .andExpect(jsonPath("$.errorCode").value("ARCHIVE_LINK_UNREACHABLE"))
+        .andExpect(jsonPath("$.detail", containsString("404")));
+
+    assertThat(scanCount(orderId)).isZero();
+    assertThat(previewBlobCount()).isEqualTo(blobsBefore);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM archive_rolls WHERE film_roll_id = ?", Integer.class, rollId))
+        .isZero();
+  }
+
   @Test
   void upload_noFiles_returns400() throws Exception {
     long orderId = createOrderInProcessing(photographer, 1);
@@ -599,6 +639,63 @@ class ScanDeliveryIntegrationTest {
         .andExpect(status().isForbidden())
         .andExpect(jsonPath("$.errorCode").value("ACCESS_DENIED"));
     getArchiveRoll(owner, 1L).andExpect(status().isForbidden());
+  }
+
+  /**
+   * TC-F15-03 (BR-44): đơn DELIVERED; chủ lab gọi archive của đơn đó (chi tiết cuộn và danh sách)
+   * → 403 ACCESS_DENIED, mỗi lần bị từ chối có một dòng audit {@code ARCHIVE_ACCESS_DENIED}
+   * (FAILURE, actor là chủ lab). Photographer chủ đơn vẫn xem được và không sinh audit từ chối.
+   */
+  @Test
+  @DisplayName("TC-F15-03 chủ lab gọi archive của đơn DELIVERED -> 403, lần bị từ chối được ghi audit")
+  void tcF1503_labOwnerCallsArchiveOfDeliveredOrder_returns403AndAudited() throws Exception {
+    long orderId = createOrderAtQc(photographer, 1);
+    long rollId = rollIds(orderId).get(0);
+    uploadScans(owner, orderId, rollId, List.of(jpeg(8, 8, 1))).andExpect(status().isOk());
+    setLink(owner, orderId, rollId, "https://drive.example.com/a").andExpect(status().isOk());
+    deliver(owner, orderId).andExpect(status().isOk());
+    jdbcTemplate.update(
+        "UPDATE service_orders SET status = 'DELIVERED', delivered_at = now() WHERE id = ?",
+        orderId);
+    long archiveRollId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM archive_rolls WHERE film_roll_id = ?", Long.class, rollId);
+    int deniedBefore = deniedArchiveAuditCount(owner);
+
+    getArchiveRoll(owner, archiveRollId)
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.errorCode").value("ACCESS_DENIED"));
+    mockMvc
+        .perform(get(ARCHIVE_PATH).header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.errorCode").value("ACCESS_DENIED"));
+
+    assertThat(deniedArchiveAuditCount(owner)).isEqualTo(deniedBefore + 2);
+    Map<String, Object> audit =
+        jdbcTemplate.queryForMap(
+            "SELECT outcome, actor_role, target_type, target_id,"
+                + " after_data ->> 'method' AS method, after_data ->> 'path' AS path"
+                + " FROM audit_logs WHERE action = 'ARCHIVE_ACCESS_DENIED'"
+                + " AND actor_account_id = ? ORDER BY id LIMIT 1",
+            owner.getId());
+    assertThat(audit.get("outcome")).isEqualTo("FAILURE");
+    assertThat(audit.get("actor_role")).isEqualTo("FILM_LAB_OWNER");
+    assertThat(audit.get("target_type")).isEqualTo("USER_ACCOUNT");
+    assertThat(((Number) audit.get("target_id")).longValue()).isEqualTo(owner.getId());
+    assertThat(audit.get("method")).isEqualTo("GET");
+    assertThat(audit.get("path")).isEqualTo(ARCHIVE_PATH + "/rolls/" + archiveRollId);
+
+    // Chủ đơn xem được, không sinh audit từ chối.
+    getArchiveRoll(photographer, archiveRollId).andExpect(status().isOk());
+    assertThat(deniedArchiveAuditCount(photographer)).isZero();
+  }
+
+  private int deniedArchiveAuditCount(UserAccount account) {
+    return jdbcTemplate.queryForObject(
+        "SELECT count(*) FROM audit_logs WHERE action = 'ARCHIVE_ACCESS_DENIED'"
+            + " AND actor_account_id = ?",
+        Integer.class,
+        account.getId());
   }
 
   /**

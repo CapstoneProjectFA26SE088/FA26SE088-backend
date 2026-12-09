@@ -219,6 +219,7 @@ class ServiceOrderControllerIntegrationTest {
 
   /** NFR-REL-02: gửi lại cùng idempotencyKey → 200, đúng đơn cũ, không tạo thêm. */
   @Test
+  @DisplayName("TC-F08-03 POST lại cùng idempotency key: trả đúng đơn cũ, không tạo đơn thứ hai")
   void sameIdempotencyKey_returnsExistingOrder() throws Exception {
     String body = orderJson(UUID.randomUUID(), "ONLINE", "SELF_DROP_OFF", "STANDARD", rolls(2));
     long firstId = idOf(createOrder(body).andExpect(status().isCreated()));
@@ -239,15 +240,19 @@ class ServiceOrderControllerIntegrationTest {
         .andExpect(jsonPath("$.errors[0].field").value("idempotencyKey"));
   }
 
+  /** UC20: tối đa 20 cuộn mỗi đơn ({@code @Size(max = 20)} của {@code rolls}). */
   @Test
+  @DisplayName("TC-F08-03 đơn 21 cuộn bị từ chối 400, không tạo đơn")
   void twentyOneRolls_returns400() throws Exception {
     createOrder(orderJson(UUID.randomUUID(), "ONLINE", "SELF_DROP_OFF", "STANDARD", rolls(21)))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"))
         .andExpect(jsonPath("$.errors[0].field").value("rolls"));
+    assertThat(orderCountOfLab()).isZero();
   }
 
   @Test
+  @DisplayName("TC-F08-03 lab không nhận đơn: tạo đơn bị từ chối 422 ORDER_LAB_NOT_ACCEPTING")
   void labNotAccepting_returns422() throws Exception {
     fixture.setAcceptingOrders(labId, false);
 
