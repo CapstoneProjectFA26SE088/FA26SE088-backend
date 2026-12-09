@@ -13,6 +13,7 @@ import com.fa26se088.filmlink.repository.masterdata.FilmStockRepository;
 import com.fa26se088.filmlink.repository.masterdata.ServiceTypeRepository;
 import com.fa26se088.filmlink.service.masterdata.MasterdataService;
 import java.util.List;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
@@ -70,5 +71,11 @@ public class MasterdataServiceImpl implements MasterdataService {
     return filmStockRepository.searchActiveFilmStocks(CatalogStatus.ACTIVE, normalizedQuery).stream()
         .map(masterdataMapper::toResponse)
         .toList();
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public Optional<FilmStockResponse> findFilmStock(Long id) {
+    return filmStockRepository.findById(id).map(masterdataMapper::toResponse);
   }
 }

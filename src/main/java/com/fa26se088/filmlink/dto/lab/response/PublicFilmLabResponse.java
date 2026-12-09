@@ -8,6 +8,9 @@ import java.util.List;
  * và bảng giá (gói {@code ON_SALE} có master data còn ACTIVE, rẻ trước). Không có thông tin liên hệ
  * ({@code contactEmail}, {@code contactPhone}) và các trường nội bộ của lab ({@code
  * qcBufferHours}, {@code expressDailyCapPercent}, trạng thái nhận đơn).
+ *
+ * <p>{@code printPrices} (BR-63): bảng giá in theo khổ còn ACTIVE, nhỏ trước; rỗng = lab không
+ * nhận in.
  */
 public record PublicFilmLabResponse(
     Long id,
@@ -20,4 +23,5 @@ public record PublicFilmLabResponse(
     BigDecimal longitude,
     List<FilmLabOpeningHourResponse> openingHours,
     List<FilmLabImageResponse> images,
-    List<PublicServicePackageResponse> packages) {}
+    List<PublicServicePackageResponse> packages,
+    List<PrintSizePriceResponse> printPrices) {}

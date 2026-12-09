@@ -275,23 +275,32 @@ class CancelServiceOrderIntegrationTest {
             any());
   }
 
-  /** UC60: lab đã nhận phim ({@code AWAITING_MACHINE_ASSIGNMENT}) → 409, đơn không đổi. */
+  /**
+   * UC60, BR-38 (B1-04, thay test cũ "huỷ sau khi nhận phim → 409"): đơn PAY_AT_LAB chưa trả gì,
+   * lab đã nhận phim ({@code AWAITING_MACHINE_ASSIGNMENT}) → huỷ được; phí 20% của 0 = 0, không
+   * hoàn tiền, lab phải trả phim ({@code filmReturnPending = true}).
+   */
   @Test
-  void cancelAfterFilmReceived_returns409() throws Exception {
+  void cancelAfterFilmReceived_payAtLabUnpaid_feeZeroAndFilmReturnPending() throws Exception {
     long orderId = createPayAtLabOrder(1);
     accept(orderId).andExpect(status().isOk());
     receiveAll(orderId).andExpect(status().isOk());
     assertThat(statusOf(orderId)).isEqualTo("AWAITING_MACHINE_ASSIGNMENT");
 
     cancel(photographer, orderId, REASON)
-        .andExpect(status().isConflict())
-        .andExpect(jsonPath("$.errorCode").value("ORDER_STATUS_CONFLICT"));
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("CANCELLED"))
+        .andExpect(jsonPath("$.cancellationFeeVnd").value(0))
+        .andExpect(jsonPath("$.filmReturnPending").value(true));
 
-    assertThat(statusOf(orderId)).isEqualTo("AWAITING_MACHINE_ASSIGNMENT");
+    assertThat(statusOf(orderId)).isEqualTo("CANCELLED");
     assertThat(
             jdbcTemplate.queryForObject(
-                "SELECT cancelled_at FROM service_orders WHERE id = ?", Object.class, orderId))
-        .isNull();
+                "SELECT count(*) FROM payments WHERE service_order_id = ?"
+                    + " AND purpose = 'ORDER_REFUND'",
+                Integer.class,
+                orderId))
+        .isZero();
   }
 
   /** UC60: huỷ lần hai → 409, giữ nguyên lần huỷ đầu. */

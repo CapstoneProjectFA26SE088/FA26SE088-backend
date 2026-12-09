@@ -36,7 +36,46 @@ public interface LlmClient {
    * @param messages hội thoại theo thứ tự thời gian, thường bắt đầu bằng một message {@code SYSTEM}
    * @throws LlmClientException khi gọi thất bại hoặc response không có nội dung
    */
-  ChatResult chat(List<ChatMessage> messages);
+  default ChatResult chat(List<ChatMessage> messages) {
+    return chat(messages, ChatOptions.DEFAULT);
+  }
+
+  /**
+   * Gọi chat completion với tuỳ chọn riêng (ví dụ ép trả JSON cho profile scan / in, UC77).
+   *
+   * @param messages hội thoại theo thứ tự thời gian, thường bắt đầu bằng một message {@code SYSTEM}
+   * @param options tuỳ chọn; {@link ChatOptions#DEFAULT} giữ đúng hành vi của {@link #chat(List)}
+   * @throws LlmClientException khi gọi thất bại hoặc response không có nội dung
+   */
+  ChatResult chat(List<ChatMessage> messages, ChatOptions options);
+
+  /**
+   * Gọi chat completion có kèm một ảnh JPEG (model chat phải đọc được ảnh, ví dụ {@code
+   * gpt-4o-mini}). Ảnh được gắn vào message {@code USER} <b>cuối cùng</b>; các message khác gửi như
+   * {@link #chat(List, ChatOptions)}. F-27 (UC78) dùng để gợi ý cân bằng màu.
+   *
+   * @param messages hội thoại, phải có ít nhất một message {@code USER}
+   * @param jpeg ảnh JPEG (nên nhỏ, ví dụ cạnh dài 512 px), không rỗng
+   * @param options tuỳ chọn như {@link #chat(List, ChatOptions)}
+   * @throws LlmClientException khi gọi thất bại hoặc response không có nội dung; message không chứa
+   *     dữ liệu ảnh hay API key
+   */
+  ChatResult chatWithImage(List<ChatMessage> messages, byte[] jpeg, ChatOptions options);
+
+  /**
+   * Tuỳ chọn của một lần chat completion.
+   *
+   * @param jsonObject {@code true} thì yêu cầu model trả một object JSON hợp lệ ({@code
+   *     response_format = json_object}); system prompt phải nhắc tới JSON
+   * @param temperature nhiệt độ lấy mẫu; {@code null} = mặc định của client
+   * @param maxTokens số token output tối đa ({@code max_tokens}); {@code null} = không giới hạn
+   *     thêm (mặc định của nhà cung cấp)
+   */
+  record ChatOptions(boolean jsonObject, Double temperature, Integer maxTokens) {
+
+    /** Văn bản tự do, nhiệt độ mặc định của client, không giới hạn token output. */
+    public static final ChatOptions DEFAULT = new ChatOptions(false, null, null);
+  }
 
   /** Vai trò của một message trong chat completion. */
   enum ChatRole {

@@ -51,6 +51,15 @@ public enum AuditAction {
   /** UC13: Film Lab Owner mở bán / ngừng bán Service Package; before/after ghi {@code status}. */
   LAB_SERVICE_PACKAGE_STATUS_CHANGED,
 
+  /** UC13, BR-63: Film Lab Owner thay bảng giá in; before/after ghi số khổ và số bậc giá. */
+  LAB_PRINT_PRICES_UPDATED,
+
+  /**
+   * UC77, BR-71: Film Lab Owner đặt / thay profile scan + in mặc định; before/after ghi {@code
+   * profile}.
+   */
+  LAB_DEFAULT_PROFILE_UPDATED,
+
   // --- machine (UC68) ---
   /** UC68: Film Lab Owner khai báo máy tráng / máy scan mới; after ghi mã máy, loại máy, trạng thái. */
   MACHINE_CREATED,
@@ -136,6 +145,20 @@ public enum AuditAction {
   /** UC30, BR-17: Thanh toán trực tuyến thành công, đơn chuyển sang chờ Lab xác nhận. */
   ORDER_PAID,
 
+  /**
+   * UC30, BR-18: khoản thanh toán bổ sung ({@code ORDER_TOP_UP}) thành công; before/after ghi
+   * {@code status} (đơn {@code AWAITING_TOP_UP} trả đủ → {@code READY_FOR_HANDOVER}, trả sớm thì
+   * không đổi), after thêm {@code paymentId}, {@code amountVnd}, {@code netPaidVnd}.
+   */
+  ORDER_TOP_UP_PAID,
+
+  /**
+   * UH-25 (B1-06): đơn cần Admin xem xét (không có cột cờ; Admin lọc audit log theo action này).
+   * After ghi {@code reason} (ví dụ {@code ZERO_ROLLS_RECEIVED}), {@code declaredRollCount}, {@code
+   * photoCount}, {@code refundVnd}.
+   */
+  ORDER_FLAGGED_FOR_ADMIN,
+
   // --- payment ---
   PAYMENT_CREATED,
   PAYMENT_SUCCEEDED,
@@ -148,6 +171,7 @@ public enum AuditAction {
   PAYOUT_CREATED,
   PAYOUT_EXECUTED,
   PAYOUT_ACCOUNT_UPDATED,
+  PAYMENT_EXPIRED,
 
   // --- marketplace (consignment WF-05) ---
   CONSIGNMENT_SETTINGS_UPDATED,
@@ -160,6 +184,7 @@ public enum AuditAction {
   CONSIGNMENT_SALE_CREATED,
   CONSIGNMENT_SALE_PAID,
   CONSIGNMENT_SALE_COMPLETED,
+  CONSIGNMENT_SALE_EXPIRED,
 
   // --- ai ---
   /**

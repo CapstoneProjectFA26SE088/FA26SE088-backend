@@ -4,6 +4,7 @@ import com.fa26se088.filmlink.dto.archive.response.ArchiveRollResponse;
 import com.fa26se088.filmlink.dto.archive.response.ArchiveRollSummaryResponse;
 import com.fa26se088.filmlink.dto.archive.response.RollScanStatusResponse;
 import com.fa26se088.filmlink.dto.archive.response.ScanFileResponse;
+import com.fa26se088.filmlink.dto.archive.response.StampedImageResponse;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -28,16 +29,31 @@ public interface ArchiveService {
   int MAX_PREVIEWS_PER_ROLL = 100;
 
   /**
-   * UC26, BR-08: thêm ảnh xem trước cho một cuộn. Mọi file được kiểm trước khi upload file nào:
-   * JPEG thật, ≤ 5 MB, cạnh dài ≤ 2048 px.
+   * UC26, BR-08, BR-69: thêm ảnh xem trước cho một cuộn, kèm bằng chứng bản quyền.
    *
+   * <p>Thứ tự xử lý:
+   *
+   * <ol>
+   *   <li>Kiểm mọi file gốc trước khi xử lý file nào: JPEG thật, ≤ 5 MB, cạnh dài ≤ 2048 px.
+   *   <li>BR-69, với từng file: decode → watermark nhìn thấy {@code © <tên Photographer> ·
+   *       FilmLink} ở góc dưới phải → encode JPEG (bỏ toàn bộ metadata gốc, kể cả GPS) → EXIF
+   *       {@code Artist} = tên, {@code Copyright} = {@code © <năm> <tên>} → XMP {@code dc:creator},
+   *       {@code dc:rights} cùng giá trị → SHA-256 của byte cuối cùng.
+   *   <li>Upload file đã đóng dấu; {@code checksumSha256} và kích thước trả về là của file đó, nên
+   *       file tải từ Digital Film Archive khớp hash đã lưu; {@code createdAt} là thời điểm upload.
+   * </ol>
+   *
+   * @param copyrightHolderName tên Photographer chủ đơn, không null; rỗng hoặc toàn khoảng trắng →
+   *     dùng {@code "FilmLink Photographer"}
    * @return mọi ảnh hiện hành của cuộn sau khi thêm, theo số khung
    * @throws com.fa26se088.filmlink.exception.BusinessException {@code VALIDATION_ERROR} (số file
-   *     ngoài 1–40), {@code STORAGE_FILE_TYPE_NOT_ALLOWED} (không phải JPEG), {@code
-   *     STORAGE_FILE_TOO_LARGE} (> 5 MB), {@code ARCHIVE_PREVIEW_INVALID} (JPEG hỏng / quá 2048
-   *     px), {@code ARCHIVE_PREVIEW_LIMIT_REACHED} (vượt 100 ảnh mỗi cuộn), {@code STORAGE_UNAVAILABLE}
+   *     ngoài 1–40, hoặc file đã đóng dấu vẫn > 5 MB), {@code STORAGE_FILE_TYPE_NOT_ALLOWED}
+   *     (không phải JPEG), {@code STORAGE_FILE_TOO_LARGE} (> 5 MB), {@code ARCHIVE_PREVIEW_INVALID}
+   *     (JPEG hỏng / không decode được / quá 2048 px), {@code ARCHIVE_PREVIEW_LIMIT_REACHED} (vượt
+   *     100 ảnh mỗi cuộn), {@code STORAGE_UNAVAILABLE}
    */
-  List<ScanFileResponse> addPreviewScans(Long filmRollId, List<MultipartFile> files);
+  List<ScanFileResponse> addPreviewScans(
+      Long filmRollId, List<MultipartFile> files, String copyrightHolderName);
 
   /**
    * UC26: kiểm link file gốc truy cập được rồi lưu (upsert theo {@code film_roll_id}, {@code
@@ -76,4 +92,18 @@ public interface ArchiveService {
    * @throws com.fa26se088.filmlink.exception.BusinessException {@code ARCHIVE_ROLL_NOT_FOUND} (404)
    */
   ArchiveRollResponse getArchiveRoll(Long archiveRollId);
+
+  /**
+   * BR-69 cho ảnh không thuộc cuộn nào (F-27, UC78: ảnh âm bản đã chuyển dương bản). Cùng quy trình
+   * với {@link #addPreviewScans}: decode → watermark {@code © <tên> · FilmLink} góc dưới phải →
+   * encode JPEG (bỏ metadata gốc) → EXIF {@code Artist}/{@code Copyright} → XMP {@code
+   * dc:creator}/{@code dc:rights} → SHA-256 của byte cuối. Không upload, không ghi DB.
+   *
+   * @param jpeg ảnh JPEG, cạnh dài ≤ 2048 px
+   * @param holderName tên chủ ảnh; null, rỗng hoặc toàn khoảng trắng → {@code "FilmLink
+   *     Photographer"}
+   * @throws com.fa26se088.filmlink.exception.BusinessException {@code ARCHIVE_PREVIEW_INVALID}
+   *     (không decode được), {@code VALIDATION_ERROR} (vẫn &gt; 5 MB sau khi giảm chất lượng)
+   */
+  StampedImageResponse stampCopyright(byte[] jpeg, String holderName);
 }

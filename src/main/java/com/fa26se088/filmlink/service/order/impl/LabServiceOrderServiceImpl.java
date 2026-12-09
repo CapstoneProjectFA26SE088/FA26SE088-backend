@@ -16,6 +16,8 @@ import com.fa26se088.filmlink.dto.delivery.response.FilmHandoverResponse;
 import com.fa26se088.filmlink.dto.machine.CapacityProposal;
 import com.fa26se088.filmlink.dto.machine.CapacityRequest;
 import com.fa26se088.filmlink.dto.machine.RollGroup;
+import com.fa26se088.filmlink.dto.masterdata.response.PrintSizeResponse;
+import com.fa26se088.filmlink.dto.order.request.AddedFilmRollRequest;
 import com.fa26se088.filmlink.dto.order.request.ConfirmFilmReceiptRequest;
 import com.fa26se088.filmlink.dto.order.request.ConfirmScheduleRequest;
 import com.fa26se088.filmlink.dto.order.request.FilmRollReceiptRequest;
@@ -29,8 +31,10 @@ import com.fa26se088.filmlink.dto.order.response.FilmRollResponse;
 import com.fa26se088.filmlink.dto.order.response.LabServiceOrderResponse;
 import com.fa26se088.filmlink.dto.order.response.LabServiceOrderSummaryResponse;
 import com.fa26se088.filmlink.dto.order.response.OrderPhotographerResponse;
+import com.fa26se088.filmlink.dto.order.response.OrderPrintLineResponse;
 import com.fa26se088.filmlink.dto.order.response.ScheduleAllocationResponse;
 import com.fa26se088.filmlink.dto.order.response.ScheduleProposalResponse;
+import com.fa26se088.filmlink.dto.payment.response.OrderPaymentSummaryResponse;
 import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
 import com.fa26se088.filmlink.entity.audit.enums.AuditTargetType;
 import com.fa26se088.filmlink.entity.delivery.enums.HandoverPoint;
@@ -39,6 +43,7 @@ import com.fa26se088.filmlink.entity.machine.enums.MachineType;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.entity.order.FilmRoll;
 import com.fa26se088.filmlink.entity.order.FilmRollDamagePhoto;
+import com.fa26se088.filmlink.entity.order.OrderPrintLine;
 import com.fa26se088.filmlink.entity.order.ProcessingStageRecord;
 import com.fa26se088.filmlink.entity.order.ServiceOrder;
 import com.fa26se088.filmlink.entity.order.enums.FilmHandoverMethod;
@@ -46,12 +51,16 @@ import com.fa26se088.filmlink.entity.order.enums.FilmRollStatus;
 import com.fa26se088.filmlink.entity.order.enums.PaymentMethod;
 import com.fa26se088.filmlink.entity.order.enums.ProcessingStage;
 import com.fa26se088.filmlink.entity.order.enums.ServiceOrderStatus;
+import com.fa26se088.filmlink.entity.order.enums.SystemCancellationReason;
+import com.fa26se088.filmlink.entity.payment.enums.PaymentPurpose;
+import com.fa26se088.filmlink.entity.payment.enums.PaymentStatus;
 import com.fa26se088.filmlink.exception.BusinessException;
 import com.fa26se088.filmlink.exception.ErrorCode;
 import com.fa26se088.filmlink.mapper.order.ServiceOrderMapper;
 import com.fa26se088.filmlink.repository.order.FilmRollDamagePhotoRepository;
 import com.fa26se088.filmlink.repository.order.FilmRollRepository;
 import com.fa26se088.filmlink.repository.order.FilmRollRepository.RollCountRow;
+import com.fa26se088.filmlink.repository.order.OrderPrintLineRepository;
 import com.fa26se088.filmlink.repository.order.ProcessingStageRecordRepository;
 import com.fa26se088.filmlink.repository.order.ServiceOrderRepository;
 import com.fa26se088.filmlink.service.account.UserAccountService;
@@ -61,14 +70,15 @@ import com.fa26se088.filmlink.service.delivery.FilmHandoverService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.machine.CapacitySchedulingService;
 import com.fa26se088.filmlink.service.machine.ScheduleChangeService;
+import com.fa26se088.filmlink.service.masterdata.PrintSizeService;
 import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import com.fa26se088.filmlink.service.order.LabServiceOrderService;
-import com.fa26se088.filmlink.service.payment.PaymentService;
-import java.io.IOException;
-import java.io.InputStream;
+import com.fa26se088.filmlink.service.order.ServiceOrderService;
 import com.fa26se088.filmlink.service.order.event.OrderAcceptedEvent;
 import com.fa26se088.filmlink.service.order.event.OrderRejectedEvent;
 import com.fa26se088.filmlink.service.payment.PaymentService;
+import java.io.IOException;
+import java.io.InputStream;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -107,6 +117,23 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
 
   static final int MAX_DAMAGE_NOTE_LENGTH = 500;
 
+  /** UC23: số cuộn nhận được tối đa = số khai báo + 5. */
+  static final int MAX_ADDED_ROLLS_AT_RECEIPT = 5;
+
+  /** {@code ck_film_rolls_sequence}: một đơn tối đa 25 cuộn. */
+  static final int MAX_ROLLS_PER_ORDER = 25;
+
+  /**
+   * BR-18: không có IP của khách khi hệ thống tạo khoản bổ sung (lab thao tác); khách tạo lại link
+   * bằng IP thật qua {@code POST /api/v1/payments/by-order/{id}/payment-url}.
+   */
+  static final String SYSTEM_CLIENT_IP = "127.0.0.1";
+
+  /** BR-18: kết quả chốt chênh lệch: số vừa hoàn và số khách còn phải trả thêm. */
+  record PriceSettlement(long refundVnd, long outstandingVnd) {
+    static final PriceSettlement NONE = new PriceSettlement(0L, 0L);
+  }
+
   /** CR-02: mới nhất trước; {@code id} để thứ tự ổn định khi trùng {@code created_at}. */
   private static final Sort NEWEST_FIRST =
       Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id"));
@@ -129,6 +156,9 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
   private final ArchiveService archiveService;
   private final StorageClient storageClient;
   private final PaymentService paymentService;
+  private final OrderPrintLineRepository orderPrintLineRepository;
+  private final PrintSizeService printSizeService;
+  private final ServiceOrderService serviceOrderService;
   private final Clock clock;
 
   /**
@@ -525,7 +555,8 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
    * UC24, BR-26: Film Lab Owner ghi nhận một cuộn phim {@code RECEIVED} bị hỏng khi xử lý kèm 1–10
    * ảnh bằng chứng → cuộn chuyển {@code DAMAGED}, miễn phí cuộn hỏng, tính lại {@code
    * final_total_vnd}, hoàn tiền chênh lệch nếu khách đã thanh toán online dư, ghi audit và báo
-   * Photographer.
+   * Photographer. BR-63: giá chốt tính lại bằng {@link OrderPriceCalculator#finalTotal}; dòng in
+   * của cuộn hỏng không tính tiền, dòng in cả đơn chỉ còn tính khi còn cuộn RECEIVED.
    */
   @Override
   @Transactional
@@ -608,11 +639,11 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
 
     long previousFinalTotal =
         order.getFinalTotalVnd() != null ? order.getFinalTotalVnd() : order.getEstimatedTotalVnd();
+    // BR-26, BR-63: cuộn hỏng và dòng in của cuộn đó không tính tiền (dòng in không bị xoá).
     long newFinalTotal =
-        filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(order.getId()).stream()
-            .filter(r -> r.getStatus() == FilmRollStatus.RECEIVED)
-            .mapToLong(LabServiceOrderServiceImpl::rollPrice)
-            .sum();
+        OrderPriceCalculator.finalTotal(
+            filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(order.getId()),
+            orderPrintLineRepository.findByServiceOrderIdOrderByIdAsc(order.getId()));
     order.setFinalTotalVnd(newFinalTotal);
     order.setPriceLockedAt(clock.instant());
     try {
@@ -623,18 +654,16 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
           "Đơn đã bị thay đổi bởi người khác. Vui lòng tải lại trang và thử lại.");
     }
 
-    long netPaid = paymentService.netPaidForOrder(order.getId());
-    long refundAmount = Math.max(0L, netPaid - newFinalTotal);
-    if (refundAmount > 0) {
-      paymentService.createOrderRefund(
-          order.getId(),
-          refundAmount,
-          "Hoàn tiền cuộn phim #"
-              + roll.getRollSequence()
-              + " bị hỏng của đơn "
-              + order.getOrderCode()
-              + " (BR-26)");
-    }
+    // BR-18, BR-26: dư → hoàn phần dư; vẫn còn nợ → khoản bổ sung PENDING được tạo lại theo số mới.
+    PriceSettlement settlement =
+        settlePriceDifference(
+            order,
+            "Hoàn tiền cuộn phim #"
+                + roll.getRollSequence()
+                + " bị hỏng của đơn "
+                + order.getOrderCode()
+                + " (BR-26)");
+    long refundAmount = settlement.refundVnd();
 
     Map<String, Object> auditBefore = new LinkedHashMap<>();
     auditBefore.put("finalTotalVnd", previousFinalTotal);
@@ -647,6 +676,7 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     auditAfter.put("photoCount", blobKeys.size());
     auditAfter.put("finalTotalVnd", newFinalTotal);
     auditAfter.put("refundAmountVnd", refundAmount);
+    auditAfter.put("outstandingVnd", settlement.outstandingVnd());
     auditLogService.recordSuccess(
         new AuditEntry(
             AuditAction.ORDER_ROLL_DAMAGED,
@@ -656,8 +686,72 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
             auditBefore,
             auditAfter));
 
-    notifyPhotographerRollDamaged(lab, order, roll, damageNote, refundAmount);
+    notifyPhotographerRollDamaged(
+        lab, order, roll, damageNote, refundAmount, settlement.outstandingVnd());
     return toLabResponse(order);
+  }
+
+  /**
+   * BR-18, UH-41: chốt chênh lệch giữa giá chốt và số khách đã trả ròng ({@link
+   * PaymentService#netPaidForOrder}: SUCCEEDED IN − SUCCEEDED OUT).
+   *
+   * <ul>
+   *   <li>Chỉ đơn {@code ONLINE}. {@code PAY_AT_LAB} / {@code COD}: khách trả giá chốt ngoài nền
+   *       tảng → {@link PriceSettlement#NONE}, không gọi payment.
+   *   <li>{@code diff = final_total_vnd − netPaid}. {@code diff < 0} → {@code ORDER_REFUND} phần dư
+   *       (payment hoàn qua đúng phương thức đã trả). {@code diff > 0} → khoản {@code ORDER_TOP_UP}
+   *       {@code PENDING} đúng {@code diff}: nếu khoản thu mới nhất đã là top-up PENDING còn hạn
+   *       cùng số tiền thì giữ (không làm mất link khách đang mở); khác thì huỷ mọi khoản PENDING
+   *       rồi tạo mới. {@code diff ≤ 0} → huỷ khoản PENDING còn sót (link top-up cũ không còn
+   *       đúng); {@code diff = 0} không tạo payment nào.
+   *   <li>IP: {@link #SYSTEM_CLIENT_IP} (khách không có mặt khi lab thao tác).
+   * </ul>
+   *
+   * @param refundReason lý do ghi vào khoản hoàn
+   */
+  private PriceSettlement settlePriceDifference(ServiceOrder order, String refundReason) {
+    if (order.getPaymentMethod() != PaymentMethod.ONLINE || order.getFinalTotalVnd() == null) {
+      return PriceSettlement.NONE;
+    }
+    long netPaid = paymentService.netPaidForOrder(order.getId());
+    long diff = order.getFinalTotalVnd() - netPaid;
+    if (diff > 0) {
+      if (!hasReusableTopUp(order.getId(), diff)) {
+        paymentService.cancelPendingOrderPayments(order.getId(), "Thay bằng khoản bổ sung mới");
+      }
+      paymentService.createOrderTopUp(
+          order.getId(), order.getPhotographerAccountId(), diff, SYSTEM_CLIENT_IP);
+      return new PriceSettlement(0L, diff);
+    }
+    // Hết nợ (ví dụ cuộn hỏng làm giá chốt giảm): link top-up cũ không còn đúng.
+    paymentService.cancelPendingOrderPayments(order.getId(), "Không còn khoản phải trả thêm");
+    if (diff < 0) {
+      paymentService.createOrderRefund(order.getId(), -diff, refundReason);
+      return new PriceSettlement(-diff, 0L);
+    }
+    return PriceSettlement.NONE;
+  }
+
+  /** BR-18: khoản thu mới nhất của đơn là top-up {@code PENDING} còn hạn đúng {@code amountVnd}. */
+  private boolean hasReusableTopUp(Long orderId, long amountVnd) {
+    OrderPaymentSummaryResponse latest =
+        paymentService.getOrderPaymentSummary(orderId, SYSTEM_CLIENT_IP);
+    return latest != null
+        && latest.purpose() == PaymentPurpose.ORDER_TOP_UP
+        && latest.status() == PaymentStatus.PENDING
+        && latest.amountVnd() != null
+        && latest.amountVnd() == amountVnd
+        && (latest.expiresAt() == null || latest.expiresAt().isAfter(clock.instant()));
+  }
+
+  /** BR-18: số còn phải trả thêm hiển thị trên response; {@code null} khi không áp dụng. */
+  private Long outstandingVnd(ServiceOrder order) {
+    if (order.getPaymentMethod() != PaymentMethod.ONLINE
+        || order.getFinalTotalVnd() == null
+        || order.getStatus() == ServiceOrderStatus.CANCELLED) {
+      return null;
+    }
+    return Math.max(0L, order.getFinalTotalVnd() - paymentService.netPaidForOrder(order.getId()));
   }
 
   private List<String> uploadDamagePhotos(List<MultipartFile> photos) {
@@ -708,7 +802,12 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
   }
 
   private void notifyPhotographerRollDamaged(
-      FilmLab lab, ServiceOrder order, FilmRoll roll, String damageNote, long refundAmount) {
+      FilmLab lab,
+      ServiceOrder order,
+      FilmRoll roll,
+      String damageNote,
+      long refundAmount,
+      long outstandingVnd) {
     String body =
         "Film Lab "
             + lab.getLabName()
@@ -723,6 +822,9 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
             + ".";
     if (refundAmount > 0) {
       body += " Hệ thống đã tạo hoàn tiền " + formatVnd(refundAmount) + ".";
+    }
+    if (outstandingVnd > 0) {
+      body += " Bạn cần thanh toán thêm " + formatVnd(outstandingVnd) + ".";
     }
     eventPublisher.publishEvent(
         new NotificationEvent(
@@ -927,19 +1029,28 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
    *       lần hai) → 409 {@code ORDER_STATUS_CONFLICT}.
    *   <li>UC23: {@code rolls} gồm đúng một lần mỗi cuộn đã khai báo của đơn (không thiếu, không
    *       trùng, không có cuộn của đơn khác) → sai thì 400 {@code VALIDATION_ERROR} kèm danh sách
-   *       cuộn sai. Thêm cuộn lúc nhận ({@code is_added_at_receipt}) là Later.
-   *   <li>UC23: ít nhất một cuộn được nhận. Không nhận cuộn nào (huỷ đơn + hoàn tiền + gắn cờ
-   *       Admin, TC-F11-03) là Later → 422 {@code ORDER_OPTION_NOT_SUPPORTED}.
-   *   <li>BR-25: 1–10 ảnh bằng chứng → ngoài khoảng thì 400. Bàn giao ghi qua {@link
-   *       FilmHandoverService} ({@code RECEIVED_AT_LAB}, {@code roll_count} = số cuộn nhận, người
-   *       thực hiện = chủ lab). Ảnh chỉ được upload sau khi mọi rule trên đã qua.
+   *       cuộn sai.
+   *   <li>UH-40: {@code addedRolls} — cuộn nhận thêm, mỗi phần tử một cuộn cùng cấu hình và giá đã
+   *       chụp với cuộn mẫu {@code sameAsRollId}. Mẫu không phải cuộn khai báo của đơn, quá 5 cuộn
+   *       thêm hoặc tổng quá 25 cuộn → 400 {@code VALIDATION_ERROR}. Cuộn thêm: {@code
+   *       is_added_at_receipt = true}, {@code RECEIVED}, số thứ tự nối tiếp; không có dòng in.
+   *   <li>BR-25: 1–10 ảnh bằng chứng → ngoài khoảng thì 400 (kiểm trước mọi nhánh, kể cả 0 cuộn).
+   *       Bàn giao ghi qua {@link FilmHandoverService} ({@code RECEIVED_AT_LAB}, {@code roll_count}
+   *       = số cuộn nhận gồm cuộn thêm, người thực hiện = chủ lab). Ảnh chỉ được upload sau khi mọi
+   *       rule trên đã qua.
+   *   <li>UH-25, TC-F11-03: không nhận cuộn nào và không có cuộn thêm → {@link
+   *       #cancelForZeroRollsReceived} (huỷ đơn, hoàn 100%, gắn cờ Admin), trả đơn đã huỷ (200).
    *   <li>UC23: cuộn → {@code RECEIVED} / {@code NOT_RECEIVED}. Giá chốt = Σ ({@code
    *       unit_price_vnd + scan_option_price_vnd + push_pull_surcharge_vnd +
-   *       express_surcharge_vnd}) của cuộn {@code RECEIVED}, theo giá đã chụp lúc tạo đơn (không
-   *       đọc lại bảng giá); ghi {@code final_total_vnd}, {@code price_locked_at = now} ({@code
+   *       express_surcharge_vnd}) của cuộn {@code RECEIVED} (kể cả cuộn thêm) + tiền in (BR-63,
+   *       {@link OrderPriceCalculator#finalTotal}), theo giá đã chụp lúc tạo đơn (không đọc lại
+   *       bảng giá); ghi {@code final_total_vnd}, {@code price_locked_at = now} ({@code
    *       ck_service_orders_price_lock}). Đơn PAY_AT_LAB: giá chốt là số Photographer trả tại lab.
-   *   <li>Trạng thái → {@code AWAITING_MACHINE_ASSIGNMENT}; báo Photographer số cuộn nhận / khai
-   *       báo và giá chốt (UC04); BR-32: audit {@code ORDER_FILM_RECEIVED}.
+   *   <li>BR-18, UH-41: {@link #settlePriceDifference} — trả thiếu → khoản {@code ORDER_TOP_UP}
+   *       PENDING (chỉ chặn bàn giao, không chặn xử lý); trả dư → hoàn phần dư.
+   *   <li>Trạng thái → {@code AWAITING_MACHINE_ASSIGNMENT}; báo Photographer số cuộn nhận, giá chốt
+   *       và số phải trả thêm (MSG22) / số được hoàn (UC04); BR-32: audit {@code
+   *       ORDER_FILM_RECEIVED}.
    * </ul>
    */
   @Override
@@ -967,13 +1078,9 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
 
     List<FilmRoll> rolls = filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(orderId);
     Map<Long, Boolean> receivedByRollId = validateRollCount(rolls, request.rolls());
-    long receivedCount = receivedByRollId.values().stream().filter(Boolean::booleanValue).count();
-    if (receivedCount == 0) {
-      throw new BusinessException(
-          ErrorCode.ORDER_OPTION_NOT_SUPPORTED,
-          "Chưa hỗ trợ xác nhận đơn không nhận được cuộn phim nào (huỷ đơn và hoàn tiền sẽ có ở"
-              + " giai đoạn sau). Cần ít nhất 1 cuộn được nhận.");
-    }
+    List<AddedFilmRollRequest> addedRequests =
+        request.addedRolls() == null ? List.of() : request.addedRolls();
+    List<FilmRoll> templates = validateAddedRolls(rolls, addedRequests);
     List<MultipartFile> photoList = photos == null ? List.of() : photos;
     if (photoList.size() < MIN_HANDOVER_PHOTOS || photoList.size() > MAX_HANDOVER_PHOTOS) {
       throw new BusinessException(
@@ -987,16 +1094,25 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
               + ".",
           Map.of("field", "photos", "min", MIN_HANDOVER_PHOTOS, "max", MAX_HANDOVER_PHOTOS));
     }
+    long declaredReceivedCount =
+        receivedByRollId.values().stream().filter(Boolean::booleanValue).count();
+    if (declaredReceivedCount == 0 && addedRequests.isEmpty()) {
+      return cancelForZeroRollsReceived(order, rolls, request.note(), photoList, ownerAccountId);
+    }
 
-    long finalTotal = 0;
     for (FilmRoll roll : rolls) {
       boolean received = receivedByRollId.get(roll.getId());
       roll.setStatus(received ? FilmRollStatus.RECEIVED : FilmRollStatus.NOT_RECEIVED);
-      if (received) {
-        finalTotal += rollPrice(roll);
-      }
     }
     filmRollRepository.saveAll(rolls);
+    List<FilmRoll> addedRolls = addedRolls(rolls, templates, addedRequests);
+    filmRollRepository.saveAll(addedRolls);
+    List<FilmRoll> allRolls = new ArrayList<>(rolls);
+    allRolls.addAll(addedRolls);
+    long receivedCount = declaredReceivedCount + addedRolls.size();
+    long finalTotal =
+        OrderPriceCalculator.finalTotal(
+            allRolls, orderPrintLineRepository.findByServiceOrderIdOrderByIdAsc(order.getId()));
     order.setFinalTotalVnd(finalTotal);
     order.setPriceLockedAt(clock.instant());
     order.setStatus(ServiceOrderStatus.AWAITING_MACHINE_ASSIGNMENT);
@@ -1020,8 +1136,14 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
             null,
             photoList));
 
-    // TODO(FA26-157): so final_total với PaymentService.netPaidForOrder → createOrderTopUp /
-    // createOrderRefund (SPEC-00 §4.5)
+    // BR-18, UH-41: netPaid đọc trước khi chốt để ghi audit (helper đọc lại cùng giá trị).
+    long netPaidBefore =
+        order.getPaymentMethod() == PaymentMethod.ONLINE
+            ? paymentService.netPaidForOrder(order.getId())
+            : 0L;
+    PriceSettlement settlement =
+        settlePriceDifference(
+            order, "Hoàn chênh lệch giá chốt đơn " + order.getOrderCode() + " (BR-18)");
 
     Map<String, Object> auditBefore = new LinkedHashMap<>();
     auditBefore.put("status", before.name());
@@ -1032,6 +1154,10 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     auditAfter.put("finalTotalVnd", finalTotal);
     auditAfter.put("receivedRollCount", receivedCount);
     auditAfter.put("declaredRollCount", rolls.size());
+    auditAfter.put("addedRollCount", addedRolls.size());
+    auditAfter.put("netPaidVnd", netPaidBefore);
+    auditAfter.put("refundVnd", settlement.refundVnd());
+    auditAfter.put("topUpVnd", settlement.outstandingVnd());
     auditLogService.recordSuccess(
         new AuditEntry(
             AuditAction.ORDER_FILM_RECEIVED,
@@ -1040,7 +1166,167 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
             null,
             auditBefore,
             auditAfter));
-    notifyPhotographerFilmReceived(lab, order, receivedCount, rolls.size());
+    notifyPhotographerFilmReceived(lab, order, receivedCount, rolls.size(), settlement);
+    return toLabResponse(order);
+  }
+
+  /**
+   * UH-40: kiểm danh sách cuộn thêm. Số cuộn thêm ≤ {@value #MAX_ADDED_ROLLS_AT_RECEIPT}, tổng số
+   * cuộn của đơn ≤ {@value #MAX_ROLLS_PER_ORDER}, {@code sameAsRollId} phải là cuộn đã khai báo của
+   * đơn. Sai → 400 {@code VALIDATION_ERROR}.
+   *
+   * @return cuộn mẫu theo đúng thứ tự của {@code added}
+   */
+  private static List<FilmRoll> validateAddedRolls(
+      List<FilmRoll> declaredRolls, List<AddedFilmRollRequest> added) {
+    if (added.isEmpty()) {
+      return List.of();
+    }
+    if (added.size() > MAX_ADDED_ROLLS_AT_RECEIPT
+        || declaredRolls.size() + added.size() > MAX_ROLLS_PER_ORDER) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR,
+          "Chỉ nhận thêm tối đa "
+              + MAX_ADDED_ROLLS_AT_RECEIPT
+              + " cuộn so với khai báo và tổng số cuộn của đơn tối đa "
+              + MAX_ROLLS_PER_ORDER
+              + "; đã gửi "
+              + added.size()
+              + " cuộn thêm cho đơn "
+              + declaredRolls.size()
+              + " cuộn.",
+          Map.of(
+              "field",
+              "addedRolls",
+              "maxAddedRolls",
+              MAX_ADDED_ROLLS_AT_RECEIPT,
+              "maxRollsPerOrder",
+              MAX_ROLLS_PER_ORDER));
+    }
+    Map<Long, FilmRoll> declaredById = new LinkedHashMap<>();
+    declaredRolls.forEach(roll -> declaredById.put(roll.getId(), roll));
+    Set<Long> unknown = new TreeSet<>();
+    List<FilmRoll> templates = new ArrayList<>(added.size());
+    for (AddedFilmRollRequest item : added) {
+      FilmRoll template = declaredById.get(item.sameAsRollId());
+      if (template == null) {
+        unknown.add(item.sameAsRollId());
+      }
+      templates.add(template);
+    }
+    if (!unknown.isEmpty()) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR,
+          "Cuộn thêm phải cùng cấu hình với một cuộn đã khai báo của đơn; sameAsRollId không thuộc"
+              + " đơn: id "
+              + joinIds(unknown)
+              + ".",
+          Map.of("field", "addedRolls", "unknownSameAsRollIds", List.copyOf(unknown)));
+    }
+    return templates;
+  }
+
+  /**
+   * UH-40: dựng cuộn thêm từ cuộn mẫu: copy cấu hình, hồ sơ scan và bốn cột giá đã chụp; {@code
+   * roll_sequence} nối tiếp số lớn nhất; {@code is_added_at_receipt = true}, {@code RECEIVED}.
+   * {@code ck_film_rolls_stock}: gửi {@code filmStockNameText} thì dùng tên tự do đó (bỏ {@code
+   * film_stock_id}), không gửi thì copy dòng phim của cuộn mẫu.
+   */
+  private static List<FilmRoll> addedRolls(
+      List<FilmRoll> declaredRolls, List<FilmRoll> templates, List<AddedFilmRollRequest> added) {
+    int nextSequence =
+        declaredRolls.stream().mapToInt(FilmRoll::getRollSequence).max().orElse(0) + 1;
+    List<FilmRoll> result = new ArrayList<>(added.size());
+    for (int i = 0; i < added.size(); i++) {
+      FilmRoll template = templates.get(i);
+      String stockText = added.get(i).filmStockNameText();
+      FilmRoll roll = new FilmRoll();
+      roll.setServiceOrderId(template.getServiceOrderId());
+      roll.setRollSequence((short) (nextSequence + i));
+      if (stockText == null || stockText.isBlank()) {
+        roll.setFilmStockId(template.getFilmStockId());
+        roll.setFilmStockNameText(template.getFilmStockNameText());
+      } else {
+        roll.setFilmStockId(null);
+        roll.setFilmStockNameText(stockText.strip());
+      }
+      roll.setFilmFormatId(template.getFilmFormatId());
+      roll.setFilmProcessId(template.getFilmProcessId());
+      roll.setServicePackageId(template.getServicePackageId());
+      roll.setServicePackageScanOptionId(template.getServicePackageScanOptionId());
+      roll.setExposureCount(template.getExposureCount());
+      roll.setShootingIso(template.getShootingIso());
+      roll.setPushPullStops(template.getPushPullStops());
+      roll.setUnitPriceVnd(template.getUnitPriceVnd());
+      roll.setScanOptionPriceVnd(template.getScanOptionPriceVnd());
+      roll.setPushPullSurchargeVnd(template.getPushPullSurchargeVnd());
+      roll.setExpressSurchargeVnd(template.getExpressSurchargeVnd());
+      roll.setScanProfile(template.getScanProfile());
+      roll.setScanProfileSource(template.getScanProfileSource());
+      roll.setAddedAtReceipt(true);
+      roll.setStatus(FilmRollStatus.RECEIVED);
+      result.add(roll);
+    }
+    return result;
+  }
+
+  /**
+   * UH-25, TC-F11-03, TC-SM05-20 (B1-06): lab nhận 0 cuộn.
+   *
+   * <ul>
+   *   <li>Cuộn khai báo → {@code NOT_RECEIVED}. BR-25: vẫn ghi {@code film_handovers} {@code
+   *       RECEIVED_AT_LAB} với {@code roll_count = 0} kèm ảnh, làm bằng chứng cho khiếu nại sau
+   *       này. {@link CancelledOrderFilmReturn} chỉ xét bàn giao có {@code roll_count > 0} nên đơn
+   *       này không bị coi là cần trả phim.
+   *   <li>Huỷ qua {@link ServiceOrderService#cancelBySystem} ({@code ZERO_ROLLS_RECEIVED}): {@code
+   *       CANCELLED}, hoàn 100% số đã trả, huỷ payment PENDING, audit {@code ORDER_CANCELLED}, báo
+   *       Photographer và chủ lab. Không ghi {@code final_total_vnd} / {@code price_locked_at}.
+   *   <li>Cờ Admin: không có cột (không thêm migration) → audit {@code ORDER_FLAGGED_FOR_ADMIN}
+   *       (target {@code SERVICE_ORDER}, after {@code reason}, {@code declaredRollCount}, {@code
+   *       photoCount}, {@code refundVnd}). Admin xem qua API audit log, lọc theo action.
+   * </ul>
+   */
+  private LabServiceOrderResponse cancelForZeroRollsReceived(
+      ServiceOrder order,
+      List<FilmRoll> rolls,
+      String note,
+      List<MultipartFile> photoList,
+      Long ownerAccountId) {
+    for (FilmRoll roll : rolls) {
+      roll.setStatus(FilmRollStatus.NOT_RECEIVED);
+    }
+    filmRollRepository.saveAll(rolls);
+
+    // BR-25: upload ảnh và ghi bàn giao; rollback thì file bị xoá.
+    filmHandoverService.record(
+        new RecordFilmHandoverRequest(
+            order.getId(),
+            null,
+            HandoverPoint.RECEIVED_AT_LAB,
+            0,
+            note,
+            ownerAccountId,
+            null,
+            photoList));
+
+    long refundVnd = Math.max(0L, paymentService.netPaidForOrder(order.getId()));
+    serviceOrderService.cancelBySystem(
+        order.getId(), SystemCancellationReason.ZERO_ROLLS_RECEIVED, note);
+
+    Map<String, Object> flag = new LinkedHashMap<>();
+    flag.put("reason", SystemCancellationReason.ZERO_ROLLS_RECEIVED.name());
+    flag.put("declaredRollCount", rolls.size());
+    flag.put("photoCount", photoList.size());
+    flag.put("refundVnd", refundVnd);
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.ORDER_FLAGGED_FOR_ADMIN,
+            AuditTargetType.SERVICE_ORDER,
+            order.getId(),
+            "Lab nhận 0 cuộn phim của đơn " + order.getOrderCode() + " (UH-25)",
+            null,
+            flag));
+    // cancelBySystem đọc lại cùng entity đã khoá (cùng persistence context) nên order đã CANCELLED.
     return toLabResponse(order);
   }
 
@@ -1098,21 +1384,48 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
         properties);
   }
 
-  /** UC23: giá một cuộn theo các giá đã chụp lúc tạo đơn. */
-  private static long rollPrice(FilmRoll roll) {
-    return roll.getUnitPriceVnd()
-        + roll.getScanOptionPriceVnd()
-        + roll.getPushPullSurchargeVnd()
-        + roll.getExpressSurchargeVnd();
-  }
-
   private static String joinIds(Set<Long> ids) {
     return ids.stream().map(String::valueOf).collect(Collectors.joining(", "));
   }
 
-  /** UC23, UC04: báo Photographer số cuộn lab đã nhận và giá chốt (gửi sau khi commit). */
+  /**
+   * UC23, UC04: báo Photographer số cuộn lab đã nhận và giá chốt (gửi sau khi commit). BR-18: còn
+   * nợ → nội dung MSG22; được hoàn → báo số hoàn; bằng nhau → thông báo thường.
+   */
   private void notifyPhotographerFilmReceived(
-      FilmLab lab, ServiceOrder order, long receivedCount, int declaredCount) {
+      FilmLab lab,
+      ServiceOrder order,
+      long receivedCount,
+      int declaredCount,
+      PriceSettlement settlement) {
+    String title = "Lab đã nhận phim của đơn " + order.getOrderCode();
+    if (settlement.outstandingVnd() > 0) {
+      // MSG22
+      publishPhotographerNotification(
+          order,
+          title,
+          "Lab đã nhận "
+              + receivedCount
+              + " cuộn. Giá chốt là "
+              + formatVnd(order.getFinalTotalVnd())
+              + ". Bạn cần thanh toán thêm "
+              + formatVnd(settlement.outstandingVnd())
+              + ".");
+      return;
+    }
+    if (settlement.refundVnd() > 0) {
+      publishPhotographerNotification(
+          order,
+          title,
+          "Lab đã nhận "
+              + receivedCount
+              + " cuộn. Giá chốt "
+              + formatVnd(order.getFinalTotalVnd())
+              + ". Bạn được hoàn "
+              + formatVnd(settlement.refundVnd())
+              + ".");
+      return;
+    }
     String body =
         "Film Lab "
             + lab.getLabName()
@@ -1128,13 +1441,13 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     if (order.getPaymentMethod() == PaymentMethod.PAY_AT_LAB) {
       body += " Bạn thanh toán số tiền này tại lab.";
     }
+    publishPhotographerNotification(order, title, body);
+  }
+
+  private void publishPhotographerNotification(ServiceOrder order, String title, String body) {
     eventPublisher.publishEvent(
         new NotificationEvent(
-            order.getPhotographerAccountId(),
-            NotificationType.ORDER_STATUS,
-            "Lab đã nhận phim của đơn " + order.getOrderCode(),
-            body,
-            null));
+            order.getPhotographerAccountId(), NotificationType.ORDER_STATUS, title, body, null));
   }
 
   /** CR-05: VND chẵn, phân cách hàng nghìn bằng dấu chấm, ví dụ {@code 220.000 ₫}. */
@@ -1184,7 +1497,8 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
   /**
    * Photographer đọc qua {@link UserAccountService} (không inject repository của account, R4).
    *
-   * Bàn giao phim đọc qua {@link FilmHandoverService} (không inject repository của delivery).
+   * Bàn giao phim đọc qua {@link FilmHandoverService} (không inject repository của delivery). Dòng
+   * in (BR-63) đọc tên khổ qua {@link PrintSizeService}.
    *
    * <p>TODO: shipment, thanh toán khi các contract tương ứng lên dev.
    */
@@ -1193,16 +1507,38 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
         userAccountService.getCurrentAccount(order.getPhotographerAccountId());
     List<FilmRoll> rolls =
         filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(order.getId());
+    List<FilmHandoverResponse> handovers = filmHandoverService.getByServiceOrderId(order.getId());
+    List<OrderPrintLine> printLines =
+        orderPrintLineRepository.findByServiceOrderIdOrderByIdAsc(order.getId());
     return serviceOrderMapper.toLabResponse(
         order,
         rolls,
         new OrderPhotographerResponse(account.id(), account.fullName(), account.phoneNumber()),
-        filmHandoverService.getByServiceOrderId(order.getId()),
+        handovers,
         processingStageRecordRepository.findByServiceOrderIdOrderByRecordedAtAscIdAsc(
             order.getId()),
         archiveService.getScanStatuses(rolls.stream().map(FilmRoll::getId).toList()),
         loadDamagePhotos(rolls),
-        scheduleChangeService.getByServiceOrderId(order.getId()));
+        scheduleChangeService.getByServiceOrderId(order.getId()),
+        CancelledOrderFilmReturn.isPending(order, handovers),
+        printLineResponses(printLines, rolls),
+        OrderPriceCalculator.billablePrintSubtotal(printLines, rolls),
+        outstandingVnd(order));
+  }
+
+  /** BR-63: dòng in kèm tên khổ (đọc gộp một lần qua masterdata) và cờ {@code billable}. */
+  private List<OrderPrintLineResponse> printLineResponses(
+      List<OrderPrintLine> printLines, List<FilmRoll> rolls) {
+    if (printLines.isEmpty()) {
+      return List.of();
+    }
+    Map<Long, PrintSizeResponse> sizes =
+        printSizeService
+            .getPrintSizes(
+                printLines.stream().map(OrderPrintLine::getPrintSizeId).distinct().toList())
+            .stream()
+            .collect(Collectors.toMap(PrintSizeResponse::id, size -> size));
+    return OrderPriceCalculator.printLineResponses(printLines, rolls, sizes, serviceOrderMapper);
   }
 
   private Map<Long, List<FilmRollDamagePhotoResponse>> loadDamagePhotos(List<FilmRoll> rolls) {
@@ -1238,6 +1574,7 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
    *       ORDER_STATUS_CONFLICT}.
    *   <li>Cuộn phải thuộc đơn và {@code RECEIVED}; khác → 404 {@code ORDER_ROLL_NOT_FOUND}.
    *   <li>BR-08: kiểm file, upload, số khung, giới hạn 100 ảnh do {@link ArchiveService}.
+   *   <li>BR-69: tên Photographer chủ đơn được truyền xuống để đóng watermark và metadata tác giả.
    * </ul>
    */
   @Override
@@ -1246,7 +1583,10 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
       Long ownerAccountId, Long orderId, Long rollId, List<MultipartFile> files) {
     ServiceOrder order = lockOrderInProcessing(ownerAccountId, orderId, "thêm ảnh xem trước");
     FilmRoll roll = requireReceivedRoll(order, rollId);
-    return archiveService.addPreviewScans(roll.getId(), files);
+    String photographerName =
+        userAccountService.getCurrentAccount(order.getPhotographerAccountId()).fullName();
+    return archiveService.addPreviewScans(
+        roll.getId(), files, photographerName == null ? "" : photographerName);
   }
 
   /**
@@ -1275,10 +1615,13 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
    *       ORDER_STAGE_OUT_OF_ORDER}.
    *   <li>BR-08: <b>mọi</b> cuộn {@code RECEIVED} có ≥ 1 ảnh xem trước và link file gốc đã kiểm;
    *       thiếu → 422 {@code ARCHIVE_DELIVERY_INCOMPLETE}, liệt kê từng cuộn thiếu gì.
-   *   <li>Đánh dấu đã giao ({@code archive_rolls.delivered_at = now}) qua {@link ArchiveService};
-   *       đơn → {@code READY_FOR_HANDOVER}.
-   *   <li>UC04: báo Photographer scan đã có trong Digital Film Archive. BR-32: audit {@code
-   *       ORDER_SCANS_DELIVERED}.
+   *   <li>Đánh dấu đã giao ({@code archive_rolls.delivered_at = now}) qua {@link ArchiveService}.
+   *   <li>BR-18 (TC-SM05-11, TC-SM05-12): đơn {@code ONLINE} còn nợ ({@code final_total_vnd >
+   *       netPaid}) → đảm bảo có đúng một khoản {@code ORDER_TOP_UP} PENDING bằng số còn nợ
+   *       ({@link #settlePriceDifference}), đơn → {@code AWAITING_TOP_UP} (archive hiện ảnh xem
+   *       trước, ẩn link file gốc tới khi trả đủ). Không nợ → {@code READY_FOR_HANDOVER}.
+   *   <li>UC04: báo Photographer scan đã có trong Digital Film Archive, hoặc nhắc thanh toán thêm.
+   *       BR-32: audit {@code ORDER_SCANS_DELIVERED} (after có {@code outstandingVnd}).
    * </ul>
    */
   @Override
@@ -1315,8 +1658,19 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     if (!receivedIds.isEmpty()) {
       archiveService.markDelivered(receivedIds);
     }
-    // TODO(FA26-157): final_total > PaymentService.netPaidForOrder → AWAITING_TOP_UP (SPEC-00 §4.5)
-    order.setStatus(ServiceOrderStatus.READY_FOR_HANDOVER);
+    long outstanding = 0L;
+    if (order.getPaymentMethod() == PaymentMethod.ONLINE
+        && order.getFinalTotalVnd() != null
+        && order.getFinalTotalVnd() > paymentService.netPaidForOrder(order.getId())) {
+      outstanding =
+          settlePriceDifference(
+                  order, "Hoàn chênh lệch giá chốt đơn " + order.getOrderCode() + " (BR-18)")
+              .outstandingVnd();
+    }
+    order.setStatus(
+        outstanding > 0
+            ? ServiceOrderStatus.AWAITING_TOP_UP
+            : ServiceOrderStatus.READY_FOR_HANDOVER);
     try {
       order = serviceOrderRepository.saveAndFlush(order);
     } catch (OptimisticLockingFailureException ex) {
@@ -1331,6 +1685,7 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     auditAfter.put("status", order.getStatus().name());
     auditAfter.put("deliveredRollCount", receivedRolls.size());
     auditAfter.put("previewScanCount", previewCount);
+    auditAfter.put("outstandingVnd", outstanding);
     auditLogService.recordSuccess(
         new AuditEntry(
             AuditAction.ORDER_SCANS_DELIVERED,
@@ -1339,7 +1694,18 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
             null,
             Map.of("status", before.name()),
             auditAfter));
-    notifyPhotographerScansDelivered(lab, order, receivedRolls.size(), previewCount);
+    if (outstanding > 0) {
+      publishPhotographerNotification(
+          order,
+          "Đơn " + order.getOrderCode() + " cần thanh toán thêm",
+          "Scan của đơn "
+              + order.getOrderCode()
+              + " đã sẵn sàng. Vui lòng thanh toán thêm "
+              + formatVnd(outstanding)
+              + " để nhận kết quả.");
+    } else {
+      notifyPhotographerScansDelivered(lab, order, receivedRolls.size(), previewCount);
+    }
     return toLabResponse(order);
   }
 
@@ -1459,6 +1825,9 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
    *       DELIVERED}.
    *   <li>UC04: báo Photographer đã trả phim / lab giữ âm bản, nhắc xác nhận đã nhận (UC28). BR-32:
    *       audit {@code ORDER_FILM_RETURNED}.
+   *   <li>B1-04 (BR-25, UC60): đơn {@code CANCELLED} còn {@code filmReturnPending} ({@link
+   *       CancelledOrderFilmReturn}) → xem {@link #returnFilmAfterCancellation}. Đơn {@code
+   *       CANCELLED} không còn phải trả phim (đã trả, hoặc huỷ trước khi lab nhận phim) → 409.
    * </ul>
    */
   @Override
@@ -1474,36 +1843,30 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
             .findByIdAndFilmLabIdForUpdate(orderId, lab.getId())
             .orElseThrow(LabServiceOrderServiceImpl::orderNotFound);
     final ServiceOrderStatus before = order.getStatus();
+    boolean keepNegatives = Boolean.TRUE.equals(request.keepNegativesAtLab());
+    List<MultipartFile> photoList = photos == null ? List.of() : photos;
+    if (before == ServiceOrderStatus.CANCELLED
+        && CancelledOrderFilmReturn.isPending(
+            order, filmHandoverService.getByServiceOrderId(order.getId()))) {
+      return returnFilmAfterCancellation(
+          lab, order, ownerAccountId, request, keepNegatives, photoList);
+    }
     if (before != ServiceOrderStatus.READY_FOR_HANDOVER) {
       throw new BusinessException(
           ErrorCode.ORDER_STATUS_CONFLICT,
-          "Chỉ trả phim được với đơn đã giao scan, đang chờ bàn giao; đơn "
+          "Chỉ trả phim được với đơn đã giao scan, đang chờ bàn giao, hoặc đơn đã huỷ còn chờ"
+              + " trả phim; đơn "
               + order.getOrderCode()
               + " đang ở trạng thái "
               + before.name()
               + ".");
     }
 
-    boolean keepNegatives = Boolean.TRUE.equals(request.keepNegativesAtLab());
-    List<MultipartFile> photoList = photos == null ? List.of() : photos;
-    if (!keepNegatives
-        && (photoList.size() < MIN_HANDOVER_PHOTOS || photoList.size() > MAX_HANDOVER_PHOTOS)) {
-      throw new BusinessException(
-          ErrorCode.VALIDATION_ERROR,
-          "Cần "
-              + MIN_HANDOVER_PHOTOS
-              + "–"
-              + MAX_HANDOVER_PHOTOS
-              + " ảnh bằng chứng khi trả phim; đã gửi "
-              + photoList.size()
-              + ".",
-          Map.of("field", "photos", "min", MIN_HANDOVER_PHOTOS, "max", MAX_HANDOVER_PHOTOS));
+    if (!keepNegatives) {
+      requireHandoverPhotoCount(photoList);
     }
 
-    long receivedCount =
-        filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(order.getId()).stream()
-            .filter(roll -> roll.getStatus() == FilmRollStatus.RECEIVED)
-            .count();
+    long receivedCount = countReceivedRolls(order.getId());
     order.setDeliveredAt(clock.instant());
     order.setKeepNegativesAtLab(keepNegatives);
     order.setStatus(ServiceOrderStatus.DELIVERED);
@@ -1544,6 +1907,94 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
             auditAfter));
     notifyPhotographerFilmReturned(lab, order, receivedCount);
     return toLabResponse(order);
+  }
+
+  /**
+   * B1-04 (BR-25, UC60): lab trả phim cho khách sau khi đơn bị huỷ khi phim đã ở lab.
+   *
+   * <ul>
+   *   <li>Không được giữ âm bản ({@code keepNegativesAtLab = true}) → 400 {@code VALIDATION_ERROR}.
+   *   <li>1–10 ảnh bằng chứng như luồng thường; ghi {@code film_handovers} điểm {@code
+   *       COLLECTED_AT_LAB}, {@code roll_count} = số cuộn {@code RECEIVED}.
+   *   <li><b>Không</b> đổi trạng thái (vẫn {@code CANCELLED}), không ghi {@code delivered_at}.
+   *   <li>BR-32: audit {@code ORDER_FILM_RETURNED} ({@code returnedAfterCancellation = true}).
+   *       UC04: báo Photographer đã trả lại phim.
+   * </ul>
+   */
+  private LabServiceOrderResponse returnFilmAfterCancellation(
+      FilmLab lab,
+      ServiceOrder order,
+      Long ownerAccountId,
+      RecordFilmReturnRequest request,
+      boolean keepNegatives,
+      List<MultipartFile> photoList) {
+    if (keepNegatives) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR,
+          "Đơn đã huỷ: phim phải được trả lại cho khách.",
+          Map.of("field", "keepNegativesAtLab"));
+    }
+    requireHandoverPhotoCount(photoList);
+
+    long receivedCount = countReceivedRolls(order.getId());
+    filmHandoverService.record(
+        new RecordFilmHandoverRequest(
+            order.getId(),
+            null,
+            HandoverPoint.COLLECTED_AT_LAB,
+            (int) receivedCount,
+            request.note(),
+            ownerAccountId,
+            null,
+            photoList));
+
+    Map<String, Object> auditAfter = new LinkedHashMap<>();
+    auditAfter.put("status", order.getStatus().name());
+    auditAfter.put("returnedAfterCancellation", true);
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.ORDER_FILM_RETURNED,
+            AuditTargetType.SERVICE_ORDER,
+            order.getId(),
+            null,
+            Map.of("status", order.getStatus().name()),
+            auditAfter));
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            order.getPhotographerAccountId(),
+            NotificationType.ORDER_STATUS,
+            "Đã trả lại phim của đơn " + order.getOrderCode(),
+            "Film Lab "
+                + lab.getLabName()
+                + " đã trả lại "
+                + receivedCount
+                + " cuộn phim của đơn "
+                + order.getOrderCode()
+                + ".",
+            null));
+    return toLabResponse(order);
+  }
+
+  /** BR-25: trả phim tại lab cần 1–10 ảnh bằng chứng; ngoài khoảng → 400 VALIDATION_ERROR. */
+  private static void requireHandoverPhotoCount(List<MultipartFile> photoList) {
+    if (photoList.size() < MIN_HANDOVER_PHOTOS || photoList.size() > MAX_HANDOVER_PHOTOS) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR,
+          "Cần "
+              + MIN_HANDOVER_PHOTOS
+              + "–"
+              + MAX_HANDOVER_PHOTOS
+              + " ảnh bằng chứng khi trả phim; đã gửi "
+              + photoList.size()
+              + ".",
+          Map.of("field", "photos", "min", MIN_HANDOVER_PHOTOS, "max", MAX_HANDOVER_PHOTOS));
+    }
+  }
+
+  private long countReceivedRolls(Long orderId) {
+    return filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(orderId).stream()
+        .filter(roll -> roll.getStatus() == FilmRollStatus.RECEIVED)
+        .count();
   }
 
   /** UC27, UC04: báo Photographer đã trả phim / lab giữ âm bản, nhắc xác nhận (gửi sau commit). */

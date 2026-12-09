@@ -11,6 +11,9 @@ import com.fa26se088.filmlink.client.notification.EmailClient;
 import com.fa26se088.filmlink.dto.account.response.AccountNotificationPreferenceResponse;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.service.account.UserAccountService;
+import com.fa26se088.filmlink.mapper.notification.NotificationMapper;
+import com.fa26se088.filmlink.repository.notification.NotificationRepository;
+import java.time.Clock;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,12 +31,19 @@ class NotificationServiceImplTest {
 
   @Mock private UserAccountService userAccountService;
   @Mock private EmailClient emailClient;
+  @Mock private NotificationRepository notificationRepository;
 
   private NotificationServiceImpl notificationService;
 
   @BeforeEach
   void setUp() {
-    notificationService = new NotificationServiceImpl(userAccountService, emailClient);
+    notificationService =
+        new NotificationServiceImpl(
+            userAccountService,
+            emailClient,
+            notificationRepository,
+            new NotificationMapper(),
+            Clock.systemUTC());
   }
 
   @Test

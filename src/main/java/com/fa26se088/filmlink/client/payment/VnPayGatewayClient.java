@@ -39,6 +39,24 @@ public class VnPayGatewayClient implements PaymentGatewayClient {
   }
 
   @Override
+  public String buildPaymentUrl(
+      String txnRef,
+      long amountVnd,
+      String orderInfo,
+      String bankCode,
+      String locale,
+      String clientIp,
+      String returnUrl) {
+    return vnPayClient.buildPaymentUrl(
+        txnRef, amountVnd, orderInfo, bankCode, locale, clientIp, returnUrl);
+  }
+
+  @Override
+  public boolean isAllowedReturnUrl(String returnUrl) {
+    return vnPayClient.isAllowedReturnUrl(returnUrl);
+  }
+
+  @Override
   public boolean verifySignature(Map<String, String> params) {
     return vnPayClient.verifySignature(params);
   }

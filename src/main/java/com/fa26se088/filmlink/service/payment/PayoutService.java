@@ -5,6 +5,8 @@ import com.fa26se088.filmlink.dto.payment.response.PayoutAccountResponse;
 import com.fa26se088.filmlink.dto.payment.response.PayoutResponse;
 import com.fa26se088.filmlink.entity.payment.enums.PayoutStatus;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
+import java.util.Collection;
+import java.util.Map;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.web.multipart.MultipartFile;
@@ -47,10 +49,16 @@ public interface PayoutService {
   /** Lịch sử chi trả của lab mà chủ lab đang đăng nhập sở hữu. */
   Page<PayoutResponse> getMyLabPayouts(Pageable pageable, AuthenticatedAccount ownerAccount);
 
+  /** UC64: người bán ký gửi xem các đợt chi trả dành cho mình, mới nhất trước. */
+  Page<PayoutResponse> getMySellerPayouts(Pageable pageable, AuthenticatedAccount account);
+
   /** UC36: Admin giám sát toàn bộ đợt chi trả, lọc theo trạng thái. */
   Page<PayoutResponse> getAllPayouts(
       PayoutStatus status, Pageable pageable, AuthenticatedAccount adminAccount);
 
   /** Chi tiết một đợt chi trả: Admin hoặc chủ lab nhận tiền. */
   PayoutResponse getPayoutById(Long payoutId, AuthenticatedAccount account);
+
+  /** UC64: trạng thái đợt chi trả của từng giao dịch ký gửi (chỉ giao dịch đã có payout). */
+  Map<Long, PayoutStatus> getPayoutStatusBySaleIds(Collection<Long> consignmentSaleIds);
 }

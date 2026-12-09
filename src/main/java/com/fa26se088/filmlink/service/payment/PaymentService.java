@@ -34,6 +34,17 @@ public interface PaymentService {
   PaymentLink createSalePayment(
       Long consignmentSaleId, Long buyerAccountId, long amountVnd, String clientIp);
 
+  /**
+   * Như trên; {@code returnUrl} do FE gửi phải nằm trong allowlist ({@code VALIDATION_ERROR} nếu
+   * không), {@code null} thì dùng URL cấu hình.
+   */
+  PaymentLink createSalePayment(
+      Long consignmentSaleId,
+      Long buyerAccountId,
+      long amountVnd,
+      String clientIp,
+      String returnUrl);
+
   /** Sum of SUCCEEDED payments IN minus OUT for the order. */
   long netPaidForOrder(Long serviceOrderId);
 
@@ -43,9 +54,29 @@ public interface PaymentService {
   /** UC60: huỷ các giao dịch {@code PENDING} của đơn khi khách huỷ đơn {@code AWAITING_PAYMENT}. */
   void cancelPendingOrderPayments(Long serviceOrderId, String reason);
 
+  /**
+   * UC62: các khoản {@code SALE_PAYMENT} {@code PENDING} của giao dịch ký gửi chuyển sang {@code
+   * EXPIRED} khi giao dịch hết hạn thanh toán. Idempotent.
+   */
+  void expirePendingSalePayments(Long consignmentSaleId, String reason);
+
+  /**
+   * UC30, UH-18: lượt thu tiền {@code ORDER_PAYMENT} / {@code ORDER_TOP_UP} {@code PENDING} đã quá
+   * hạn link chuyển {@code EXPIRED}. Không huỷ đơn dịch vụ (khách vẫn tạo link mới được). {@code
+   * SALE_PAYMENT} do giao dịch ký gửi xử lý. Idempotent; trả số lượt đã chuyển.
+   */
+  int expireStalePendingPayments();
+
   /** UC30: tạo lại hoặc lấy lại link thanh toán VNPay cho đơn đang chờ thanh toán trực tuyến. */
   PaymentLink recreateOrderPaymentLink(
       Long serviceOrderId, AuthenticatedAccount currentAccount, String clientIp);
+
+  /** Như trên; {@code returnUrl} do FE gửi phải nằm trong allowlist, {@code null} thì dùng mặc định. */
+  PaymentLink recreateOrderPaymentLink(
+      Long serviceOrderId,
+      AuthenticatedAccount currentAccount,
+      String clientIp,
+      String returnUrl);
 
   /**
    * Xử lý IPN (server-to-server) từ VNPay (UC30). Idempotent: IPN lặp lại không đổi trạng thái

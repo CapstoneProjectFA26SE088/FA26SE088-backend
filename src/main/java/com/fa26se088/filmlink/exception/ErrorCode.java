@@ -74,6 +74,10 @@ public enum ErrorCode {
   LAB_PACKAGE_MASTERDATA_INACTIVE(HttpStatus.UNPROCESSABLE_CONTENT, null),
   /** UC13: mức scan bị bỏ khi sửa gói đang được {@code film_rolls} tham chiếu; nên ngừng bán gói. */
   LAB_SCAN_OPTION_IN_USE(HttpStatus.CONFLICT, null),
+  /** UC13, BR-63: khổ in trong bảng giá in không tồn tại hoặc không còn ACTIVE (BR-16). */
+  LAB_PRINT_SIZE_NOT_ACTIVE(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** UC13, BR-63: một khổ in trong bảng giá thiếu bậc giá cho số lượng từ 1 tấm. */
+  LAB_PRINT_PRICE_BASE_TIER_MISSING(HttpStatus.UNPROCESSABLE_CONTENT, null),
 
   // --- machine (UC68, BR-57, BR-58) ---
   /** Máy không tồn tại hoặc thuộc lab khác (không lộ id máy của lab khác). */
@@ -119,6 +123,8 @@ public enum ErrorCode {
   ORDER_MACHINE_UNAVAILABLE(HttpStatus.UNPROCESSABLE_CONTENT, null),
   /** UC26: cuộn không thuộc đơn, hoặc không ở trạng thái RECEIVED (không lộ cuộn của đơn khác). */
   ORDER_ROLL_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** UC20, BR-63: khổ in không còn ACTIVE hoặc Film Lab không có giá in cho khổ đó. */
+  ORDER_PRINT_SIZE_NOT_OFFERED(HttpStatus.UNPROCESSABLE_CONTENT, null),
 
   // --- archive ---
   /** UC26: link file gốc không truy cập được (không trả 2xx, quá thời gian, host nội bộ). */
@@ -169,6 +175,7 @@ public enum ErrorCode {
   DELIVERY_PROVIDER_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, null),
 
   // --- notification / email (client/notification) ---
+  NOTIFICATION_NOT_FOUND(HttpStatus.NOT_FOUND, null),
   /** UH-37: Lỗi gửi email qua SMTP hoặc dịch vụ mail không khả dụng. */
   EMAIL_SEND_FAILED(HttpStatus.SERVICE_UNAVAILABLE, null),
 
@@ -201,7 +208,30 @@ public enum ErrorCode {
   /** LLM API chưa cấu hình hoặc lỗi, với thao tác không có câu trả lời dự phòng (reindex). */
   AI_PROVIDER_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, null),
   /** UC19: session chatbot không tồn tại hoặc của người khác (không lộ session của người khác). */
-  AI_CHAT_SESSION_NOT_FOUND(HttpStatus.NOT_FOUND, null);
+  AI_CHAT_SESSION_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /**
+   * UC77, BR-71: mô tả màu mong muốn không nói về màu sắc / cảm giác ảnh (LLM trả {@code relevant =
+   * false}); Photographer cần viết lại.
+   */
+  AI_PROFILE_NOT_RELEVANT(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /**
+   * UC76, BR-70: dòng phim chưa có hồ sơ giả lập ACTIVE (hoặc hồ sơ hỏng, dòng phim ngừng bán), hoặc
+   * push/pull nằm ngoài −1 … +2 stop.
+   */
+  AI_SIMULATION_NOT_AVAILABLE(HttpStatus.UNPROCESSABLE_CONTENT, "MSG41"),
+  /** UC76: ảnh giả lập không tồn tại, đã bị job dọn xoá, hoặc của người khác. */
+  AI_SIMULATION_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** BR-70: ảnh giả lập đã quá 24 giờ; Photographer tạo lại. */
+  AI_SIMULATION_EXPIRED(HttpStatus.GONE, null),
+  /**
+   * UC78, BR-72: ảnh gửi lên đã là dương bản (ảnh thường, ảnh in, slide E-6), không phải âm bản C-41
+   * hay đen trắng.
+   */
+  AI_NOT_A_NEGATIVE(HttpStatus.UNPROCESSABLE_CONTENT, "MSG43"),
+  /** UC78: bản chuyển âm bản không tồn tại, đã bị job dọn xoá, hoặc của người khác. */
+  AI_NEGATIVE_CONVERSION_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** BR-72, BR-70: bản chuyển chưa lưu đã quá 24 giờ (hoặc lưu lại sau 24 giờ); chuyển lại. */
+  AI_NEGATIVE_CONVERSION_EXPIRED(HttpStatus.GONE, null);
 
   private final HttpStatus httpStatus;
   private final String messageCode;

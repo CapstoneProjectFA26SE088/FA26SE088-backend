@@ -1,8 +1,10 @@
 package com.fa26se088.filmlink.controller.lab;
 
+import com.fa26se088.filmlink.dto.common.profile.ScanPrintProfile;
 import com.fa26se088.filmlink.dto.lab.request.UpdateFilmLabAcceptingOrdersRequest;
 import com.fa26se088.filmlink.dto.lab.request.UpdateFilmLabOpeningHoursRequest;
 import com.fa26se088.filmlink.dto.lab.request.UpdateFilmLabProfileRequest;
+import com.fa26se088.filmlink.dto.lab.response.FilmLabDefaultProfileResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabImageResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabProfileResponse;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
@@ -90,5 +92,30 @@ public class FilmLabController {
       @AuthenticationPrincipal AuthenticatedAccount account,
       @Valid @RequestBody UpdateFilmLabAcceptingOrdersRequest request) {
     return filmLabService.updateMyAcceptingOrders(account.id(), request);
+  }
+
+  @GetMapping("/default-profile")
+  @Operation(
+      summary = "Profile scan + in mặc định của lab (UC77, BR-71)",
+      description =
+          "profile = null khi lab chưa đặt. Khi AI không khả dụng, Photographer nhận profile này"
+              + " (nguồn LAB_DEFAULT) kèm MSG42.")
+  public FilmLabDefaultProfileResponse getMyDefaultProfile(
+      @AuthenticationPrincipal AuthenticatedAccount account) {
+    return filmLabService.getMyDefaultProfile(account.id());
+  }
+
+  @PutMapping("/default-profile")
+  @Operation(
+      summary = "Đặt / thay profile scan + in mặc định của lab (UC77, BR-71)",
+      description =
+          "Khoảng giá trị: temperature, tint, saturation, contrast, brightness -100..100 (số"
+              + " nguyên); density -2.0..2.0 bước 0.1; cyan, magenta, yellow -50..50; paperSurface"
+              + " GLOSS | LUSTRE | MATTE (bắt buộc). Ngoài khoảng → 400 VALIDATION_ERROR kèm"
+              + " errors[] (lab nhập tay nên không kẹp). Đơn đã tạo không đổi.")
+  public FilmLabDefaultProfileResponse updateMyDefaultProfile(
+      @AuthenticationPrincipal AuthenticatedAccount account,
+      @RequestBody ScanPrintProfile profile) {
+    return filmLabService.updateMyDefaultProfile(account.id(), profile);
   }
 }

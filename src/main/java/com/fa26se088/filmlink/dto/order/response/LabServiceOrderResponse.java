@@ -23,7 +23,16 @@ import java.util.List;
  * {@code cancellationReason} có giá trị khi Photographer huỷ đơn (UC60); {@code rejectionReason}
  * có giá trị khi Lab từ chối đơn (UC22).
  *
- * <p>Chưa có shipment, thanh toán (task sau).
+ * <p>{@code filmReturnPending} (BR-25): {@code true} khi đơn đã huỷ sau khi lab nhận phim và lab
+ * chưa ghi nhận trả phim cho khách ({@code POST /api/v1/lab/orders/{id}/film-return}).
+ *
+ * <p>{@code printLines} (BR-63): các dòng in (giá đã chụp, cờ {@code billable}); {@code
+ * printSubtotalVnd} = tổng tiền các dòng {@code billable}.
+ *
+ * <p>{@code outstandingVnd} (BR-18): số khách còn phải trả thêm = {@code max(0, finalTotalVnd −
+ * số đã trả ròng)}; {@code null} khi đơn chưa chốt giá, không phải {@code ONLINE} hoặc đã huỷ.
+ *
+ * <p>Chưa có shipment (task sau).
  */
 public record LabServiceOrderResponse(
     Long id,
@@ -58,4 +67,8 @@ public record LabServiceOrderResponse(
     List<FilmHandoverResponse> handovers,
     List<ProcessingStageRecordResponse> stages,
     List<OrderScheduleChangeResponse> scheduleChanges,
-    Instant createdAt) {}
+    Instant createdAt,
+    boolean filmReturnPending,
+    List<OrderPrintLineResponse> printLines,
+    long printSubtotalVnd,
+    Long outstandingVnd) {}

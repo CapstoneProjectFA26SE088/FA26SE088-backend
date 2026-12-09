@@ -277,6 +277,15 @@ public class CapacitySchedulingServiceImpl implements CapacitySchedulingService 
     return Optional.empty();
   }
 
+  @Override
+  @Transactional
+  public void release(Long serviceOrderId) {
+    Objects.requireNonNull(serviceOrderId, "serviceOrderId must not be null");
+    allocationRepository.deleteByServiceOrderId(serviceOrderId);
+    allocationRepository.flush();
+    log.info("Đã nhả công suất của đơn {}", serviceOrderId);
+  }
+
   private static boolean supportsGroup(
       Machine machine, MachineType machineType, RollGroup group) {
     boolean supportsFormat = containsEntityId(machine.getFilmFormats(), group.filmFormatId());

@@ -58,5 +58,13 @@ public interface CapacitySchedulingService {
       Long filmLabId, List<RollGroup> groups) {
     return Optional.empty();
   }
+
+  /**
+   * Nhả công suất: xoá toàn bộ {@code order_capacity_allocations} của đơn (đơn bị huỷ). Idempotent:
+   * đơn không còn phân bổ nào thì không làm gì. Tham gia transaction đang mở của bên gọi.
+   *
+   * @param serviceOrderId ID đơn hàng dịch vụ
+   */
+  void release(Long serviceOrderId);
 }
 

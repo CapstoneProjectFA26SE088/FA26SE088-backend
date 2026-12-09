@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fa26se088.filmlink.client.llm.LlmClient.ChatMessage;
+import com.fa26se088.filmlink.client.llm.LlmClient.ChatOptions;
 import com.fa26se088.filmlink.client.llm.LlmClient.ChatResult;
 import com.fa26se088.filmlink.client.llm.LlmClient.ChatRole;
 import com.fa26se088.filmlink.client.llm.LlmClient.EmbeddingResult;
@@ -19,9 +20,12 @@ import java.util.List;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Client OpenAI gọi {@link HttpServer} trên 127.0.0.1 (base-url trỏ vào server test), không gọi
@@ -108,6 +112,118 @@ class OpenAiLlmClientTest {
     assertThat(result.model()).isEqualTo("gpt-4o-mini-2024-07-18");
     assertThat(result.promptTokens()).isEqualTo(120);
     assertThat(result.completionTokens()).isEqualTo(15);
+  }
+
+  @Test
+  @DisplayName("B1-09 chat với json_object gửi response_format, temperature và max_tokens riêng")
+  void chatWithJsonObjectOption_sendsResponseFormatAndTemperature() {
+    responseBody =
+        """
+        {"model":"gpt-4o-mini",
+         "choices":[{"index":0,"message":{"role":"assistant","content":"{\\"relevant\\":false}"}}],
+         "usage":{"prompt_tokens":50,"completion_tokens":5}}
+        """;
+
+    ChatResult result =
+        client(FAKE_KEY)
+            .chat(
+                List.of(new ChatMessage(ChatRole.USER, "ấm, in giấy mờ")),
+                new ChatOptions(true, 0.4, 350));
+
+    assertThat(lastBody)
+        .contains("\"response_format\":{\"type\":\"json_object\"}")
+        .contains("\"temperature\":0.4")
+        .contains("\"max_tokens\":350");
+    assertThat(result.content()).isEqualTo("{\"relevant\":false}");
+  }
+
+  @Test
+  @DisplayName(
+      "B1-09 chat không tuỳ chọn giữ nguyên hành vi cũ, không gửi response_format / max_tokens")
+  void chatWithoutOptions_doesNotSendResponseFormat() {
+    responseBody =
+        """
+        {"model":"gpt-4o-mini","choices":[{"message":{"content":"ok"}}]}
+        """;
+
+    client(FAKE_KEY).chat(List.of(new ChatMessage(ChatRole.USER, "hi")));
+
+    assertThat(lastBody)
+        .doesNotContain("response_format")
+        .doesNotContain("max_tokens")
+        .contains("\"temperature\":0.2");
+  }
+
+  @Test
+  @DisplayName(
+      "B1-10 chatWithImage gắn ảnh vào message USER cuối: text + image_url data:image/jpeg,"
+          + " detail low")
+  void chatWithImage_sendsImageUrlPartWithLowDetail() {
+    responseBody =
+        """
+        {"model":"gpt-4o-mini",
+         "choices":[{"message":{"content":"{\\"temperature\\":5,\\"tint\\":0}"}}],
+         "usage":{"prompt_tokens":140,"completion_tokens":20}}
+        """;
+    byte[] jpeg = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 0x01, 0x02};
+
+    ChatResult result =
+        client(FAKE_KEY)
+            .chatWithImage(
+                List.of(
+                    new ChatMessage(ChatRole.SYSTEM, "system rules"),
+                    new ChatMessage(ChatRole.USER, "balance this"),
+                    new ChatMessage(ChatRole.ASSISTANT, "ok")),
+                jpeg,
+                new ChatOptions(true, 0.2, 150));
+
+    String base64 = java.util.Base64.getEncoder().encodeToString(jpeg);
+    assertThat(lastPath).isEqualTo("/v1/chat/completions");
+    JsonNode body = JsonMapper.builder().build().readTree(lastBody);
+    JsonNode messages = body.path("messages");
+    assertThat(messages.size()).isEqualTo(3);
+    assertThat(messages.get(0).path("role").stringValue()).isEqualTo("system");
+    assertThat(messages.get(0).path("content").stringValue()).isEqualTo("system rules");
+    assertThat(messages.get(2).path("content").stringValue()).isEqualTo("ok");
+    JsonNode parts = messages.get(1).path("content");
+    assertThat(messages.get(1).path("role").stringValue()).isEqualTo("user");
+    assertThat(parts.isArray()).isTrue();
+    assertThat(parts.get(0).path("type").stringValue()).isEqualTo("text");
+    assertThat(parts.get(0).path("text").stringValue()).isEqualTo("balance this");
+    assertThat(parts.get(1).path("type").stringValue()).isEqualTo("image_url");
+    assertThat(parts.get(1).path("image_url").path("url").stringValue())
+        .isEqualTo("data:image/jpeg;base64," + base64);
+    assertThat(parts.get(1).path("image_url").path("detail").stringValue()).isEqualTo("low");
+    assertThat(body.path("response_format").path("type").stringValue()).isEqualTo("json_object");
+    assertThat(body.path("max_tokens").intValue()).isEqualTo(150);
+    assertThat(result.content()).isEqualTo("{\"temperature\":5,\"tint\":0}");
+    assertThat(result.promptTokens()).isEqualTo(140);
+  }
+
+  @Test
+  @DisplayName("B1-10 chatWithImage lỗi HTTP: exception không chứa base64 ảnh hay key")
+  void chatWithImage_errorDoesNotLeakImageOrKey() {
+    responseStatus = 400;
+    responseBody = "{\"error\":{\"message\":\"bad image\"}}";
+    byte[] jpeg = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 0x7A, 0x7B, 0x7C};
+    String base64 = java.util.Base64.getEncoder().encodeToString(jpeg);
+
+    assertThatThrownBy(
+            () ->
+                client(FAKE_KEY)
+                    .chatWithImage(
+                        List.of(new ChatMessage(ChatRole.USER, "x")), jpeg, ChatOptions.DEFAULT))
+        .isInstanceOf(LlmClientException.class)
+        .satisfies(
+            ex -> assertThat(ex.getMessage()).doesNotContain(FAKE_KEY).doesNotContain(base64));
+    assertThatThrownBy(
+            () ->
+                client(FAKE_KEY)
+                    .chatWithImage(
+                        List.of(new ChatMessage(ChatRole.SYSTEM, "only system")),
+                        jpeg,
+                        ChatOptions.DEFAULT))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 
   @ParameterizedTest

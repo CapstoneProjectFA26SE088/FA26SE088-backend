@@ -8,6 +8,7 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -25,7 +26,9 @@ import tools.jackson.databind.json.JsonMapper;
  * <ul>
  *   <li>{@code POST {base-url}/embeddings} — body {@code {model, input: [...]}}.
  *   <li>{@code POST {base-url}/chat/completions} — body {@code {model, messages, temperature}},
- *       {@code temperature} = {@value #CHAT_TEMPERATURE} để câu trả lời bám ngữ cảnh.
+ *       {@code temperature} = {@value #CHAT_TEMPERATURE} để câu trả lời bám ngữ cảnh. {@link
+ *       #chatWithImage} dùng cùng endpoint, message {@code USER} cuối có thêm phần {@code
+ *       image_url} (data URL base64, {@code detail = low}).
  * </ul>
  *
  * <p>Timeout kết nối và timeout mỗi request lấy từ {@link OpenAiProperties#timeout()} (mặc định 20
@@ -40,6 +43,9 @@ import tools.jackson.databind.json.JsonMapper;
 public class OpenAiLlmClient implements LlmClient {
 
   static final double CHAT_TEMPERATURE = 0.2;
+
+  /** Độ chi tiết ảnh gửi kèm ({@link #chatWithImage}): {@code low} = bản 512 px, nhanh, rẻ. */
+  static final String IMAGE_DETAIL = "low";
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -109,18 +115,85 @@ public class OpenAiLlmClient implements LlmClient {
 
   @Override
   public ChatResult chat(List<ChatMessage> messages) {
+    return chat(messages, ChatOptions.DEFAULT);
+  }
+
+  /**
+   * {@code options.jsonObject()} thì gửi thêm {@code "response_format": {"type": "json_object"}};
+   * {@code options.temperature()} khác {@code null} thì thay {@value #CHAT_TEMPERATURE}; {@code
+   * options.maxTokens()} khác {@code null} thì gửi {@code "max_tokens"}.
+   */
+  @Override
+  public ChatResult chat(List<ChatMessage> messages, ChatOptions options) {
     if (messages == null || messages.isEmpty()) {
       throw new IllegalArgumentException("messages must not be empty");
     }
-    List<Map<String, String>> payloadMessages = new ArrayList<>(messages.size());
+    List<Map<String, Object>> payloadMessages = new ArrayList<>(messages.size());
     for (ChatMessage message : messages) {
       payloadMessages.add(
           Map.of("role", message.role().name().toLowerCase(Locale.ROOT), "content", message.content()));
     }
+    return complete(payloadMessages, options);
+  }
+
+  /**
+   * Message {@code USER} cuối có {@code content} dạng mảng: {@code [{type: text, text}, {type:
+   * image_url, image_url: {url: "data:image/jpeg;base64,…", detail: "low"}}]}. {@code detail = low}:
+   * OpenAI chỉ xem bản 512 px, tính cố định ~85 token ảnh và trả lời nhanh hơn.
+   */
+  @Override
+  public ChatResult chatWithImage(List<ChatMessage> messages, byte[] jpeg, ChatOptions options) {
+    if (messages == null || messages.isEmpty()) {
+      throw new IllegalArgumentException("messages must not be empty");
+    }
+    if (jpeg == null || jpeg.length == 0) {
+      throw new IllegalArgumentException("image must not be empty");
+    }
+    int lastUser = -1;
+    for (int i = 0; i < messages.size(); i++) {
+      if (messages.get(i).role() == ChatRole.USER) {
+        lastUser = i;
+      }
+    }
+    if (lastUser < 0) {
+      throw new IllegalArgumentException("messages must contain a USER message");
+    }
+    List<Map<String, Object>> payloadMessages = new ArrayList<>(messages.size());
+    for (int i = 0; i < messages.size(); i++) {
+      ChatMessage message = messages.get(i);
+      String role = message.role().name().toLowerCase(Locale.ROOT);
+      if (i != lastUser) {
+        payloadMessages.add(Map.of("role", role, "content", message.content()));
+        continue;
+      }
+      String dataUrl = "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(jpeg);
+      List<Map<String, Object>> parts =
+          List.of(
+              Map.of("type", "text", "text", message.content()),
+              Map.of(
+                  "type",
+                  "image_url",
+                  "image_url",
+                  Map.of("url", dataUrl, "detail", IMAGE_DETAIL)));
+      payloadMessages.add(Map.of("role", role, "content", parts));
+    }
+    return complete(payloadMessages, options);
+  }
+
+  private ChatResult complete(List<Map<String, Object>> payloadMessages, ChatOptions options) {
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("model", properties.chatModel());
     body.put("messages", payloadMessages);
-    body.put("temperature", CHAT_TEMPERATURE);
+    ChatOptions effective = options == null ? ChatOptions.DEFAULT : options;
+    body.put(
+        "temperature",
+        effective.temperature() == null ? CHAT_TEMPERATURE : effective.temperature());
+    if (effective.maxTokens() != null) {
+      body.put("max_tokens", effective.maxTokens());
+    }
+    if (effective.jsonObject()) {
+      body.put("response_format", Map.of("type", "json_object"));
+    }
     JsonNode root = post("/chat/completions", body);
 
     JsonNode content = root.path("choices").path(0).path("message").path("content");
