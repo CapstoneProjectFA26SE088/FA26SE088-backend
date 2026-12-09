@@ -370,7 +370,11 @@ class LabOrderScheduleIntegrationTest {
         .isEqualTo(1);
   }
 
-  /** UH-51: không xếp được lịch → 422; huỷ + hoàn tiền là Later (TC-SM05-10 không viết). */
+  /**
+   * Không xếp được lịch nhưng lab vẫn còn máy ACTIVE tương thích (ví dụ hết công suất) → 422, đơn
+   * không đổi. Trường hợp UH-51 không còn máy tương thích (huỷ + hoàn 100%): TC-SM05-10 trong
+   * {@code CancelBySystemIntegrationTest}.
+   */
   @Test
   void confirm_infeasible_returns422() throws Exception {
     long orderId = createOrderAwaitingMachine(1);

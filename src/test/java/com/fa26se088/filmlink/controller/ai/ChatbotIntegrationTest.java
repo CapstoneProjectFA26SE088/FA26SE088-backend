@@ -241,24 +241,57 @@ class ChatbotIntegrationTest {
 
   /**
    * UH-08: chat lỗi (ví dụ timeout, HTTP 500) → 200, câu dự phòng, FALLBACK kèm error_message.
-   * Trùng nội dung với TC-F23-03 (Later) nên không gắn mã TC.
+   * TC-F23-03: retrieval đã tìm được bài → câu dự phòng kèm tiêu đề + đường dẫn bài Expert Article
+   * (tối đa 3), HTTP 200, không 5xx.
    */
   @Test
+  @DisplayName("TC-F23-03 LLM lỗi -> 200, câu dự phòng kèm tiêu đề + link bài Expert Article, không 5xx")
   void chatFails_returnsFallbackWith200() throws Exception {
-    insertApprovedPortraArticle();
+    long portra = insertApprovedPortraArticle();
     reindex(admin).andExpect(status().isOk());
     when(llmClient.chat(anyList()))
         .thenThrow(new LlmClientException("LLM call /chat/completions returned HTTP 500"));
 
-    ask(photographer, QUESTION, null)
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.fallback").value(true))
-        .andExpect(jsonPath("$.citations", empty()));
+    String body =
+        ask(photographer, QUESTION, null)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.fallback").value(true))
+            .andExpect(jsonPath("$.answer").value(containsString("Expert Article")))
+            .andExpect(jsonPath("$.citations", empty()))
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+
+    String answer = JsonPath.read(body, "$.answer");
+    assertThat(answer)
+        .contains("Push Portra 400 thêm một stop")
+        .contains("/expert-articles/" + portra)
+        .doesNotContain("chưa duyệt");
+    assertThat(answer.lines().filter(line -> line.startsWith("- "))).hasSizeBetween(1, 3);
 
     Map<String, Object> interaction = onlyInteraction(photographer);
     assertThat(interaction.get("status")).isEqualTo("FALLBACK");
     assertThat(interaction.get("is_fallback")).isEqualTo(true);
     assertThat((String) interaction.get("error_message")).contains("HTTP 500");
+  }
+
+  /** TC-F23-03 (nhánh phụ): embedding câu hỏi lỗi → retrieval không xong → giữ câu dự phòng chung. */
+  @Test
+  @DisplayName("TC-F23-03 retrieval lỗi -> 200, giữ câu dự phòng chung, không link bài")
+  void embeddingFails_returnsGenericFallbackWithoutLinks() throws Exception {
+    insertApprovedPortraArticle();
+    reindex(admin).andExpect(status().isOk());
+    when(llmClient.embed(anyList(), anyString()))
+        .thenThrow(new LlmClientException("LLM call /embeddings timed out"));
+
+    ask(photographer, QUESTION, null)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.fallback").value(true))
+        .andExpect(jsonPath("$.answer").value(containsString("mục Expert Article")))
+        .andExpect(jsonPath("$.answer").value(not(containsString("/expert-articles/"))))
+        .andExpect(jsonPath("$.citations", empty()));
+
+    verify(llmClient, never()).chat(anyList());
   }
 
   /** BR-29: Knowledge Base trống → REFUSED, không trích dẫn, không gọi chat. */

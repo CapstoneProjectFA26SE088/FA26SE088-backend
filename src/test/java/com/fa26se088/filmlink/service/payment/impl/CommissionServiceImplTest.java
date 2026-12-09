@@ -2,6 +2,7 @@ package com.fa26se088.filmlink.service.payment.impl;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -189,6 +190,38 @@ class CommissionServiceImplTest {
     assertEquals(0, new BigDecimal("6.50").compareTo(saved.getRatePercent()));
     assertEquals(13_000L, saved.getAmountVnd());
     verify(commissionRateRuleRepository, never()).findByFilmLabId(any());
+  }
+
+  /**
+   * TC-F18-02 (BR-10): rule gói 8%, rule lab 12%, đơn 100.000 VND → hoa hồng 8.000 (rule gói
+   * thắng), tỷ lệ 8% được chép vào dòng commission.
+   */
+  @Test
+  @DisplayName("TC-F18-02 rule gói 8% thắng rule lab 12%: đơn 100,000 -> commission 8,000, chép"
+      + " tỷ lệ vào dòng")
+  void tcF1802_packageRule8WinsOverLabRule12() {
+    CommissionRateRule packageRule = new CommissionRateRule();
+    packageRule.setServicePackageId(7L);
+    packageRule.setRatePercent(new BigDecimal("8.00"));
+    CommissionRateRule labRule = new CommissionRateRule();
+    labRule.setFilmLabId(1L);
+    labRule.setRatePercent(new BigDecimal("12.00"));
+
+    when(commissionRepository.existsByServiceOrderIdAndKind(108L, CommissionKind.ORDER))
+        .thenReturn(false);
+    when(commissionRateRuleRepository.findByServicePackageIdIn(List.of(7L)))
+        .thenReturn(List.of(packageRule));
+    lenient()
+        .when(commissionRateRuleRepository.findByFilmLabId(1L))
+        .thenReturn(Optional.of(labRule));
+    when(commissionRepository.save(any(Commission.class))).thenAnswer(i -> i.getArgument(0));
+
+    commissionService.recordForClosedOrder(command(108L, "PAY_AT_LAB", 100_000L));
+
+    Commission saved = captureSaved();
+    assertEquals(100_000L, saved.getBaseAmountVnd());
+    assertEquals(0, new BigDecimal("8.00").compareTo(saved.getRatePercent()));
+    assertEquals(8_000L, saved.getAmountVnd());
   }
 
   @Test

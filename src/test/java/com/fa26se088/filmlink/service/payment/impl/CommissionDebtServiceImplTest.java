@@ -8,9 +8,11 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
 import com.fa26se088.filmlink.dto.payment.request.ReportDebtPaymentRequest;
 import com.fa26se088.filmlink.dto.payment.response.CommissionDebtResponse;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
+import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
 import com.fa26se088.filmlink.entity.lab.FilmLab;
 import com.fa26se088.filmlink.entity.masterdata.enums.SystemParameterKey;
 import com.fa26se088.filmlink.entity.payment.Commission;
@@ -37,6 +39,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -201,7 +204,8 @@ class CommissionDebtServiceImplTest {
   }
 
   @Test
-  @DisplayName("Admin xác nhận thanh toán nợ -> chuyển trạng thái kỳ nợ sang PAID")
+  @DisplayName("TC-SM10-03 UC33 Admin xác nhận trả đủ: UNPAID -> PAID, audit"
+      + " COMMISSION_DEBT_SETTLED")
   void confirmDebtPayment_admin_success() {
     CommissionDebt debt = new CommissionDebt();
     ReflectionTestUtils.setField(debt, "id", 100L);
@@ -218,5 +222,11 @@ class CommissionDebtServiceImplTest {
     assertEquals(CommissionDebtStatus.PAID, response.status());
     assertEquals(50_000L, response.paidAmountVnd());
     assertNotNull(response.settledAt());
+    assertEquals(1L, debt.getSettledByAccountId());
+
+    ArgumentCaptor<AuditEntry> audit = ArgumentCaptor.forClass(AuditEntry.class);
+    verify(auditLogService).recordSuccess(audit.capture());
+    assertEquals(AuditAction.COMMISSION_DEBT_SETTLED, audit.getValue().action());
+    assertEquals(100L, audit.getValue().targetId());
   }
 }
