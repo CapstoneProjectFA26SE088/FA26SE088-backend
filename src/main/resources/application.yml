@@ -72,6 +72,10 @@ filmlink:
     # UC18 / B1-01: thời gian chờ LLM viết lý do gợi ý lab (quá thì dùng câu rule-based, NFR-REL-04 ≤ 2 s).
     recommendation:
       timeout: 1500ms
+    # UC40 / B1-11: phân tích ảnh xem trước chạy nền (không ai chờ); lỗi quá max-attempts lần → FAILED.
+    image-analysis:
+      timeout: 8s
+      max-attempts: 3
   # Bật @Scheduled (config/SchedulingConfig). Test đặt false.
   scheduling:
     enabled: true

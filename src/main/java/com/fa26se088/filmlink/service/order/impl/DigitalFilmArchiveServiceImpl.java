@@ -130,6 +130,19 @@ public class DigitalFilmArchiveServiceImpl implements DigitalFilmArchiveService 
         filmFormatNames().get(roll.getFilmFormatId()));
   }
 
+  /** UC40, BR-04, CR-14: cùng query quyền với {@link #getMyArchiveRoll}. */
+  @Override
+  @Transactional(readOnly = true)
+  public boolean isFilmRollInArchiveOf(Long photographerAccountId, Long filmRollId) {
+    if (photographerAccountId == null || filmRollId == null) {
+      return false;
+    }
+    return filmRollRepository
+        .findByIdAndPhotographerAndOrderStatuses(
+            filmRollId, photographerAccountId, SCANS_DELIVERED_STATUSES, FilmRollStatus.RECEIVED)
+        .isPresent();
+  }
+
   private Map<Long, String> labNames(Collection<ServiceOrder> orders) {
     return filmLabService
         .getLabBriefs(orders.stream().map(ServiceOrder::getFilmLabId).distinct().toList())

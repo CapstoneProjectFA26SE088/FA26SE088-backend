@@ -231,7 +231,11 @@ public enum ErrorCode {
   /** UC78: bản chuyển âm bản không tồn tại, đã bị job dọn xoá, hoặc của người khác. */
   AI_NEGATIVE_CONVERSION_NOT_FOUND(HttpStatus.NOT_FOUND, null),
   /** BR-72, BR-70: bản chuyển chưa lưu đã quá 24 giờ (hoặc lưu lại sau 24 giờ); chuyển lại. */
-  AI_NEGATIVE_CONVERSION_EXPIRED(HttpStatus.GONE, null);
+  AI_NEGATIVE_CONVERSION_EXPIRED(HttpStatus.GONE, null),
+  /** UC40, BR-04: phân tích ảnh không tồn tại hoặc ảnh không nằm trong archive của mình. */
+  AI_IMAGE_ANALYSIS_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** UC40, BR-67: chỉ xác nhận / sửa được gợi ý khi phân tích đã {@code COMPLETED}. */
+  AI_IMAGE_ANALYSIS_NOT_READY(HttpStatus.CONFLICT, null);
 
   private final HttpStatus httpStatus;
   private final String messageCode;

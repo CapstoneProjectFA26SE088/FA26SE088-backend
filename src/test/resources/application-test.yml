@@ -13,6 +13,11 @@ filmlink:
   # Job @Scheduled không chạy giữa test.
   scheduling:
     enabled: false
+  # UC40 / B1-11: không tự phân tích ảnh khi lab upload preview (test domain khác không sinh dòng
+  # image_analyses, không gọi LLM). ImageAnalysisIntegrationTest bật lại.
+  ai:
+    image-analysis:
+      auto-analyze: false
 
 # Mỗi Spring test context giữ một connection pool riêng; pool mặc định 10 làm PostgreSQL hết kết
 # nối ("too many clients already") khi số context tăng.
