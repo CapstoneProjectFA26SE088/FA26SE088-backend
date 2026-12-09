@@ -43,5 +43,20 @@ public interface CapacitySchedulingService {
       Long filmLabId, MachineType machineType, List<RollGroup> groups) {
     return Optional.empty();
   }
+
+  /**
+   * Kiểm tra phòng lab đã khai báo máy tráng ({@code PROCESSOR}) và máy scan ({@code SCANNER})
+   * tương thích (không ở trạng thái {@code DOWN}) cho toàn bộ nhóm cuộn phim khi khách báo giá /
+   * tạo đơn (TC014, UC20).
+   *
+   * @param filmLabId ID phòng lab
+   * @param groups danh sách nhóm cuộn phim khách muốn đặt
+   * @return lý do không hỗ trợ nếu thiếu máy tương thích hoặc máy đang {@code DOWN}; rỗng nếu hợp
+   *     lệ
+   */
+  default Optional<String> findOrderMachineUnavailabilityReason(
+      Long filmLabId, List<RollGroup> groups) {
+    return Optional.empty();
+  }
 }
 

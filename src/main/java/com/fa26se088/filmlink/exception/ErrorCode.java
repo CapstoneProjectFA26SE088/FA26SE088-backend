@@ -112,7 +112,10 @@ public enum ErrorCode {
   ORDER_PROMISED_DATE_TOO_EARLY(HttpStatus.UNPROCESSABLE_CONTENT, null),
   /** BR-07, UC24: công đoạn ghi không phải công đoạn kế tiếp (nhảy cóc, lùi, lặp, hoặc đã tới QC). */
   ORDER_STAGE_OUT_OF_ORDER(HttpStatus.UNPROCESSABLE_CONTENT, null),
-  /** TC019, UC24: lab không có máy tráng/scan phù hợp đang hoạt động cho công đoạn yêu cầu. */
+  /**
+   * TC014, TC019, UC20, UC24: lab chưa khai báo máy tương thích hoặc không có máy tráng/scan đang
+   * hoạt động cho đơn hàng / công đoạn yêu cầu.
+   */
   ORDER_MACHINE_UNAVAILABLE(HttpStatus.UNPROCESSABLE_CONTENT, null),
   /** UC26: cuộn không thuộc đơn, hoặc không ở trạng thái RECEIVED (không lộ cuộn của đơn khác). */
   ORDER_ROLL_NOT_FOUND(HttpStatus.NOT_FOUND, null),

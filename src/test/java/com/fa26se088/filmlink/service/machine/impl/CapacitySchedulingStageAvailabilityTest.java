@@ -164,6 +164,86 @@ class CapacitySchedulingStageAvailabilityTest {
         .isPresent();
   }
 
+  @Test
+  @DisplayName(
+      "TC014: Lab chỉ khai báo máy tráng C-41 (135) & scan (135) -> chặn đơn B&W hoặc khổ 120,"
+          + " cho phép đơn C-41 (135)")
+  void tc014_findOrderMachineUnavailabilityReason_rejectsUndeclaredProcessOrFormat() {
+    Machine procC41 =
+        configuredMachine(
+            1L,
+            MachineType.PROCESSOR,
+            MachineStatus.ACTIVE,
+            Set.of(PROCESS_C41),
+            Set.of(FORMAT_135));
+    Machine scanner135 =
+        configuredMachine(
+            2L, MachineType.SCANNER, MachineStatus.ACTIVE, Set.of(), Set.of(FORMAT_135));
+    when(machineRepository.findByFilmLabIdOrderByIdAsc(LAB_ID))
+        .thenReturn(List.of(procC41, scanner135));
+
+    assertThat(
+            schedulingService.findOrderMachineUnavailabilityReason(
+                LAB_ID, List.of(new RollGroup(PROCESS_BW, FORMAT_135, 1, 36))))
+        .isPresent()
+        .get()
+        .asString()
+        .contains("máy tráng");
+
+    assertThat(
+            schedulingService.findOrderMachineUnavailabilityReason(
+                LAB_ID, List.of(new RollGroup(PROCESS_C41, FORMAT_120, 1, 12))))
+        .isPresent();
+
+    assertThat(
+            schedulingService.findOrderMachineUnavailabilityReason(
+                LAB_ID, List.of(new RollGroup(PROCESS_C41, FORMAT_135, 2, 36))))
+        .isEmpty();
+  }
+
+  @Test
+  @DisplayName(
+      "TC014: Máy tráng phù hợp đang DOWN -> chặn đặt đơn; máy đang MAINTENANCE -> vẫn cho đặt"
+          + " đơn; thiếu máy scan khổ 120 -> chặn")
+  void tc014_findOrderMachineUnavailabilityReason_handlesDownMaintenanceAndScannerFormat() {
+    Machine procBwDown =
+        configuredMachine(
+            1L, MachineType.PROCESSOR, MachineStatus.DOWN, Set.of(PROCESS_BW), Set.of(FORMAT_135));
+    Machine procC41Maint =
+        configuredMachine(
+            2L,
+            MachineType.PROCESSOR,
+            MachineStatus.MAINTENANCE,
+            Set.of(PROCESS_C41),
+            Set.of(FORMAT_135, FORMAT_120));
+    Machine scanner135Only =
+        configuredMachine(
+            3L, MachineType.SCANNER, MachineStatus.ACTIVE, Set.of(), Set.of(FORMAT_135));
+    when(machineRepository.findByFilmLabIdOrderByIdAsc(LAB_ID))
+        .thenReturn(List.of(procBwDown, procC41Maint, scanner135Only));
+
+    assertThat(
+            schedulingService.findOrderMachineUnavailabilityReason(
+                LAB_ID, List.of(new RollGroup(PROCESS_BW, FORMAT_135, 1, 36))))
+        .isPresent()
+        .get()
+        .asString()
+        .contains("máy tráng");
+
+    assertThat(
+            schedulingService.findOrderMachineUnavailabilityReason(
+                LAB_ID, List.of(new RollGroup(PROCESS_C41, FORMAT_135, 1, 36))))
+        .isEmpty();
+
+    assertThat(
+            schedulingService.findOrderMachineUnavailabilityReason(
+                LAB_ID, List.of(new RollGroup(PROCESS_C41, FORMAT_120, 1, 12))))
+        .isPresent()
+        .get()
+        .asString()
+        .contains("máy scan");
+  }
+
   private static Machine configuredMachine(
       Long id,
       MachineType type,

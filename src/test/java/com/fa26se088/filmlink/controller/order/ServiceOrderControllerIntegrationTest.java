@@ -468,6 +468,60 @@ class ServiceOrderControllerIntegrationTest {
         .andExpect(jsonPath("$.estimatedTotalVnd").value(110_000));
   }
 
+  @Test
+  @DisplayName(
+      "TC014: Lab chỉ khai báo máy tráng C-41 (135) & scan (135) -> chặn đặt đơn gói B&W 422"
+          + " ORDER_MACHINE_UNAVAILABLE, vẫn cho đặt gói C-41")
+  void tc014_createOrder_whenLabOnlyDeclaresOtherMachine_returns422() throws Exception {
+    long c41Id = fixture.catalogId("film_processes", "C41");
+    long processorId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM machines WHERE film_lab_id = ? AND machine_type = 'PROCESSOR' LIMIT 1",
+            Long.class,
+            labId);
+    long scannerId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM machines WHERE film_lab_id = ? AND machine_type = 'SCANNER' LIMIT 1",
+            Long.class,
+            labId);
+
+    jdbcTemplate.update(
+        "INSERT INTO machine_film_processes (machine_id, film_process_id) VALUES (?, ?)",
+        processorId,
+        c41Id);
+    jdbcTemplate.update(
+        "INSERT INTO machine_film_formats (machine_id, film_format_id) VALUES (?, ?)",
+        processorId,
+        format135Id);
+    jdbcTemplate.update(
+        "INSERT INTO machine_film_formats (machine_id, film_format_id) VALUES (?, ?)",
+        scannerId,
+        format135Id);
+
+    long bwPackageId =
+        fixture.insertPackage(labId, "B&W 35mm", "DEVELOPING", "BW", "135", 70_000, "ON_SALE");
+    fixture.insertScanOption(bwPackageId, "M", 30_000);
+    long bwScanId = scanOptionId(bwPackageId, "M");
+
+    String bwOrderBody =
+        orderJson(
+            UUID.randomUUID(),
+            "PAY_AT_LAB",
+            "SELF_DROP_OFF",
+            "STANDARD",
+            "[" + rollJson(bwPackageId, bwScanId, format135Id, 0) + "]");
+
+    createOrder(bwOrderBody)
+        .andExpect(status().isUnprocessableContent())
+        .andExpect(jsonPath("$.errorCode").value("ORDER_MACHINE_UNAVAILABLE"));
+    assertThat(orderCountOfLab()).isZero();
+
+    String c41OrderBody =
+        orderJson(UUID.randomUUID(), "PAY_AT_LAB", "SELF_DROP_OFF", "STANDARD", rolls(1));
+    createOrder(c41OrderBody).andExpect(status().isCreated());
+    assertThat(orderCountOfLab()).isEqualTo(1);
+  }
+
   // --- helpers ---
 
   private long createReadyLab(UserAccount labOwner, String name) {

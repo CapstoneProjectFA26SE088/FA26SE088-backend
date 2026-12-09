@@ -311,6 +311,7 @@ public class UserAccountServiceImpl implements UserAccountService {
     }
 
     account.setPasswordHash(passwordEncoder.encode(request.newPassword()));
+    account.setMustChangePassword(false);
     userAccountRepository.saveAndFlush(account);
 
     authenticationService.revokeAllTokens(accountId);
@@ -491,6 +492,7 @@ public class UserAccountServiceImpl implements UserAccountService {
     }
 
     account.setPasswordHash(passwordEncoder.encode(request.newPassword()));
+    account.setMustChangePassword(false);
     account.setFailedLoginCount((short) 0);
     account.setLoginLockedUntil(null);
     userAccountRepository.saveAndFlush(account);

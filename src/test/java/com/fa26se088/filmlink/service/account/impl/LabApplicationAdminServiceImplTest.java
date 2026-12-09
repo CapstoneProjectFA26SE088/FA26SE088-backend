@@ -216,6 +216,7 @@ class LabApplicationAdminServiceImplTest {
     assertThat(createdOwner.getRole()).isEqualTo(UserAccountRole.FILM_LAB_OWNER);
     assertThat(createdOwner.getStatus()).isEqualTo(UserAccountStatus.ACTIVE);
     assertThat(createdOwner.getPasswordHash()).isNotBlank();
+    assertThat(createdOwner.isMustChangePassword()).isTrue();
 
     // Kiểm tra phát sự kiện LabRegistrationApprovedEvent
     ArgumentCaptor<LabRegistrationApprovedEvent> eventCaptor =

@@ -18,7 +18,13 @@ import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
 import com.fa26se088.filmlink.dto.common.PageResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
 import com.fa26se088.filmlink.dto.lab.response.OrderingFilmLabResponse;
+import com.fa26se088.filmlink.dto.lab.response.ServicePackageResponse;
 import com.fa26se088.filmlink.dto.machine.response.OrderScheduleChangeResponse;
+import com.fa26se088.filmlink.dto.masterdata.response.FilmFormatResponse;
+import com.fa26se088.filmlink.dto.masterdata.response.FilmProcessResponse;
+import com.fa26se088.filmlink.dto.masterdata.response.ServiceTypeResponse;
+import com.fa26se088.filmlink.dto.order.request.CreateServiceOrderRequest;
+import com.fa26se088.filmlink.dto.order.request.FilmRollRequest;
 import com.fa26se088.filmlink.dto.order.request.RecordFilmRollDamageRequest;
 import com.fa26se088.filmlink.dto.order.request.RecordProcessingStageRequest;
 import com.fa26se088.filmlink.dto.order.request.RevertProcessingStageRequest;
@@ -32,10 +38,12 @@ import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountStatus;
 import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
 import com.fa26se088.filmlink.entity.lab.FilmLab;
+import com.fa26se088.filmlink.entity.lab.enums.ServicePackageStatus;
 import com.fa26se088.filmlink.entity.machine.enums.MachineType;
 import com.fa26se088.filmlink.entity.machine.enums.ScheduleChangeChoice;
 import com.fa26se088.filmlink.entity.machine.enums.ScheduleChangeStep;
 import com.fa26se088.filmlink.entity.machine.enums.ServiceTier;
+import com.fa26se088.filmlink.entity.masterdata.enums.CatalogStatus;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.entity.order.FilmRoll;
 import com.fa26se088.filmlink.entity.order.FilmRollDamagePhoto;
@@ -75,6 +83,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -169,6 +179,7 @@ class Ord05ProcessingStageUnitTest {
             auditLogService,
             eventPublisher,
             serviceOrderMapper,
+            capacitySchedulingService,
             scheduleChangeService,
             processingStageRecordRepository,
             filmHandoverService,
@@ -426,6 +437,77 @@ class Ord05ProcessingStageUnitTest {
     assertThat(page.content().get(0).scheduleChanges().get(0).id()).isEqualTo(43L);
     assertThat(page.content().get(0).scheduleChanges().get(0).customerResponseStatus())
         .isEqualTo("PENDING");
+  }
+
+  @Test
+  @DisplayName(
+      "TC014: Khách báo giá / tạo đơn với gói mà lab chưa khai báo máy tương thích -> chặn 422"
+          + " ORDER_MACHINE_UNAVAILABLE")
+  void tc014_createAndQuoteOrder_whenLabLacksCompatibleMachine_throws422() {
+    UUID idempotencyKey = UUID.randomUUID();
+    CreateServiceOrderRequest request =
+        new CreateServiceOrderRequest(
+            idempotencyKey,
+            LAB_ID,
+            ServiceTier.STANDARD,
+            FilmHandoverMethod.SELF_DROP_OFF,
+            PaymentMethod.PAY_AT_LAB,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            List.of(new FilmRollRequest(null, "Ilford HP5", 1L, (short) 36, null, 200L, null, (short) 0)));
+
+    when(serviceOrderRepository.findByPhotographerAccountIdAndIdempotencyKey(
+            PHOTOGRAPHER_ID, idempotencyKey))
+        .thenReturn(Optional.empty());
+    when(filmLabService.getLabForOrdering(LAB_ID))
+        .thenReturn(new OrderingFilmLabResponse(LAB_ID, OWNER_ID, "Lab Sài Gòn", true));
+    when(filmLabService.isReadyToAcceptOrders(LAB_ID)).thenReturn(true);
+    when(filmLabService.getPackagesForOrdering(LAB_ID, Set.of(200L)))
+        .thenReturn(
+            List.of(
+                new ServicePackageResponse(
+                    200L,
+                    "B&W 135",
+                    1L,
+                    2L,
+                    1L,
+                    80_000L,
+                    (short) 5,
+                    false,
+                    0L,
+                    ServicePackageStatus.ON_SALE,
+                    List.of(),
+                    FIXED_NOW,
+                    FIXED_NOW)));
+    when(masterdataService.getServiceTypes())
+        .thenReturn(
+            List.of(
+                new ServiceTypeResponse(1L, "DEVELOPING", "Tráng", null, CatalogStatus.ACTIVE)));
+    when(masterdataService.getFilmProcesses())
+        .thenReturn(
+            List.of(new FilmProcessResponse(2L, "BW", "B&W", null, CatalogStatus.ACTIVE)));
+    when(masterdataService.getFilmFormats())
+        .thenReturn(
+            List.of(new FilmFormatResponse(1L, "135", "35mm", null, CatalogStatus.ACTIVE)));
+    when(capacitySchedulingService.findOrderMachineUnavailabilityReason(eq(LAB_ID), any()))
+        .thenReturn(Optional.of("Film Lab chưa khai báo máy tráng phù hợp."));
+
+    assertThatThrownBy(() -> photographerService.quote(PHOTOGRAPHER_ID, request))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.ORDER_MACHINE_UNAVAILABLE));
+
+    assertThatThrownBy(() -> photographerService.create(PHOTOGRAPHER_ID, request))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.ORDER_MACHINE_UNAVAILABLE));
+
+    verify(serviceOrderRepository, never()).saveAndFlush(any());
   }
 
   @Test

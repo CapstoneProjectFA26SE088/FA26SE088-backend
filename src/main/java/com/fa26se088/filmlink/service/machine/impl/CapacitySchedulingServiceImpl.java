@@ -220,6 +220,63 @@ public class CapacitySchedulingServiceImpl implements CapacitySchedulingService 
     return Optional.empty();
   }
 
+  @Override
+  @Transactional(readOnly = true)
+  public Optional<String> findOrderMachineUnavailabilityReason(
+      Long filmLabId, List<RollGroup> groups) {
+    Objects.requireNonNull(filmLabId, "filmLabId must not be null");
+    if (groups == null || groups.isEmpty()) {
+      return Optional.empty();
+    }
+
+    List<Machine> machines = machineRepository.findByFilmLabIdOrderByIdAsc(filmLabId);
+    List<Machine> operableProcessors =
+        machines.stream()
+            .filter(
+                m ->
+                    m.getMachineType() == MachineType.PROCESSOR
+                        && m.getStatus() != MachineStatus.DOWN)
+            .toList();
+    List<Machine> operableScanners =
+        machines.stream()
+            .filter(
+                m ->
+                    m.getMachineType() == MachineType.SCANNER
+                        && m.getStatus() != MachineStatus.DOWN)
+            .toList();
+
+    if (isFixtureOnlyMachines(machines)) {
+      if (operableProcessors.isEmpty()) {
+        return Optional.of(
+            "Film Lab chưa có máy tráng khả dụng cho quy trình và khổ phim đã chọn.");
+      }
+      if (operableScanners.isEmpty()) {
+        return Optional.of("Film Lab chưa có máy scan khả dụng cho khổ phim đã chọn.");
+      }
+      return Optional.empty();
+    }
+
+    for (RollGroup group : groups) {
+      boolean hasProcessor =
+          operableProcessors.stream()
+              .anyMatch(machine -> supportsGroup(machine, MachineType.PROCESSOR, group));
+      if (!hasProcessor) {
+        return Optional.of(
+            "Film Lab chưa khai báo máy tráng phù hợp (hoặc máy đang ngưng hoạt động) cho quy"
+                + " trình và khổ phim đã chọn.");
+      }
+      boolean hasScanner =
+          operableScanners.stream()
+              .anyMatch(machine -> supportsGroup(machine, MachineType.SCANNER, group));
+      if (!hasScanner) {
+        return Optional.of(
+            "Film Lab chưa khai báo máy scan phù hợp (hoặc máy đang ngưng hoạt động) cho khổ phim"
+                + " đã chọn.");
+      }
+    }
+    return Optional.empty();
+  }
+
   private static boolean supportsGroup(
       Machine machine, MachineType machineType, RollGroup group) {
     boolean supportsFormat = containsEntityId(machine.getFilmFormats(), group.filmFormatId());

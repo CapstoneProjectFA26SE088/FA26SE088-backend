@@ -7,6 +7,7 @@ import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
 import com.fa26se088.filmlink.dto.lab.response.OrderingFilmLabResponse;
 import com.fa26se088.filmlink.dto.lab.response.ServicePackageResponse;
 import com.fa26se088.filmlink.dto.lab.response.ServicePackageScanOptionResponse;
+import com.fa26se088.filmlink.dto.machine.RollGroup;
 import com.fa26se088.filmlink.dto.machine.response.OrderScheduleChangeResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.FilmFormatResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.FilmProcessResponse;
@@ -52,6 +53,7 @@ import com.fa26se088.filmlink.service.archive.ArchiveService;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.delivery.FilmHandoverService;
 import com.fa26se088.filmlink.service.lab.FilmLabService;
+import com.fa26se088.filmlink.service.machine.CapacitySchedulingService;
 import com.fa26se088.filmlink.service.machine.ScheduleChangeService;
 import com.fa26se088.filmlink.service.machine.event.PromisedDateChangedEvent;
 import com.fa26se088.filmlink.service.masterdata.MasterdataService;
@@ -145,6 +147,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
   private final AuditLogService auditLogService;
   private final ApplicationEventPublisher eventPublisher;
   private final ServiceOrderMapper serviceOrderMapper;
+  private final CapacitySchedulingService capacitySchedulingService;
   private final ScheduleChangeService scheduleChangeService;
   private final ProcessingStageRecordRepository processingStageRecordRepository;
   private final FilmHandoverService filmHandoverService;
@@ -362,8 +365,36 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
       subtotal += pricedRoll.rollPriceVnd();
       maxTurnaroundDays = Math.max(maxTurnaroundDays, servicePackage.turnaroundDays());
     }
+    requireLabSupportsOrderMachines(lab.id(), priced);
     Instant expectedReturnAt = now.plus(Duration.ofDays(maxTurnaroundDays));
     return new Pricing(lab, priced, subtotal, expectedReturnAt);
+  }
+
+  /**
+   * TC014, UC20: chặn báo giá / tạo đơn nếu lab chưa khai báo máy tráng / scan tương thích (hoặc
+   * toàn bộ máy tương thích đang {@code DOWN}) cho quy trình và khổ phim của các cuộn đã chọn.
+   */
+  private void requireLabSupportsOrderMachines(Long filmLabId, List<PricedRoll> pricedRolls) {
+    Map<List<Long>, Integer> rollCountsByPair = new LinkedHashMap<>();
+    for (PricedRoll roll : pricedRolls) {
+      List<Long> key =
+          List.of(roll.servicePackage().filmProcessId(), roll.servicePackage().filmFormatId());
+      rollCountsByPair.merge(key, 1, Integer::sum);
+    }
+    List<RollGroup> groups =
+        rollCountsByPair.entrySet().stream()
+            .map(
+                entry ->
+                    new RollGroup(
+                        entry.getKey().get(0), entry.getKey().get(1), entry.getValue(), 36))
+            .toList();
+    capacitySchedulingService
+        .findOrderMachineUnavailabilityReason(filmLabId, groups)
+        .ifPresent(
+            reason -> {
+              throw new BusinessException(
+                  ErrorCode.ORDER_MACHINE_UNAVAILABLE, reason, Map.of("field", ROLLS));
+            });
   }
 
   /** Giai đoạn này chỉ STANDARD, SELF_DROP_OFF / PICKUP, ONLINE / PAY_AT_LAB (SPEC-01 T-04). */
