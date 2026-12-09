@@ -1,6 +1,7 @@
 package com.fa26se088.filmlink.service.machine.impl;
 
 import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
+import com.fa26se088.filmlink.dto.machine.response.OrderScheduleChangeResponse;
 import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
 import com.fa26se088.filmlink.entity.audit.enums.AuditTargetType;
 import com.fa26se088.filmlink.entity.machine.Machine;
@@ -15,6 +16,8 @@ import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.machine.ScheduleChangeService;
 import com.fa26se088.filmlink.service.machine.event.ScheduleChangeCancelledEvent;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -104,6 +107,58 @@ public class ScheduleChangeServiceImpl implements ScheduleChangeService {
         change.getId(),
         serviceOrderId,
         parsedChoice);
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public List<OrderScheduleChangeResponse> getByServiceOrderId(Long serviceOrderId) {
+    if (serviceOrderId == null) {
+      return List.of();
+    }
+    return scheduleChangeRepository.findByServiceOrderIdOrderByIdDesc(serviceOrderId).stream()
+        .map(ScheduleChangeServiceImpl::toOrderResponse)
+        .toList();
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public Map<Long, List<OrderScheduleChangeResponse>> getByServiceOrderIds(
+      Collection<Long> serviceOrderIds) {
+    if (serviceOrderIds == null || serviceOrderIds.isEmpty()) {
+      return Map.of();
+    }
+    Map<Long, List<OrderScheduleChangeResponse>> grouped = new LinkedHashMap<>();
+    for (ScheduleChange change :
+        scheduleChangeRepository.findByServiceOrderIdInOrderByIdDesc(serviceOrderIds)) {
+      grouped
+          .computeIfAbsent(change.getServiceOrderId(), ignored -> new ArrayList<>())
+          .add(toOrderResponse(change));
+    }
+    return grouped;
+  }
+
+  private static OrderScheduleChangeResponse toOrderResponse(ScheduleChange change) {
+    return new OrderScheduleChangeResponse(
+        change.getId(),
+        change.getServiceOrderId(),
+        change.getMachineIncidentId(),
+        change.getStepApplied(),
+        change.getOldPromisedAt(),
+        change.getNewPromisedAt(),
+        change.isRequiresResponse(),
+        change.getResponseDueAt(),
+        change.getCustomerChoice(),
+        resolveCustomerResponseStatus(change),
+        change.getCustomerNote(),
+        change.getRespondedAt(),
+        change.getCreatedAt());
+  }
+
+  private static String resolveCustomerResponseStatus(ScheduleChange change) {
+    if (!change.isRequiresResponse()) {
+      return "NOT_REQUIRED";
+    }
+    return change.getCustomerChoice() == null ? "PENDING" : change.getCustomerChoice().name();
   }
 
   private boolean isFixtureOnlyOrder(Long serviceOrderId) {

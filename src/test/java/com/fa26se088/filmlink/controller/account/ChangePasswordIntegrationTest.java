@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -94,6 +95,7 @@ class ChangePasswordIntegrationTest {
 
     // Reset về OLD_PASSWORD cho mỗi test
     account.setPasswordHash(passwordEncoder.encode(OLD_PASSWORD));
+    account.setMustChangePassword(false);
     userAccountRepository.save(account);
 
     // Cấp access token cho request
@@ -253,6 +255,60 @@ class ChangePasswordIntegrationTest {
                     && "Người dùng tự đổi mật khẩu".equals(log.getReason())
                     && log.getBeforeData() == null
                     && log.getAfterData() == null);
+  }
+
+  @Test
+  void changePassword_whenMustChangePasswordTrue_clearsFlagAcrossLoginAndMe() throws Exception {
+    account.setMustChangePassword(true);
+    userAccountRepository.save(account);
+
+    // 1. Đăng nhập bằng mật khẩu tạm => mustChangePassword = true
+    mockMvc
+        .perform(
+            post("/api/v1/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """
+                    {"email":"%s","password":"%s"}
+                    """
+                        .formatted(EMAIL, OLD_PASSWORD)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.mustChangePassword").value(true));
+
+    // 2. Gọi /accounts/me => mustChangePassword = true (F5 vẫn giữ trạng thái buộc đổi)
+    mockMvc
+        .perform(get("/api/v1/accounts/me").header(HttpHeaders.AUTHORIZATION, bearer(accessToken)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.mustChangePassword").value(true));
+
+    // 3. Đổi mật khẩu thành công
+    mockMvc
+        .perform(
+            put("/api/v1/accounts/me/password")
+                .header(HttpHeaders.AUTHORIZATION, bearer(accessToken))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """
+                    {"oldPassword":"%s","newPassword":"%s"}
+                    """
+                        .formatted(OLD_PASSWORD, NEW_PASSWORD)))
+        .andExpect(status().isNoContent());
+
+    // 4. Kiểm tra DB và đăng nhập lại bằng mật khẩu mới => mustChangePassword = false
+    UserAccount refreshed = userAccountRepository.findById(account.getId()).orElseThrow();
+    assertThat(refreshed.isMustChangePassword()).isFalse();
+
+    mockMvc
+        .perform(
+            post("/api/v1/auth/login")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """
+                    {"email":"%s","password":"%s"}
+                    """
+                        .formatted(EMAIL, NEW_PASSWORD)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.mustChangePassword").value(false));
   }
 
   private static String bearer(String token) {

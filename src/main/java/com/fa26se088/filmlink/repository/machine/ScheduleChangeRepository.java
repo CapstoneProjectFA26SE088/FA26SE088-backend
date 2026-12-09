@@ -17,4 +17,10 @@ public interface ScheduleChangeRepository extends JpaRepository<ScheduleChange, 
 
   /** Tìm bản ghi thay đổi lịch theo ID và ID đơn hàng dịch vụ. */
   Optional<ScheduleChange> findByIdAndServiceOrderId(Long id, Long serviceOrderId);
+
+  /** Lấy toàn bộ lịch sử thay đổi lịch của một đơn hàng, mới nhất trước (TC022, TC023). */
+  List<ScheduleChange> findByServiceOrderIdOrderByIdDesc(Long serviceOrderId);
+
+  /** Lấy lịch sử thay đổi lịch cho nhiều đơn hàng cùng lúc, mới nhất trước (tránh N+1). */
+  List<ScheduleChange> findByServiceOrderIdInOrderByIdDesc(Collection<Long> serviceOrderIds);
 }

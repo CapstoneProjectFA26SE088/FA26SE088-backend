@@ -14,8 +14,36 @@ public record UserAccountResponse(
     UserAccountRole role,
     UserAccountStatus status,
     Instant emailVerifiedAt,
-    Instant createdAt) {
+    Instant createdAt,
+    boolean mustChangePassword) {
 
+  /** Constructor tương thích ngược không truyền {@code mustChangePassword}. */
+  public UserAccountResponse(
+      Long id,
+      String email,
+      String fullName,
+      String phoneNumber,
+      String avatarBlobKey,
+      UserAccountRole role,
+      UserAccountStatus status,
+      Instant emailVerifiedAt,
+      Instant createdAt) {
+    this(
+        id,
+        email,
+        fullName,
+        phoneNumber,
+        avatarBlobKey,
+        role,
+        status,
+        emailVerifiedAt,
+        createdAt,
+        false);
+  }
+
+  /**
+   * Constructor tương thích ngược không truyền {@code avatarBlobKey} và {@code mustChangePassword}.
+   */
   public UserAccountResponse(
       Long id,
       String email,
@@ -25,6 +53,6 @@ public record UserAccountResponse(
       UserAccountStatus status,
       Instant emailVerifiedAt,
       Instant createdAt) {
-    this(id, email, fullName, phoneNumber, null, role, status, emailVerifiedAt, createdAt);
+    this(id, email, fullName, phoneNumber, null, role, status, emailVerifiedAt, createdAt, false);
   }
 }

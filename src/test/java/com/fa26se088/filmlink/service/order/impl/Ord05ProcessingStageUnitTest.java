@@ -15,19 +15,35 @@ import com.fa26se088.filmlink.client.storage.StorageClient;
 import com.fa26se088.filmlink.client.storage.StoragePurpose;
 import com.fa26se088.filmlink.dto.account.response.UserAccountResponse;
 import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
+import com.fa26se088.filmlink.dto.common.PageResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
 import com.fa26se088.filmlink.dto.lab.response.OrderingFilmLabResponse;
+import com.fa26se088.filmlink.dto.lab.response.ServicePackageResponse;
+import com.fa26se088.filmlink.dto.machine.response.OrderScheduleChangeResponse;
+import com.fa26se088.filmlink.dto.masterdata.response.FilmFormatResponse;
+import com.fa26se088.filmlink.dto.masterdata.response.FilmProcessResponse;
+import com.fa26se088.filmlink.dto.masterdata.response.ServiceTypeResponse;
+import com.fa26se088.filmlink.dto.order.request.CreateServiceOrderRequest;
+import com.fa26se088.filmlink.dto.order.request.FilmRollRequest;
 import com.fa26se088.filmlink.dto.order.request.RecordFilmRollDamageRequest;
 import com.fa26se088.filmlink.dto.order.request.RecordProcessingStageRequest;
 import com.fa26se088.filmlink.dto.order.request.RevertProcessingStageRequest;
+import com.fa26se088.filmlink.dto.order.request.SearchServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.response.AdminOrderStageRevertResponse;
 import com.fa26se088.filmlink.dto.order.response.LabServiceOrderResponse;
+import com.fa26se088.filmlink.dto.order.response.ServiceOrderDetailResponse;
+import com.fa26se088.filmlink.dto.order.response.ServiceOrderSummaryResponse;
 import com.fa26se088.filmlink.dto.payment.ClosedOrderCommission;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountStatus;
 import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
 import com.fa26se088.filmlink.entity.lab.FilmLab;
+import com.fa26se088.filmlink.entity.lab.enums.ServicePackageStatus;
+import com.fa26se088.filmlink.entity.machine.enums.MachineType;
+import com.fa26se088.filmlink.entity.machine.enums.ScheduleChangeChoice;
+import com.fa26se088.filmlink.entity.machine.enums.ScheduleChangeStep;
 import com.fa26se088.filmlink.entity.machine.enums.ServiceTier;
+import com.fa26se088.filmlink.entity.masterdata.enums.CatalogStatus;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.entity.order.FilmRoll;
 import com.fa26se088.filmlink.entity.order.FilmRollDamagePhoto;
@@ -70,6 +86,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -78,6 +96,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -143,6 +162,7 @@ class Ord05ProcessingStageUnitTest {
             filmHandoverService,
             processingStageRecordRepository,
             capacitySchedulingService,
+            scheduleChangeService,
             archiveService,
             storageClient,
             paymentService,
@@ -237,6 +257,275 @@ class Ord05ProcessingStageUnitTest {
 
     verify(processingStageRecordRepository, never()).save(any());
     verify(eventPublisher, never()).publishEvent(any());
+  }
+
+  @Test
+  @DisplayName("TC019: Không có máy tráng phù hợp đang ACTIVE -> chặn DEVELOPING 422")
+  void tc019_recordDeveloping_whenProcessorUnavailable_throws422() {
+    FilmLab lab = buildLab();
+    ServiceOrder order = buildOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.PAY_AT_LAB);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    when(serviceOrderRepository.findByIdAndFilmLabIdForUpdate(ORDER_ID, LAB_ID))
+        .thenReturn(Optional.of(order));
+    when(processingStageRecordRepository.findFirstByServiceOrderIdOrderByRecordedAtDescIdDesc(
+            ORDER_ID))
+        .thenReturn(Optional.of(stageRecord(1L, ProcessingStage.RECEIVED, false)));
+    when(filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(ORDER_ID))
+        .thenReturn(List.of(buildRoll(10L, (short) 1, 100L, 80_000L, 30_000L, FilmRollStatus.RECEIVED)));
+    when(capacitySchedulingService.findStageMachineUnavailabilityReason(
+            eq(LAB_ID), eq(MachineType.PROCESSOR), any()))
+        .thenReturn(Optional.of("Không có máy tráng phù hợp đang hoạt động."));
+
+    assertThatThrownBy(
+            () ->
+                labService.recordStage(
+                    OWNER_ID,
+                    ORDER_ID,
+                    new RecordProcessingStageRequest(ProcessingStage.DEVELOPING, null)))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> {
+              assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.ORDER_MACHINE_UNAVAILABLE);
+              assertThat(ex.getProperties())
+                  .containsEntry("stage", "DEVELOPING")
+                  .containsEntry("requiredMachineType", "PROCESSOR");
+            });
+
+    verify(processingStageRecordRepository, never()).save(any());
+    verify(eventPublisher, never()).publishEvent(any());
+  }
+
+  @Test
+  @DisplayName("TC019: Không có máy scan phù hợp đang ACTIVE -> chặn SCANNING 422")
+  void tc019_recordScanning_whenScannerUnavailable_throws422() {
+    FilmLab lab = buildLab();
+    ServiceOrder order = buildOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.PAY_AT_LAB);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    when(serviceOrderRepository.findByIdAndFilmLabIdForUpdate(ORDER_ID, LAB_ID))
+        .thenReturn(Optional.of(order));
+    when(processingStageRecordRepository.findFirstByServiceOrderIdOrderByRecordedAtDescIdDesc(
+            ORDER_ID))
+        .thenReturn(Optional.of(stageRecord(4L, ProcessingStage.DRYING, false)));
+    when(filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(ORDER_ID))
+        .thenReturn(List.of(buildRoll(10L, (short) 1, 100L, 80_000L, 30_000L, FilmRollStatus.RECEIVED)));
+    when(capacitySchedulingService.findStageMachineUnavailabilityReason(
+            eq(LAB_ID), eq(MachineType.SCANNER), any()))
+        .thenReturn(Optional.of("Không có máy scan phù hợp đang hoạt động."));
+
+    assertThatThrownBy(
+            () ->
+                labService.recordStage(
+                    OWNER_ID,
+                    ORDER_ID,
+                    new RecordProcessingStageRequest(ProcessingStage.SCANNING, null)))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> {
+              assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.ORDER_MACHINE_UNAVAILABLE);
+              assertThat(ex.getProperties())
+                  .containsEntry("stage", "SCANNING")
+                  .containsEntry("requiredMachineType", "SCANNER");
+            });
+
+    verify(processingStageRecordRepository, never()).save(any());
+    verify(eventPublisher, never()).publishEvent(any());
+  }
+
+  @Test
+  @DisplayName("TC019: Các bước WASHING / DRYING / QC không kiểm tra trạng thái máy")
+  void tc019_recordNonMachineStage_doesNotCheckMachineAvailability() {
+    FilmLab lab = buildLab();
+    ServiceOrder order = buildOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.PAY_AT_LAB);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    when(serviceOrderRepository.findByIdAndFilmLabIdForUpdate(ORDER_ID, LAB_ID))
+        .thenReturn(Optional.of(order));
+    when(processingStageRecordRepository.findFirstByServiceOrderIdOrderByRecordedAtDescIdDesc(
+            ORDER_ID))
+        .thenReturn(Optional.of(stageRecord(2L, ProcessingStage.DEVELOPING, false)));
+    when(filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(ORDER_ID))
+        .thenReturn(List.of());
+    stubToLabResponseDependencies();
+
+    labService.recordStage(
+        OWNER_ID, ORDER_ID, new RecordProcessingStageRequest(ProcessingStage.WASHING, null));
+
+    verify(capacitySchedulingService, never())
+        .findStageMachineUnavailabilityReason(anyLong(), any(), any());
+    verify(processingStageRecordRepository).save(any(ProcessingStageRecord.class));
+  }
+
+  @Test
+  @DisplayName(
+      "TC022: Chi tiết đơn Chủ Lab trả về scheduleChanges (old->new) và trạng thái khách phản hồi")
+  void tc022_getMyOrder_returnsScheduleChangesWithCustomerResponseStatus() {
+    FilmLab lab = buildLab();
+    ServiceOrder order = buildOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.PAY_AT_LAB);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    when(serviceOrderRepository.findByIdAndFilmLabId(ORDER_ID, LAB_ID))
+        .thenReturn(Optional.of(order));
+    when(filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(ORDER_ID))
+        .thenReturn(List.of());
+    stubToLabResponseDependencies();
+
+    OrderScheduleChangeResponse waitChange =
+        new OrderScheduleChangeResponse(
+            42L,
+            ORDER_ID,
+            15L,
+            ScheduleChangeStep.RESCHEDULED,
+            Instant.parse("2026-11-27T11:00:00Z"),
+            Instant.parse("2026-11-29T11:00:00Z"),
+            true,
+            Instant.parse("2026-11-28T10:00:00Z"),
+            ScheduleChangeChoice.WAIT,
+            "WAIT",
+            "Đồng ý chờ",
+            Instant.parse("2026-11-26T12:00:00Z"),
+            FIXED_NOW);
+    when(scheduleChangeService.getByServiceOrderId(ORDER_ID)).thenReturn(List.of(waitChange));
+
+    LabServiceOrderResponse response = labService.getMyOrder(OWNER_ID, ORDER_ID);
+
+    assertThat(response.scheduleChanges()).hasSize(1);
+    OrderScheduleChangeResponse item = response.scheduleChanges().get(0);
+    assertThat(item.id()).isEqualTo(42L);
+    assertThat(item.oldPromisedAt()).isEqualTo(Instant.parse("2026-11-27T11:00:00Z"));
+    assertThat(item.newPromisedAt()).isEqualTo(Instant.parse("2026-11-29T11:00:00Z"));
+    assertThat(item.customerChoice()).isEqualTo(ScheduleChangeChoice.WAIT);
+    assertThat(item.customerResponseStatus()).isEqualTo("WAIT");
+    assertThat(item.customerNote()).isEqualTo("Đồng ý chờ");
+  }
+
+  @Test
+  @DisplayName(
+      "TC023: Chi tiết đơn & danh sách đơn phía Photographer trả về scheduleChanges để bấm Đồng ý"
+          + " chờ không cần nhập mã")
+  void tc023_photographerGetOrderAndListOrders_includeScheduleChanges() {
+    ServiceOrder order = buildOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.PAY_AT_LAB);
+    OrderScheduleChangeResponse pendingChange =
+        new OrderScheduleChangeResponse(
+            43L,
+            ORDER_ID,
+            16L,
+            ScheduleChangeStep.RESCHEDULED,
+            Instant.parse("2026-11-27T11:00:00Z"),
+            Instant.parse("2026-11-30T11:00:00Z"),
+            true,
+            Instant.parse("2026-11-28T10:00:00Z"),
+            null,
+            "PENDING",
+            null,
+            null,
+            FIXED_NOW);
+
+    when(serviceOrderRepository.findByIdAndPhotographerAccountId(ORDER_ID, PHOTOGRAPHER_ID))
+        .thenReturn(Optional.of(order));
+    when(serviceOrderRepository.findByPhotographerAccountId(eq(PHOTOGRAPHER_ID), any()))
+        .thenReturn(new PageImpl<>(List.of(order)));
+    when(filmLabService.getLabBriefs(List.of(LAB_ID)))
+        .thenReturn(
+            List.of(
+                new FilmLabBriefResponse(LAB_ID, "Lab Sài Gòn", "123 Lê Lợi", "Q1", "TP.HCM")));
+    when(filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(ORDER_ID))
+        .thenReturn(List.of());
+    when(filmRollRepository.countByServiceOrderIds(List.of(ORDER_ID))).thenReturn(List.of());
+    when(processingStageRecordRepository.findByServiceOrderIdOrderByRecordedAtAscIdAsc(ORDER_ID))
+        .thenReturn(List.of());
+    when(filmHandoverService.getByServiceOrderId(ORDER_ID)).thenReturn(List.of());
+    when(scheduleChangeService.getByServiceOrderId(ORDER_ID)).thenReturn(List.of(pendingChange));
+    when(scheduleChangeService.getByServiceOrderIds(List.of(ORDER_ID)))
+        .thenReturn(Map.of(ORDER_ID, List.of(pendingChange)));
+
+    ServiceOrderDetailResponse detail = photographerService.getMyOrder(PHOTOGRAPHER_ID, ORDER_ID);
+    assertThat(detail.scheduleChanges()).hasSize(1);
+    assertThat(detail.scheduleChanges().get(0).id()).isEqualTo(43L);
+    assertThat(detail.scheduleChanges().get(0).requiresResponse()).isTrue();
+    assertThat(detail.scheduleChanges().get(0).customerResponseStatus()).isEqualTo("PENDING");
+    assertThat(detail.scheduleChanges().get(0).responseDueAt())
+        .isEqualTo(Instant.parse("2026-11-28T10:00:00Z"));
+
+    PageResponse<ServiceOrderSummaryResponse> page =
+        photographerService.getMyOrders(PHOTOGRAPHER_ID, new SearchServiceOrderRequest(null, 0, 20));
+    assertThat(page.content()).hasSize(1);
+    assertThat(page.content().get(0).scheduleChanges()).hasSize(1);
+    assertThat(page.content().get(0).scheduleChanges().get(0).id()).isEqualTo(43L);
+    assertThat(page.content().get(0).scheduleChanges().get(0).customerResponseStatus())
+        .isEqualTo("PENDING");
+  }
+
+  @Test
+  @DisplayName(
+      "TC014: Khách báo giá / tạo đơn với gói mà lab chưa khai báo máy tương thích -> chặn 422"
+          + " ORDER_MACHINE_UNAVAILABLE")
+  void tc014_createAndQuoteOrder_whenLabLacksCompatibleMachine_throws422() {
+    UUID idempotencyKey = UUID.randomUUID();
+    CreateServiceOrderRequest request =
+        new CreateServiceOrderRequest(
+            idempotencyKey,
+            LAB_ID,
+            ServiceTier.STANDARD,
+            FilmHandoverMethod.SELF_DROP_OFF,
+            PaymentMethod.PAY_AT_LAB,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            List.of(
+                new FilmRollRequest(
+                    null, "Ilford HP5", 1L, (short) 36, null, 200L, null, (short) 0)),
+            null,
+            null);
+
+    when(serviceOrderRepository.findByPhotographerAccountIdAndIdempotencyKey(
+            PHOTOGRAPHER_ID, idempotencyKey))
+        .thenReturn(Optional.empty());
+    when(filmLabService.getLabForOrdering(LAB_ID))
+        .thenReturn(new OrderingFilmLabResponse(LAB_ID, OWNER_ID, "Lab Sài Gòn", true));
+    when(filmLabService.isReadyToAcceptOrders(LAB_ID)).thenReturn(true);
+    when(filmLabService.getPackagesForOrdering(LAB_ID, Set.of(200L)))
+        .thenReturn(
+            List.of(
+                new ServicePackageResponse(
+                    200L,
+                    "B&W 135",
+                    1L,
+                    2L,
+                    1L,
+                    80_000L,
+                    (short) 5,
+                    false,
+                    0L,
+                    ServicePackageStatus.ON_SALE,
+                    List.of(),
+                    FIXED_NOW,
+                    FIXED_NOW)));
+    when(masterdataService.getServiceTypes())
+        .thenReturn(
+            List.of(
+                new ServiceTypeResponse(1L, "DEVELOPING", "Tráng", null, CatalogStatus.ACTIVE)));
+    when(masterdataService.getFilmProcesses())
+        .thenReturn(
+            List.of(new FilmProcessResponse(2L, "BW", "B&W", null, CatalogStatus.ACTIVE)));
+    when(masterdataService.getFilmFormats())
+        .thenReturn(
+            List.of(new FilmFormatResponse(1L, "135", "35mm", null, CatalogStatus.ACTIVE)));
+    when(capacitySchedulingService.findOrderMachineUnavailabilityReason(eq(LAB_ID), any()))
+        .thenReturn(Optional.of("Film Lab chưa khai báo máy tráng phù hợp."));
+
+    assertThatThrownBy(() -> photographerService.quote(PHOTOGRAPHER_ID, request))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.ORDER_MACHINE_UNAVAILABLE));
+
+    assertThatThrownBy(() -> photographerService.create(PHOTOGRAPHER_ID, request))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.ORDER_MACHINE_UNAVAILABLE));
+
+    verify(serviceOrderRepository, never()).saveAndFlush(any());
   }
 
   @Test

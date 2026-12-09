@@ -18,6 +18,7 @@ public class UserAccountMapper {
         account.getRole(),
         account.getStatus(),
         account.getEmailVerifiedAt(),
-        account.getCreatedAt());
+        account.getCreatedAt(),
+        account.isMustChangePassword());
   }
 }

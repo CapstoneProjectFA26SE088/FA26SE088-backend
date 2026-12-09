@@ -5,6 +5,7 @@ import com.fa26se088.filmlink.dto.archive.response.ArchiveRollSummaryResponse;
 import com.fa26se088.filmlink.dto.archive.response.RollScanStatusResponse;
 import com.fa26se088.filmlink.dto.delivery.response.FilmHandoverResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
+import com.fa26se088.filmlink.dto.machine.response.OrderScheduleChangeResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.PrintSizeResponse;
 import com.fa26se088.filmlink.dto.order.response.FilmArchiveRollResponse;
 import com.fa26se088.filmlink.dto.order.response.FilmArchiveRollSummaryResponse;
@@ -63,11 +64,34 @@ public class ServiceOrderMapper {
   }
 
   /**
-   * UC22, UC23, UC69, UC24, UC26: chi tiết đơn cho chủ lab; {@code photographer} do service đọc qua
-   * domain account, {@code handovers} đọc qua domain delivery, {@code stages} theo thứ tự thời
-   * gian, {@code scanStatuses} ({@code filmRollId →} tình trạng scan) đọc qua domain archive,
-   * {@code damagePhotosByRollId} đọc gộp từ {@code film_roll_damage_photos}; {@code
-   * filmReturnPending} do service tính (BR-25); {@code outstandingVnd} do service tính (BR-18).
+   * UC22, UC23, UC69, UC24, UC26: chi tiết đơn cho chủ lab (mặc định không kèm lịch sử đổi hẹn và
+   * chưa tính các trường in / hoàn phim / còn nợ).
+   */
+  public LabServiceOrderResponse toLabResponse(
+      ServiceOrder order,
+      List<FilmRoll> rolls,
+      OrderPhotographerResponse photographer,
+      List<FilmHandoverResponse> handovers,
+      List<ProcessingStageRecord> stages,
+      Map<Long, RollScanStatusResponse> scanStatuses,
+      Map<Long, List<FilmRollDamagePhotoResponse>> damagePhotosByRollId) {
+    return toLabResponse(
+        order,
+        rolls,
+        photographer,
+        handovers,
+        stages,
+        scanStatuses,
+        damagePhotosByRollId,
+        List.of(),
+        false,
+        List.of(),
+        0L,
+        null);
+  }
+
+  /**
+   * UC22, UC23, UC69, UC24, UC26: chi tiết đơn cho chủ lab (mặc định không kèm lịch sử đổi hẹn).
    */
   public LabServiceOrderResponse toLabResponse(
       ServiceOrder order,
@@ -77,6 +101,42 @@ public class ServiceOrderMapper {
       List<ProcessingStageRecord> stages,
       Map<Long, RollScanStatusResponse> scanStatuses,
       Map<Long, List<FilmRollDamagePhotoResponse>> damagePhotosByRollId,
+      boolean filmReturnPending,
+      List<OrderPrintLineResponse> printLines,
+      long printSubtotalVnd,
+      Long outstandingVnd) {
+    return toLabResponse(
+        order,
+        rolls,
+        photographer,
+        handovers,
+        stages,
+        scanStatuses,
+        damagePhotosByRollId,
+        List.of(),
+        filmReturnPending,
+        printLines,
+        printSubtotalVnd,
+        outstandingVnd);
+  }
+
+  /**
+   * UC22, UC23, UC69, UC24, UC26, TC022: chi tiết đơn cho chủ lab; {@code photographer} do service
+   * đọc qua domain account, {@code handovers} đọc qua domain delivery, {@code stages} theo thứ tự
+   * thời gian, {@code scanStatuses} ({@code filmRollId →} tình trạng scan) đọc qua domain archive,
+   * {@code damagePhotosByRollId} đọc gộp từ {@code film_roll_damage_photos}, {@code
+   * scheduleChanges} đọc từ domain machine (mới nhất trước), {@code filmReturnPending} do service
+   * tính (BR-25), {@code outstandingVnd} do service tính (BR-18).
+   */
+  public LabServiceOrderResponse toLabResponse(
+      ServiceOrder order,
+      List<FilmRoll> rolls,
+      OrderPhotographerResponse photographer,
+      List<FilmHandoverResponse> handovers,
+      List<ProcessingStageRecord> stages,
+      Map<Long, RollScanStatusResponse> scanStatuses,
+      Map<Long, List<FilmRollDamagePhotoResponse>> damagePhotosByRollId,
+      List<OrderScheduleChangeResponse> scheduleChanges,
       boolean filmReturnPending,
       List<OrderPrintLineResponse> printLines,
       long printSubtotalVnd,
@@ -120,6 +180,7 @@ public class ServiceOrderMapper {
             .toList(),
         handovers,
         stages.stream().map(this::toStageResponse).toList(),
+        scheduleChanges == null ? List.of() : List.copyOf(scheduleChanges),
         order.getCreatedAt(),
         filmReturnPending,
         printLines,
@@ -146,6 +207,18 @@ public class ServiceOrderMapper {
   /** UC25: một dòng danh sách đơn của Photographer; tên lab và số cuộn do service đọc gộp. */
   public ServiceOrderSummaryResponse toSummaryResponse(
       ServiceOrder order, String labName, long rollCount) {
+    return toSummaryResponse(order, labName, rollCount, List.of());
+  }
+
+  /**
+   * UC25, TC023: một dòng danh sách đơn của Photographer kèm danh sách phiếu đổi lịch hẹn trả
+   * (mới nhất trước).
+   */
+  public ServiceOrderSummaryResponse toSummaryResponse(
+      ServiceOrder order,
+      String labName,
+      long rollCount,
+      List<OrderScheduleChangeResponse> scheduleChanges) {
     return new ServiceOrderSummaryResponse(
         order.getId(),
         order.getOrderCode(),
@@ -157,17 +230,79 @@ public class ServiceOrderMapper {
         order.getFinalTotalVnd(),
         order.getExpectedReturnAt(),
         order.getPromisedReturnAt(),
+        scheduleChanges == null ? List.of() : List.copyOf(scheduleChanges),
         order.getCreatedAt());
   }
 
   /**
-   * UC25: chi tiết đơn cho Photographer. {@code lab} đọc qua domain lab, {@code handovers} qua
-   * domain delivery (bỏ người thực hiện phía lab), {@code stages} theo thứ tự thời gian (bỏ người
-   * ghi).
+   * UC25: chi tiết đơn cho Photographer (mặc định không kèm lịch sử đổi lịch hẹn trả).
+   */
+  public ServiceOrderDetailResponse toDetailResponse(
+      ServiceOrder order,
+      FilmLabBriefResponse lab,
+      List<FilmRoll> rolls,
+      List<ProcessingStageRecord> stages,
+      List<FilmHandoverResponse> handovers,
+      Map<Long, List<FilmRollDamagePhotoResponse>> damagePhotosByRollId,
+      Map<Long, Long> archiveRollIds,
+      Object payment) {
+    return toDetailResponse(
+        order,
+        lab,
+        rolls,
+        stages,
+        handovers,
+        damagePhotosByRollId,
+        archiveRollIds,
+        List.of(),
+        payment,
+        false,
+        List.of(),
+        0L,
+        null);
+  }
+
+  /**
+   * UC25: chi tiết đơn cho Photographer (mặc định không kèm lịch sử đổi lịch hẹn trả).
+   */
+  public ServiceOrderDetailResponse toDetailResponse(
+      ServiceOrder order,
+      FilmLabBriefResponse lab,
+      List<FilmRoll> rolls,
+      List<ProcessingStageRecord> stages,
+      List<FilmHandoverResponse> handovers,
+      Map<Long, List<FilmRollDamagePhotoResponse>> damagePhotosByRollId,
+      Map<Long, Long> archiveRollIds,
+      Object payment,
+      boolean filmReturnPending,
+      List<OrderPrintLineResponse> printLines,
+      long printSubtotalVnd,
+      Long outstandingVnd) {
+    return toDetailResponse(
+        order,
+        lab,
+        rolls,
+        stages,
+        handovers,
+        damagePhotosByRollId,
+        archiveRollIds,
+        List.of(),
+        payment,
+        filmReturnPending,
+        printLines,
+        printSubtotalVnd,
+        outstandingVnd);
+  }
+
+  /**
+   * UC25, TC023: chi tiết đơn cho Photographer. {@code lab} đọc qua domain lab, {@code handovers}
+   * qua domain delivery (bỏ người thực hiện phía lab), {@code stages} theo thứ tự thời gian (bỏ
+   * người ghi), {@code scheduleChanges} đọc từ domain machine (mới nhất trước).
    *
    * @param damagePhotosByRollId {@code filmRollId →} danh sách ảnh bằng chứng cuộn hỏng (BR-26)
    * @param archiveRollIds {@code filmRollId → archiveRollId} của các cuộn đã giao scan (UC28);
    *     rỗng khi đơn chưa giao scan
+   * @param scheduleChanges danh sách phiếu đổi ngày hẹn trả kèm trạng thái phản hồi của khách
    * @param payment thông tin thanh toán do service dựng (hiện luôn {@code null})
    * @param filmReturnPending BR-25: do service tính từ các lần bàn giao
    * @param printLines BR-63: dòng in do service dựng ({@code billable} tính lúc đọc)
@@ -182,6 +317,7 @@ public class ServiceOrderMapper {
       List<FilmHandoverResponse> handovers,
       Map<Long, List<FilmRollDamagePhotoResponse>> damagePhotosByRollId,
       Map<Long, Long> archiveRollIds,
+      List<OrderScheduleChangeResponse> scheduleChanges,
       Object payment,
       boolean filmReturnPending,
       List<OrderPrintLineResponse> printLines,
@@ -226,6 +362,7 @@ public class ServiceOrderMapper {
             .toList(),
         stages.stream().map(this::toStageResponse).toList(),
         handovers.stream().map(this::toOrderHandoverResponse).toList(),
+        scheduleChanges == null ? List.of() : List.copyOf(scheduleChanges),
         payment,
         order.getCreatedAt(),
         filmReturnPending,
