@@ -17,6 +17,7 @@ import com.fa26se088.filmlink.dto.account.response.UserAccountResponse;
 import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
 import com.fa26se088.filmlink.dto.lab.response.OrderingFilmLabResponse;
+import com.fa26se088.filmlink.dto.machine.response.OrderScheduleChangeResponse;
 import com.fa26se088.filmlink.dto.order.request.RecordFilmRollDamageRequest;
 import com.fa26se088.filmlink.dto.order.request.RecordProcessingStageRequest;
 import com.fa26se088.filmlink.dto.order.request.RevertProcessingStageRequest;
@@ -28,6 +29,8 @@ import com.fa26se088.filmlink.entity.account.enums.UserAccountStatus;
 import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
 import com.fa26se088.filmlink.entity.lab.FilmLab;
 import com.fa26se088.filmlink.entity.machine.enums.MachineType;
+import com.fa26se088.filmlink.entity.machine.enums.ScheduleChangeChoice;
+import com.fa26se088.filmlink.entity.machine.enums.ScheduleChangeStep;
 import com.fa26se088.filmlink.entity.machine.enums.ServiceTier;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.entity.order.FilmRoll;
@@ -136,6 +139,7 @@ class Ord05ProcessingStageUnitTest {
             filmHandoverService,
             processingStageRecordRepository,
             capacitySchedulingService,
+            scheduleChangeService,
             archiveService,
             storageClient,
             paymentService,
@@ -318,6 +322,48 @@ class Ord05ProcessingStageUnitTest {
     verify(capacitySchedulingService, never())
         .findStageMachineUnavailabilityReason(anyLong(), any(), any());
     verify(processingStageRecordRepository).save(any(ProcessingStageRecord.class));
+  }
+
+  @Test
+  @DisplayName(
+      "TC022: Chi tiết đơn Chủ Lab trả về scheduleChanges (old->new) và trạng thái khách phản hồi")
+  void tc022_getMyOrder_returnsScheduleChangesWithCustomerResponseStatus() {
+    FilmLab lab = buildLab();
+    ServiceOrder order = buildOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.PAY_AT_LAB);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    when(serviceOrderRepository.findByIdAndFilmLabId(ORDER_ID, LAB_ID))
+        .thenReturn(Optional.of(order));
+    when(filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(ORDER_ID))
+        .thenReturn(List.of());
+    stubToLabResponseDependencies();
+
+    OrderScheduleChangeResponse waitChange =
+        new OrderScheduleChangeResponse(
+            42L,
+            ORDER_ID,
+            15L,
+            ScheduleChangeStep.RESCHEDULED,
+            Instant.parse("2026-11-27T11:00:00Z"),
+            Instant.parse("2026-11-29T11:00:00Z"),
+            true,
+            Instant.parse("2026-11-28T10:00:00Z"),
+            ScheduleChangeChoice.WAIT,
+            "WAIT",
+            "Đồng ý chờ",
+            Instant.parse("2026-11-26T12:00:00Z"),
+            FIXED_NOW);
+    when(scheduleChangeService.getByServiceOrderId(ORDER_ID)).thenReturn(List.of(waitChange));
+
+    LabServiceOrderResponse response = labService.getMyOrder(OWNER_ID, ORDER_ID);
+
+    assertThat(response.scheduleChanges()).hasSize(1);
+    OrderScheduleChangeResponse item = response.scheduleChanges().get(0);
+    assertThat(item.id()).isEqualTo(42L);
+    assertThat(item.oldPromisedAt()).isEqualTo(Instant.parse("2026-11-27T11:00:00Z"));
+    assertThat(item.newPromisedAt()).isEqualTo(Instant.parse("2026-11-29T11:00:00Z"));
+    assertThat(item.customerChoice()).isEqualTo(ScheduleChangeChoice.WAIT);
+    assertThat(item.customerResponseStatus()).isEqualTo("WAIT");
+    assertThat(item.customerNote()).isEqualTo("Đồng ý chờ");
   }
 
   @Test

@@ -8,10 +8,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
+import com.fa26se088.filmlink.dto.machine.response.OrderScheduleChangeResponse;
 import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
 import com.fa26se088.filmlink.entity.audit.enums.AuditTargetType;
 import com.fa26se088.filmlink.entity.machine.ScheduleChange;
 import com.fa26se088.filmlink.entity.machine.enums.ScheduleChangeChoice;
+import com.fa26se088.filmlink.entity.machine.enums.ScheduleChangeStep;
 import com.fa26se088.filmlink.exception.BusinessException;
 import com.fa26se088.filmlink.exception.ErrorCode;
 import com.fa26se088.filmlink.repository.machine.MachineRepository;
@@ -20,6 +22,8 @@ import com.fa26se088.filmlink.repository.order.ServiceOrderRepository;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.machine.event.ScheduleChangeCancelledEvent;
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -143,6 +147,67 @@ class ScheduleChangeServiceImplTest {
             ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.RESOURCE_NOT_FOUND));
 
     verify(scheduleChangeRepository, never()).saveAndFlush(any());
+  }
+
+  @Test
+  @DisplayName(
+      "TC022/TC023: getByServiceOrderId trả lịch sử đổi hẹn trả kèm customerResponseStatus chuẩn")
+  void getByServiceOrderId_mapsPendingAnsweredAndNotRequiredStatuses() {
+    ScheduleChange pending = createPendingChange(30L, 200L, true);
+    pending.setStepApplied(ScheduleChangeStep.RESCHEDULED);
+    pending.setResponseDueAt(Instant.parse("2026-11-21T05:00:00Z"));
+
+    ScheduleChange answeredWait = createPendingChange(29L, 200L, true);
+    answeredWait.setStepApplied(ScheduleChangeStep.RESCHEDULED);
+    answeredWait.setCustomerChoice(ScheduleChangeChoice.WAIT);
+    answeredWait.setCustomerNote("Chờ được");
+    answeredWait.setRespondedAt(Instant.parse("2026-11-19T12:00:00Z"));
+
+    ScheduleChange notRequired = createPendingChange(28L, 200L, false);
+    notRequired.setStepApplied(ScheduleChangeStep.RESCHEDULED);
+
+    when(scheduleChangeRepository.findByServiceOrderIdOrderByIdDesc(200L))
+        .thenReturn(List.of(pending, answeredWait, notRequired));
+
+    List<OrderScheduleChangeResponse> result = scheduleChangeService.getByServiceOrderId(200L);
+
+    assertThat(result).hasSize(3);
+    assertThat(result.get(0).id()).isEqualTo(30L);
+    assertThat(result.get(0).customerChoice()).isNull();
+    assertThat(result.get(0).customerResponseStatus()).isEqualTo("PENDING");
+    assertThat(result.get(0).oldPromisedAt()).isEqualTo(Instant.parse("2026-11-19T05:00:00Z"));
+    assertThat(result.get(0).newPromisedAt()).isEqualTo(Instant.parse("2026-11-23T05:00:00Z"));
+
+    assertThat(result.get(1).id()).isEqualTo(29L);
+    assertThat(result.get(1).customerChoice()).isEqualTo(ScheduleChangeChoice.WAIT);
+    assertThat(result.get(1).customerResponseStatus()).isEqualTo("WAIT");
+    assertThat(result.get(1).customerNote()).isEqualTo("Chờ được");
+    assertThat(result.get(1).respondedAt()).isNotNull();
+
+    assertThat(result.get(2).id()).isEqualTo(28L);
+    assertThat(result.get(2).customerResponseStatus()).isEqualTo("NOT_REQUIRED");
+  }
+
+  @Test
+  @DisplayName("TC022/TC023: getByServiceOrderIds gom theo orderId và xử lý danh sách rỗng")
+  void getByServiceOrderIds_groupsByOrderIdAndHandlesEmpty() {
+    assertThat(scheduleChangeService.getByServiceOrderIds(List.of())).isEmpty();
+
+    ScheduleChange c1 = createPendingChange(41L, 301L, true);
+    c1.setStepApplied(ScheduleChangeStep.RESCHEDULED);
+    ScheduleChange c2 = createPendingChange(40L, 302L, false);
+    c2.setStepApplied(ScheduleChangeStep.RESCHEDULED);
+    when(scheduleChangeRepository.findByServiceOrderIdInOrderByIdDesc(List.of(301L, 302L)))
+        .thenReturn(List.of(c1, c2));
+
+    Map<Long, List<OrderScheduleChangeResponse>> grouped =
+        scheduleChangeService.getByServiceOrderIds(List.of(301L, 302L));
+
+    assertThat(grouped).containsKeys(301L, 302L);
+    assertThat(grouped.get(301L)).hasSize(1);
+    assertThat(grouped.get(301L).get(0).customerResponseStatus()).isEqualTo("PENDING");
+    assertThat(grouped.get(302L)).hasSize(1);
+    assertThat(grouped.get(302L).get(0).customerResponseStatus()).isEqualTo("NOT_REQUIRED");
   }
 
   private static ScheduleChange createPendingChange(

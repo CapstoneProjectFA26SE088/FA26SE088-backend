@@ -5,6 +5,7 @@ import com.fa26se088.filmlink.dto.archive.response.ArchiveRollSummaryResponse;
 import com.fa26se088.filmlink.dto.archive.response.RollScanStatusResponse;
 import com.fa26se088.filmlink.dto.delivery.response.FilmHandoverResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
+import com.fa26se088.filmlink.dto.machine.response.OrderScheduleChangeResponse;
 import com.fa26se088.filmlink.dto.order.response.FilmArchiveRollResponse;
 import com.fa26se088.filmlink.dto.order.response.FilmArchiveRollSummaryResponse;
 import com.fa26se088.filmlink.dto.order.response.FilmRollDamagePhotoResponse;
@@ -59,10 +60,7 @@ public class ServiceOrderMapper {
   }
 
   /**
-   * UC22, UC23, UC69, UC24, UC26: chi tiết đơn cho chủ lab; {@code photographer} do service đọc qua
-   * domain account, {@code handovers} đọc qua domain delivery, {@code stages} theo thứ tự thời
-   * gian, {@code scanStatuses} ({@code filmRollId →} tình trạng scan) đọc qua domain archive,
-   * {@code damagePhotosByRollId} đọc gộp từ {@code film_roll_damage_photos}.
+   * UC22, UC23, UC69, UC24, UC26: chi tiết đơn cho chủ lab (mặc định không kèm lịch sử đổi hẹn).
    */
   public LabServiceOrderResponse toLabResponse(
       ServiceOrder order,
@@ -72,6 +70,33 @@ public class ServiceOrderMapper {
       List<ProcessingStageRecord> stages,
       Map<Long, RollScanStatusResponse> scanStatuses,
       Map<Long, List<FilmRollDamagePhotoResponse>> damagePhotosByRollId) {
+    return toLabResponse(
+        order,
+        rolls,
+        photographer,
+        handovers,
+        stages,
+        scanStatuses,
+        damagePhotosByRollId,
+        List.of());
+  }
+
+  /**
+   * UC22, UC23, UC69, UC24, UC26, TC022: chi tiết đơn cho chủ lab; {@code photographer} do service
+   * đọc qua domain account, {@code handovers} đọc qua domain delivery, {@code stages} theo thứ tự
+   * thời gian, {@code scanStatuses} ({@code filmRollId →} tình trạng scan) đọc qua domain archive,
+   * {@code damagePhotosByRollId} đọc gộp từ {@code film_roll_damage_photos}, {@code
+   * scheduleChanges} đọc từ domain machine (mới nhất trước).
+   */
+  public LabServiceOrderResponse toLabResponse(
+      ServiceOrder order,
+      List<FilmRoll> rolls,
+      OrderPhotographerResponse photographer,
+      List<FilmHandoverResponse> handovers,
+      List<ProcessingStageRecord> stages,
+      Map<Long, RollScanStatusResponse> scanStatuses,
+      Map<Long, List<FilmRollDamagePhotoResponse>> damagePhotosByRollId,
+      List<OrderScheduleChangeResponse> scheduleChanges) {
     return new LabServiceOrderResponse(
         order.getId(),
         order.getOrderCode(),
@@ -111,6 +136,7 @@ public class ServiceOrderMapper {
             .toList(),
         handovers,
         stages.stream().map(this::toStageResponse).toList(),
+        scheduleChanges == null ? List.of() : List.copyOf(scheduleChanges),
         order.getCreatedAt());
   }
 

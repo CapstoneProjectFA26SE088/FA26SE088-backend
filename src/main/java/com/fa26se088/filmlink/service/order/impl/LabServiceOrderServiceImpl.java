@@ -60,6 +60,7 @@ import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.delivery.FilmHandoverService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.machine.CapacitySchedulingService;
+import com.fa26se088.filmlink.service.machine.ScheduleChangeService;
 import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import com.fa26se088.filmlink.service.order.LabServiceOrderService;
 import com.fa26se088.filmlink.service.payment.PaymentService;
@@ -124,6 +125,7 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
   private final FilmHandoverService filmHandoverService;
   private final ProcessingStageRecordRepository processingStageRecordRepository;
   private final CapacitySchedulingService capacitySchedulingService;
+  private final ScheduleChangeService scheduleChangeService;
   private final ArchiveService archiveService;
   private final StorageClient storageClient;
   private final PaymentService paymentService;
@@ -1199,7 +1201,8 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
         processingStageRecordRepository.findByServiceOrderIdOrderByRecordedAtAscIdAsc(
             order.getId()),
         archiveService.getScanStatuses(rolls.stream().map(FilmRoll::getId).toList()),
-        loadDamagePhotos(rolls));
+        loadDamagePhotos(rolls),
+        scheduleChangeService.getByServiceOrderId(order.getId()));
   }
 
   private Map<Long, List<FilmRollDamagePhotoResponse>> loadDamagePhotos(List<FilmRoll> rolls) {

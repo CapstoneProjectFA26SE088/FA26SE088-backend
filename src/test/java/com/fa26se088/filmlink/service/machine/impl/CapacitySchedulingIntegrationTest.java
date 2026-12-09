@@ -351,6 +351,20 @@ class CapacitySchedulingIntegrationTest {
     long incidentId = incidentNode.get("id").asLong();
     long scheduleChangeId = incidentNode.get("scheduleChanges").get(0).get("id").asLong();
 
+    // TC022: Chi tiết đơn Chủ Lab hiển thị ngay lịch sử đổi hẹn (old->new) và trạng thái PENDING
+    mockMvc
+        .perform(
+            get("/api/v1/lab/orders/" + targetOrderId)
+                .header(HttpHeaders.AUTHORIZATION, ownerBearer))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.scheduleChanges", hasSize(1)))
+        .andExpect(jsonPath("$.scheduleChanges[0].id", is((int) scheduleChangeId)))
+        .andExpect(jsonPath("$.scheduleChanges[0].oldPromisedAt", is(initialPromisedAt.toString())))
+        .andExpect(
+            jsonPath("$.scheduleChanges[0].newPromisedAt", is(rescheduledPromisedAt.toString())))
+        .andExpect(jsonPath("$.scheduleChanges[0].requiresResponse", is(true)))
+        .andExpect(jsonPath("$.scheduleChanges[0].customerResponseStatus", is("PENDING")));
+
     // Bước 5: Photographer chọn WAIT -> 204 No Content, lưu DB, gọi lại lần 2 -> 409 Conflict
     mockMvc
         .perform(
@@ -382,6 +396,21 @@ class CapacitySchedulingIntegrationTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.machineStatusAfter", is("ACTIVE")))
         .andExpect(jsonPath("$.resolvedAt", notNullValue()));
+
+    // TC022: Sau khi khách chọn WAIT và sự cố đã đóng, chi tiết đơn Chủ Lab vẫn giữ lịch sử đầy đủ
+    mockMvc
+        .perform(
+            get("/api/v1/lab/orders/" + targetOrderId)
+                .header(HttpHeaders.AUTHORIZATION, ownerBearer))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.scheduleChanges", hasSize(1)))
+        .andExpect(jsonPath("$.scheduleChanges[0].id", is((int) scheduleChangeId)))
+        .andExpect(jsonPath("$.scheduleChanges[0].customerChoice", is("WAIT")))
+        .andExpect(jsonPath("$.scheduleChanges[0].customerResponseStatus", is("WAIT")))
+        .andExpect(
+            jsonPath(
+                "$.scheduleChanges[0].customerNote", is("Tôi đồng ý chờ đến Thứ 2 tuần sau")))
+        .andExpect(jsonPath("$.scheduleChanges[0].respondedAt", notNullValue()));
   }
 
   private long insertOrderAwaitingMachine(Instant priceLockedAt, String status) {
