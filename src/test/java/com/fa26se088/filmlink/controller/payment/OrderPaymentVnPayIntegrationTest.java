@@ -314,6 +314,65 @@ class OrderPaymentVnPayIntegrationTest {
         .notify(eq(owner.getId()), eq(NotificationType.ORDER_STATUS), contains("SO"), any(), any());
   }
 
+  /**
+   * TC-SM05-03 (UC30, BR-17): đơn AWAITING_PAYMENT, VNPay IPN thật qua endpoint báo trả đủ → đơn
+   * AWAITING_LAB_CONFIRMATION, có audit {@code ORDER_PAID} (before/after status, paymentId, số
+   * tiền) và thông báo cho chủ lab.
+   */
+  @Test
+  @DisplayName(
+      "TC-SM05-03 IPN trả đủ: AWAITING_PAYMENT -> AWAITING_LAB_CONFIRMATION, audit ORDER_PAID,"
+          + " báo lab")
+  void tcSm0503_ipnPaidInFull_movesToLabConfirmationWithAuditAndLabNotification()
+      throws Exception {
+    CreatedOrder order = createOnlineOrder(1); // 110,000 VND
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM service_orders WHERE id = ?", String.class, order.orderId()))
+        .isEqualTo("AWAITING_PAYMENT");
+    clearInvocations(notificationService);
+
+    mockMvc
+        .perform(signedIpnGet(order.txnRef(), 110_000L, "00", "00", "VNP503"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.RspCode").value("00"));
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM service_orders WHERE id = ?", String.class, order.orderId()))
+        .isEqualTo("AWAITING_LAB_CONFIRMATION");
+    Long paymentId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM payments WHERE service_order_id = ? AND status = 'SUCCEEDED'",
+            Long.class,
+            order.orderId());
+    Map<String, Object> audit =
+        jdbcTemplate.queryForMap(
+            "SELECT outcome, before_data ->> 'status' AS before_status,"
+                + " after_data ->> 'status' AS after_status,"
+                + " after_data ->> 'paymentId' AS payment_id,"
+                + " after_data ->> 'amountVnd' AS amount"
+                + " FROM audit_logs WHERE action = 'ORDER_PAID' AND target_type = 'SERVICE_ORDER'"
+                + " AND target_id = ?",
+            order.orderId());
+    assertThat(audit.get("outcome")).isEqualTo("SUCCESS");
+    assertThat(audit.get("before_status")).isEqualTo("AWAITING_PAYMENT");
+    assertThat(audit.get("after_status")).isEqualTo("AWAITING_LAB_CONFIRMATION");
+    assertThat(audit.get("payment_id")).isEqualTo(String.valueOf(paymentId));
+    assertThat(audit.get("amount")).isEqualTo("110000");
+
+    String code =
+        jdbcTemplate.queryForObject(
+            "SELECT order_code FROM service_orders WHERE id = ?", String.class, order.orderId());
+    verify(notificationService)
+        .notify(
+            eq(owner.getId()),
+            eq(NotificationType.ORDER_STATUS),
+            eq("Đơn mới " + code),
+            contains("Vui lòng nhận hoặc từ chối đơn"),
+            any());
+  }
+
   @Test
   @DisplayName("Khách huỷ trên VNPay (24 -> FAILED) tạo lại được link mới; huỷ đơn đã trả tiền hoàn 100%")
   void recreateUrlAfterFailedAndRefundOnCancelPaidOrder() throws Exception {
