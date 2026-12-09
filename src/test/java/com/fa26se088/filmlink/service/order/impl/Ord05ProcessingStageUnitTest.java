@@ -15,14 +15,18 @@ import com.fa26se088.filmlink.client.storage.StorageClient;
 import com.fa26se088.filmlink.client.storage.StoragePurpose;
 import com.fa26se088.filmlink.dto.account.response.UserAccountResponse;
 import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
+import com.fa26se088.filmlink.dto.common.PageResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
 import com.fa26se088.filmlink.dto.lab.response.OrderingFilmLabResponse;
 import com.fa26se088.filmlink.dto.machine.response.OrderScheduleChangeResponse;
 import com.fa26se088.filmlink.dto.order.request.RecordFilmRollDamageRequest;
 import com.fa26se088.filmlink.dto.order.request.RecordProcessingStageRequest;
 import com.fa26se088.filmlink.dto.order.request.RevertProcessingStageRequest;
+import com.fa26se088.filmlink.dto.order.request.SearchServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.response.AdminOrderStageRevertResponse;
 import com.fa26se088.filmlink.dto.order.response.LabServiceOrderResponse;
+import com.fa26se088.filmlink.dto.order.response.ServiceOrderDetailResponse;
+import com.fa26se088.filmlink.dto.order.response.ServiceOrderSummaryResponse;
 import com.fa26se088.filmlink.dto.payment.ClosedOrderCommission;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountStatus;
@@ -79,6 +83,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.multipart.MultipartFile;
@@ -364,6 +369,63 @@ class Ord05ProcessingStageUnitTest {
     assertThat(item.customerChoice()).isEqualTo(ScheduleChangeChoice.WAIT);
     assertThat(item.customerResponseStatus()).isEqualTo("WAIT");
     assertThat(item.customerNote()).isEqualTo("Đồng ý chờ");
+  }
+
+  @Test
+  @DisplayName(
+      "TC023: Chi tiết đơn & danh sách đơn phía Photographer trả về scheduleChanges để bấm Đồng ý"
+          + " chờ không cần nhập mã")
+  void tc023_photographerGetOrderAndListOrders_includeScheduleChanges() {
+    ServiceOrder order = buildOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.PAY_AT_LAB);
+    OrderScheduleChangeResponse pendingChange =
+        new OrderScheduleChangeResponse(
+            43L,
+            ORDER_ID,
+            16L,
+            ScheduleChangeStep.RESCHEDULED,
+            Instant.parse("2026-11-27T11:00:00Z"),
+            Instant.parse("2026-11-30T11:00:00Z"),
+            true,
+            Instant.parse("2026-11-28T10:00:00Z"),
+            null,
+            "PENDING",
+            null,
+            null,
+            FIXED_NOW);
+
+    when(serviceOrderRepository.findByIdAndPhotographerAccountId(ORDER_ID, PHOTOGRAPHER_ID))
+        .thenReturn(Optional.of(order));
+    when(serviceOrderRepository.findByPhotographerAccountId(eq(PHOTOGRAPHER_ID), any()))
+        .thenReturn(new PageImpl<>(List.of(order)));
+    when(filmLabService.getLabBriefs(List.of(LAB_ID)))
+        .thenReturn(
+            List.of(
+                new FilmLabBriefResponse(LAB_ID, "Lab Sài Gòn", "123 Lê Lợi", "Q1", "TP.HCM")));
+    when(filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(ORDER_ID))
+        .thenReturn(List.of());
+    when(filmRollRepository.countByServiceOrderIds(List.of(ORDER_ID))).thenReturn(List.of());
+    when(processingStageRecordRepository.findByServiceOrderIdOrderByRecordedAtAscIdAsc(ORDER_ID))
+        .thenReturn(List.of());
+    when(filmHandoverService.getByServiceOrderId(ORDER_ID)).thenReturn(List.of());
+    when(scheduleChangeService.getByServiceOrderId(ORDER_ID)).thenReturn(List.of(pendingChange));
+    when(scheduleChangeService.getByServiceOrderIds(List.of(ORDER_ID)))
+        .thenReturn(Map.of(ORDER_ID, List.of(pendingChange)));
+
+    ServiceOrderDetailResponse detail = photographerService.getMyOrder(PHOTOGRAPHER_ID, ORDER_ID);
+    assertThat(detail.scheduleChanges()).hasSize(1);
+    assertThat(detail.scheduleChanges().get(0).id()).isEqualTo(43L);
+    assertThat(detail.scheduleChanges().get(0).requiresResponse()).isTrue();
+    assertThat(detail.scheduleChanges().get(0).customerResponseStatus()).isEqualTo("PENDING");
+    assertThat(detail.scheduleChanges().get(0).responseDueAt())
+        .isEqualTo(Instant.parse("2026-11-28T10:00:00Z"));
+
+    PageResponse<ServiceOrderSummaryResponse> page =
+        photographerService.getMyOrders(PHOTOGRAPHER_ID, new SearchServiceOrderRequest(null, 0, 20));
+    assertThat(page.content()).hasSize(1);
+    assertThat(page.content().get(0).scheduleChanges()).hasSize(1);
+    assertThat(page.content().get(0).scheduleChanges().get(0).id()).isEqualTo(43L);
+    assertThat(page.content().get(0).scheduleChanges().get(0).customerResponseStatus())
+        .isEqualTo("PENDING");
   }
 
   @Test

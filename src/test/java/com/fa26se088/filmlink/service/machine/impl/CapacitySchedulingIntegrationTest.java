@@ -365,6 +365,30 @@ class CapacitySchedulingIntegrationTest {
         .andExpect(jsonPath("$.scheduleChanges[0].requiresResponse", is(true)))
         .andExpect(jsonPath("$.scheduleChanges[0].customerResponseStatus", is("PENDING")));
 
+    // TC023: Chi tiết đơn & danh sách đơn phía Photographer trả về danh sách phiếu đổi lịch PENDING
+    mockMvc
+        .perform(
+            get("/api/v1/orders/" + targetOrderId)
+                .header(HttpHeaders.AUTHORIZATION, photographerBearer))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.scheduleChanges", hasSize(1)))
+        .andExpect(jsonPath("$.scheduleChanges[0].id", is((int) scheduleChangeId)))
+        .andExpect(jsonPath("$.scheduleChanges[0].oldPromisedAt", is(initialPromisedAt.toString())))
+        .andExpect(
+            jsonPath("$.scheduleChanges[0].newPromisedAt", is(rescheduledPromisedAt.toString())))
+        .andExpect(jsonPath("$.scheduleChanges[0].requiresResponse", is(true)))
+        .andExpect(jsonPath("$.scheduleChanges[0].responseDueAt", notNullValue()))
+        .andExpect(jsonPath("$.scheduleChanges[0].customerResponseStatus", is("PENDING")));
+
+    mockMvc
+        .perform(get("/api/v1/orders").header(HttpHeaders.AUTHORIZATION, photographerBearer))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.content[0].id", is((int) targetOrderId)))
+        .andExpect(jsonPath("$.content[0].scheduleChanges", hasSize(1)))
+        .andExpect(jsonPath("$.content[0].scheduleChanges[0].id", is((int) scheduleChangeId)))
+        .andExpect(
+            jsonPath("$.content[0].scheduleChanges[0].customerResponseStatus", is("PENDING")));
+
     // Bước 5: Photographer chọn WAIT -> 204 No Content, lưu DB, gọi lại lần 2 -> 409 Conflict
     mockMvc
         .perform(
@@ -410,6 +434,18 @@ class CapacitySchedulingIntegrationTest {
         .andExpect(
             jsonPath(
                 "$.scheduleChanges[0].customerNote", is("Tôi đồng ý chờ đến Thứ 2 tuần sau")))
+        .andExpect(jsonPath("$.scheduleChanges[0].respondedAt", notNullValue()));
+
+    // TC023: Chi tiết đơn phía Photographer sau khi chọn WAIT hiển thị trạng thái WAIT và respondedAt
+    mockMvc
+        .perform(
+            get("/api/v1/orders/" + targetOrderId)
+                .header(HttpHeaders.AUTHORIZATION, photographerBearer))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.scheduleChanges", hasSize(1)))
+        .andExpect(jsonPath("$.scheduleChanges[0].id", is((int) scheduleChangeId)))
+        .andExpect(jsonPath("$.scheduleChanges[0].customerChoice", is("WAIT")))
+        .andExpect(jsonPath("$.scheduleChanges[0].customerResponseStatus", is("WAIT")))
         .andExpect(jsonPath("$.scheduleChanges[0].respondedAt", notNullValue()));
   }
 

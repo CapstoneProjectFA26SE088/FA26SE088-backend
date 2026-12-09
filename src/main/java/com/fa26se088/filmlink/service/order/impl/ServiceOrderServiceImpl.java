@@ -7,6 +7,7 @@ import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
 import com.fa26se088.filmlink.dto.lab.response.OrderingFilmLabResponse;
 import com.fa26se088.filmlink.dto.lab.response.ServicePackageResponse;
 import com.fa26se088.filmlink.dto.lab.response.ServicePackageScanOptionResponse;
+import com.fa26se088.filmlink.dto.machine.response.OrderScheduleChangeResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.FilmFormatResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.FilmProcessResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.FilmStockResponse;
@@ -579,10 +580,9 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
       return PageResponse.from(orders, order -> serviceOrderMapper.toSummaryResponse(order, null, 0));
     }
 
+    List<Long> orderIds = orders.map(ServiceOrder::getId).getContent();
     Map<Long, Long> rollCounts =
-        filmRollRepository
-            .countByServiceOrderIds(orders.map(ServiceOrder::getId).getContent())
-            .stream()
+        filmRollRepository.countByServiceOrderIds(orderIds).stream()
             .collect(Collectors.toMap(RollCountRow::getServiceOrderId, RollCountRow::getRollCount));
     Map<Long, String> labNames =
         filmLabService
@@ -590,13 +590,16 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
                 orders.getContent().stream().map(ServiceOrder::getFilmLabId).distinct().toList())
             .stream()
             .collect(Collectors.toMap(FilmLabBriefResponse::id, FilmLabBriefResponse::labName));
+    Map<Long, List<OrderScheduleChangeResponse>> scheduleChangesByOrderId =
+        scheduleChangeService.getByServiceOrderIds(orderIds);
     return PageResponse.from(
         orders,
         order ->
             serviceOrderMapper.toSummaryResponse(
                 order,
                 labNames.get(order.getFilmLabId()),
-                rollCounts.getOrDefault(order.getId(), 0L)));
+                rollCounts.getOrDefault(order.getId(), 0L),
+                scheduleChangesByOrderId.getOrDefault(order.getId(), List.of())));
   }
 
   /**
@@ -824,6 +827,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
         filmHandoverService.getByServiceOrderId(order.getId()),
         loadDamagePhotos(rolls),
         archiveRollIds(order, rolls),
+        scheduleChangeService.getByServiceOrderId(order.getId()),
         payment);
   }
 
