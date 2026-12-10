@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
+import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -30,10 +31,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockMultipartHttpServletRequestBuilder;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -53,6 +57,8 @@ class LabApplicationControllerIntegrationTest {
     private FilmProcessRepository filmProcessRepository;
     @Autowired
     private FilmFormatRepository filmFormatRepository;
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @MockitoBean
     private EmailClient emailClient;
@@ -177,6 +183,96 @@ class LabApplicationControllerIntegrationTest {
                 .andExpect(jsonPath("$.applicationCode").value(appCode))
                 .andExpect(jsonPath("$.labName").value("Da Nang Film Lab"))
                 .andExpect(jsonPath("$.status").value("PENDING_REVIEW"));
+    }
+
+    /**
+     * TC-F02-03 (UC07): Guest nộp đơn 6 tài liệu, rồi 1 file PDF 12 MB, rồi thiếu mã số thuế → mỗi
+     * lần bị từ chối kèm lỗi theo trường ({@code field} / {@code errors[].field}), không lưu đơn nào.
+     * Dùng soft assertion để báo đủ mọi ý sai trong một lần chạy.
+     */
+    @Test
+    @DisplayName("TC-F02-03: Nộp đơn 6 tài liệu / file 12 MB / thiếu mã số thuế -> mỗi lần bị từ chối kèm lỗi theo trường, không lưu")
+    void tcF0203_invalidSubmissionsRefusedWithFieldErrors() throws Exception {
+        String labName = "TC F0203 Lab " + System.nanoTime();
+
+        MockMultipartHttpServletRequestBuilder sixDocs =
+                multipart(API_PATH).file(dataPart(labName, "0312345679"));
+        for (int i = 0; i < 6; i++) {
+            sixDocs.file(pdf("doc" + i + ".pdf", 100));
+        }
+        MockHttpServletResponse sixDocsResponse = mockMvc.perform(sixDocs).andReturn().getResponse();
+        MockHttpServletResponse bigFileResponse =
+                mockMvc.perform(
+                                multipart(API_PATH)
+                                        .file(dataPart(labName, "0312345679"))
+                                        .file(pdf("big.pdf", 12 * 1024 * 1024)))
+                        .andReturn()
+                        .getResponse();
+        MockHttpServletResponse noTaxCodeResponse =
+                mockMvc.perform(
+                                multipart(API_PATH)
+                                        .file(dataPart(labName, null))
+                                        .file(pdf("license.pdf", 100)))
+                        .andReturn()
+                        .getResponse();
+
+        SoftAssertions softly = new SoftAssertions();
+        softly.assertThat(sixDocsResponse.getStatus()).as("6 tài liệu: status").isBetween(400, 499);
+        softly.assertThat(fieldsOf(sixDocsResponse)).as("6 tài liệu: field, body=%s", body(sixDocsResponse)).contains("documents");
+        softly.assertThat(bigFileResponse.getStatus()).as("12 MB: status").isBetween(400, 499);
+        softly.assertThat(fieldsOf(bigFileResponse)).as("12 MB: field, body=%s", body(bigFileResponse)).contains("documents");
+        softly.assertThat(noTaxCodeResponse.getStatus()).as("thiếu MST: status").isEqualTo(400);
+        softly.assertThat(fieldsOf(noTaxCodeResponse)).as("thiếu MST: field, body=%s", body(noTaxCodeResponse)).contains("taxCode");
+        softly.assertThat(applicationCount(labName)).as("không lưu đơn").isZero();
+        softly.assertAll();
+    }
+
+    private static String body(MockHttpServletResponse response) throws Exception {
+        return response.getContentAsString(StandardCharsets.UTF_8);
+    }
+
+    /** Tên trường lỗi trong ProblemDetail: property {@code field} hoặc {@code errors[].field}. */
+    private List<String> fieldsOf(MockHttpServletResponse response) throws Exception {
+        JsonNode body = objectMapper.readTree(response.getContentAsString(StandardCharsets.UTF_8));
+        List<String> fields = new ArrayList<>();
+        if (body.hasNonNull("field")) {
+            fields.add(body.get("field").asText());
+        }
+        if (body.has("errors")) {
+            body.get("errors").forEach(error -> fields.add(error.path("field").asText()));
+        }
+        return fields;
+    }
+
+    private Integer applicationCount(String labName) {
+        return jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM lab_registration_applications WHERE lab_name = ?",
+                Integer.class,
+                labName);
+    }
+
+    private MockMultipartFile dataPart(String labName, String taxCode) throws Exception {
+        SubmitLabApplicationRequest request = new SubmitLabApplicationRequest(
+                labName,
+                taxCode,
+                "12 Ly Tu Trong",
+                "Quan 1",
+                "TP Ho Chi Minh",
+                "f0203@filmclub.vn",
+                "0912345678",
+                Set.of(activeServiceTypeId),
+                Set.of(activeFilmProcessId),
+                Set.of(activeFilmFormatId));
+        return new MockMultipartFile(
+                "data", "", MediaType.APPLICATION_JSON_VALUE, objectMapper.writeValueAsBytes(request));
+    }
+
+    private static MockMultipartFile pdf(String name, int size) {
+        byte[] content = new byte[size];
+        java.util.Arrays.fill(content, (byte) 0x20);
+        byte[] header = "%PDF-1.4".getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(header, 0, content, 0, header.length);
+        return new MockMultipartFile("documents", name, "application/pdf", content);
     }
 
     @Test

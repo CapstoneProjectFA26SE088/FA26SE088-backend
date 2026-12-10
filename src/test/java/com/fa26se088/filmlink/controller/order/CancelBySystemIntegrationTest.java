@@ -348,7 +348,7 @@ class CancelBySystemIntegrationTest {
    */
   @Test
   @DisplayName(
-      "TC-SM05-10 UC69 không còn máy ACTIVE tương thích -> CANCELLED, hoàn 100%, audit + thông báo")
+      "TC-SM05-10 & TC-F12-03 UC69 không còn máy ACTIVE tương thích -> CANCELLED, hoàn 100%, audit + thông báo")
   void tcSm0510_noCompatibleMachine_cancelsAndRefundsInFull() throws Exception {
     long orderId = createOrder("ONLINE");
     markOrderPaid(orderId);
@@ -429,7 +429,7 @@ class CancelBySystemIntegrationTest {
   // --- UC72: khách chọn Huỷ / Chuyển lab khi đổi lịch ---
 
   @Test
-  @DisplayName("TC-SM05-13 khách chọn CANCEL khi đổi lịch thì đơn CANCELLED và hoàn 100%")
+  @DisplayName("TC-SM05-13 & TC-F14-03 khách chọn CANCEL khi đổi lịch thì đơn CANCELLED, hoàn 100%, không phí huỷ")
   void tcSm0513_answerCancel_cancelsAndRefunds() throws Exception {
     long orderId = createPaidOrderInProcessing();
     insertAllocation(orderId);
@@ -450,6 +450,10 @@ class CancelBySystemIntegrationTest {
                 + " — Thay đổi lịch #"
                 + changeId);
     assertThat(refundAmounts(orderId)).containsExactly(netPaid);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT cancellation_fee_vnd FROM service_orders WHERE id = ?", Long.class, orderId))
+        .isZero();
     assertThat(allocationCount(orderId)).isZero();
     assertThat(
             jdbcTemplate.queryForObject(

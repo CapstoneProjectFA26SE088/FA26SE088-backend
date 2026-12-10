@@ -350,6 +350,33 @@ class LabOrderScheduleIntegrationTest {
     verify(notificationService, never()).notify(anyLong(), any(), any(), any(), any());
   }
 
+  /**
+   * TC-F12-02 (BR-60, UC69): lab xem đề xuất rồi dời ngày hẹn sớm hơn 1 ngày → 422, đơn chưa xác
+   * nhận; sau đó dời muộn hơn 1 ngày → 200, ngày hẹn giữ đúng ngày lab chọn.
+   */
+  @Test
+  @DisplayName("TC-F12-02 lab moves the date one day earlier (refused) then one day later (accepted)")
+  void tcF1202_earlierRefusedThenLaterAccepted() throws Exception {
+    long orderId = createOrderAwaitingMachine(1);
+    Instant proposed = priceLockedAt(orderId).plus(STUB_TURNAROUND);
+    proposal(owner, orderId)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.promisedReturnAt").value(proposed.toString()));
+
+    Instant earlier = proposed.minus(1, ChronoUnit.DAYS);
+    confirm(owner, orderId, "{\"promisedReturnAt\":\"" + earlier + "\"}")
+        .andExpect(status().isUnprocessableContent())
+        .andExpect(jsonPath("$.errorCode").value("ORDER_PROMISED_DATE_TOO_EARLY"));
+    assertNotConfirmed(orderId);
+
+    Instant later = proposed.plus(1, ChronoUnit.DAYS);
+    confirm(owner, orderId, "{\"promisedReturnAt\":\"" + later + "\"}")
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("IN_PROCESSING"))
+        .andExpect(jsonPath("$.promisedReturnAt").value(later.toString()));
+    assertThat(promisedReturnAt(orderId)).isEqualTo(later);
+  }
+
   @Test
   void confirm_twice_returns409() throws Exception {
     long orderId = createOrderAwaitingMachine(1);

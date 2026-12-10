@@ -13,6 +13,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -445,6 +446,53 @@ class ServiceOrderControllerIntegrationTest {
     assertThat(saved.get("push_pull_surcharge_vnd")).isEqualTo(30_000L);
     assertThat(saved.get("express_surcharge_vnd")).isEqualTo(0L);
     assertThat(saved.get("status")).isEqualTo("DECLARED");
+  }
+
+  /**
+   * TC-F05-02 (UC13, Report 4 §3.5): đơn O1 tạo khi gói giá 60.000; chủ lab đổi giá gói thành 70.000
+   * qua API bảng giá → báo giá đơn mới ra 70.000, cuộn của O1 vẫn giữ 60.000.
+   */
+  @Test
+  @DisplayName("TC-F05-02 package price 60,000 -> 70,000: new quote 70,000, O1 roll snapshot stays 60,000")
+  void tcF0502_priceChangeAffectsNewOrdersOnly() throws Exception {
+    String roll = "[" + rollJson(packageId, scanLId, format135Id, 0) + "]";
+    long o1 =
+        idOf(
+            createOrder(orderJson(UUID.randomUUID(), "PAY_AT_LAB", "SELF_DROP_OFF", "STANDARD", roll))
+                .andExpect(status().isCreated()));
+
+    String packageBody =
+        """
+        {"packageName":"C-41 35mm","serviceTypeId":%d,"filmProcessId":%d,"filmFormatId":%d,
+         "priceVnd":70000,"turnaroundDays":5,"pushPullAvailable":false,
+         "scanOptions":[{"resolutionLabel":"L","priceVnd":50000}]}
+        """
+            .formatted(
+                fixture.catalogId("service_types", "DEVELOPING"),
+                fixture.catalogId("film_processes", "C41"),
+                format135Id);
+    mockMvc
+        .perform(
+            put("/api/v1/film-labs/me/packages/" + packageId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(packageBody))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.priceVnd").value(70_000));
+
+    mockMvc
+        .perform(
+            post(QUOTE_PATH)
+                .header(HttpHeaders.AUTHORIZATION, bearer(photographer))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderJson(UUID.randomUUID(), "PAY_AT_LAB", "SELF_DROP_OFF", "STANDARD", roll)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.rolls[0].unitPriceVnd").value(70_000));
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT unit_price_vnd FROM film_rolls WHERE service_order_id = ?", Long.class, o1))
+        .isEqualTo(60_000L);
   }
 
   // --- Quyền ---

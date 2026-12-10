@@ -331,6 +331,54 @@ class ServicePackageControllerIntegrationTest {
         .andExpect(jsonPath("$.errors[0].field").value("filmProcessId"));
   }
 
+  /**
+   * TC-F05-03: giá 0 / thiếu thời gian xử lý → 400 VALIDATION_ERROR kèm lỗi theo trường; Photographer
+   * tạo gói → 403. TC cần sửa Kết quả mong đợi: 422 → 400.
+   */
+  @Test
+  @DisplayName("TC-F05-03 package price 0 / no turnaround -> 400 field errors; Photographer create -> 403")
+  void tcF0503_invalidPackageAndPhotographerRefused() throws Exception {
+    mockMvc
+        .perform(
+            post(PATH)
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(packageJson("Gói Giá 0", 0, 5, "[]")))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"))
+        .andExpect(jsonPath("$.errors[0].field").value("priceVnd"));
+
+    String noTurnaround =
+        """
+        {"packageName":"Gói Thiếu Ngày","serviceTypeId":%d,"filmProcessId":%d,"filmFormatId":%d,
+         "priceVnd":60000,"pushPullAvailable":false,"scanOptions":[]}
+        """
+            .formatted(developingId, c41Id, format135Id);
+    mockMvc
+        .perform(
+            post(PATH)
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(noTurnaround))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"))
+        .andExpect(jsonPath("$.errors[0].field").value("turnaroundDays"));
+
+    UserAccount photographer = fixture.createAccount(UserAccountRole.PHOTOGRAPHER);
+    mockMvc
+        .perform(
+            post(PATH)
+                .header(HttpHeaders.AUTHORIZATION, bearer(photographer))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(packageJson("Gói Photographer", 60_000, 5, "[]")))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.errorCode").value("ACCESS_DENIED"));
+
+    mockMvc
+        .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(jsonPath("$", hasSize(0)));
+  }
+
   // --- Quyền ---
 
   @Test
