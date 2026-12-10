@@ -182,7 +182,7 @@ public class CommissionDebtServiceImpl implements CommissionDebtService {
     payment.setCounterpartyAccountId(account.id());
     payment.setRecordedByAccountId(account.id());
     payment.setReceiptBlobKey(request.receiptBlobKey());
-    payment.setConfirmationStatus(PaymentConfirmationStatus.AWAITING_CONFIRMATION);
+    payment.setConfirmationStatus(PaymentConfirmationStatus.NOT_REQUIRED);
 
     paymentRepository.save(payment);
 
@@ -210,15 +210,13 @@ public class CommissionDebtServiceImpl implements CommissionDebtService {
     Instant now = clock.instant();
 
     // Cập nhật tất cả các khoản thanh toán chuyển khoản của kỳ nợ sang SUCCEEDED
-    List<Payment> pendingPayments = paymentRepository.findAll().stream()
-        .filter(p -> Objects.equals(p.getCommissionDebtId(), debtId) && p.getStatus() == PaymentStatus.PENDING)
-        .toList();
+    // (ck_payments_confirmation: BANK_TRANSFER luôn giữ confirmation_status = NOT_REQUIRED)
+    List<Payment> pendingPayments =
+        paymentRepository.findByCommissionDebtIdAndStatus(debtId, PaymentStatus.PENDING);
 
     for (Payment p : pendingPayments) {
       p.setStatus(PaymentStatus.SUCCEEDED);
       p.setSucceededAt(now);
-      p.setConfirmationStatus(PaymentConfirmationStatus.CONFIRMED);
-      p.setConfirmedAt(now);
       paymentRepository.save(p);
     }
 
