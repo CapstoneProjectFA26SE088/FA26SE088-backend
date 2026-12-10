@@ -285,6 +285,110 @@ class ConsignmentMarketplaceIntegrationTest {
         .andExpect(jsonPath("$.itemStatus").value("AWAITING_SELLER_CONFIRMATION"));
   }
 
+  /**
+   * TC-SM13-05 (UC46, UH-45): thiết bị AWAITING_INSPECTION, lab lập biên bản kết luận DECLINED →
+   * AWAITING_COLLECTION (lý do DECLINED_AT_INSPECTION, có hạn nhận lại), audit {@code
+   * CONSIGNMENT_CONDITION_REPORTED}, báo người bán.
+   */
+  @Test
+  @DisplayName("TC-SM13-05 UC46 condition report DECLINED -> item AWAITING_COLLECTION, audit + notification")
+  void tcSm1305_conditionReportDeclined_itemAwaitingCollection() throws Exception {
+    enableLabConsignment();
+    String bookedJson =
+        bookAt10am()
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+    long bookingId = ((Number) JsonPath.read(bookedJson, "$.id")).longValue();
+    long itemId = ((Number) JsonPath.read(bookedJson, "$.item.id")).longValue();
+    checkIn(bookingId).andExpect(status().isOk());
+
+    String json =
+        """
+        {
+          "conclusion": "DECLINED",
+          "declineReason": "Màn trập kẹt, thân máy nứt vỏ, không đủ điều kiện nhận ký gửi."
+        }
+        """;
+    mockMvc
+        .perform(
+            multipart("/api/v1/lab/consignments/items/" + itemId + "/condition-report")
+                .file(
+                    new MockMultipartFile(
+                        "data",
+                        "",
+                        MediaType.APPLICATION_JSON_VALUE,
+                        json.getBytes(StandardCharsets.UTF_8)))
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.conclusion").value("DECLINED"));
+
+    Map<String, Object> item =
+        jdbcTemplate.queryForMap(
+            "SELECT status, closing_reason, collection_due_at FROM consignment_items WHERE id = ?",
+            itemId);
+    assertThat(item.get("status")).isEqualTo("AWAITING_COLLECTION");
+    assertThat(item.get("closing_reason")).isEqualTo("DECLINED_AT_INSPECTION");
+    assertThat(item.get("collection_due_at")).isNotNull();
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM audit_logs WHERE action = 'CONSIGNMENT_CONDITION_REPORTED'"
+                    + " AND after_data ->> 'conclusion' = 'DECLINED' AND actor_account_id = ?",
+                Integer.class,
+                owner.getId()))
+        .isEqualTo(1);
+    verify(notificationService)
+        .notify(
+            eq(seller.getId()),
+            eq(NotificationType.MARKETPLACE),
+            org.mockito.ArgumentMatchers.contains("kiểm định"),
+            org.mockito.ArgumentMatchers.contains("DECLINED"),
+            any());
+  }
+
+  /**
+   * TC-SM13-17 (UC48): thiết bị đã SOLD (đưa về SOLD bằng SQL sau khi đăng bán thật) → lab xuất bản
+   * tin đăng mới bị từ chối 409 {@code CONSIGNMENT_STATUS_CONFLICT}, thiết bị vẫn SOLD, không thêm
+   * tin đăng.
+   */
+  @Test
+  @DisplayName("TC-SM13-17 lab publishes a new listing for a SOLD item -> refused, item stays SOLD")
+  void tcSm1317_publishListingForSoldItem_refused() throws Exception {
+    long itemId = createInspectedItem();
+    String offerJson =
+        offerPrice(itemId, 3_000_000L)
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+    long offerId = ((Number) JsonPath.read(offerJson, "$.id")).longValue();
+    mockMvc
+        .perform(
+            post("/api/v1/consignments/offers/" + offerId + "/accept")
+                .header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(status().isOk());
+    publishListing(itemId).andExpect(status().isCreated());
+    jdbcTemplate.update("UPDATE consignment_items SET status = 'SOLD' WHERE id = ?", itemId);
+    jdbcTemplate.update(
+        "UPDATE consignment_listings SET status = 'SOLD' WHERE consignment_item_id = ?", itemId);
+
+    publishListing(itemId)
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.errorCode").value("CONSIGNMENT_STATUS_CONFLICT"));
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT status FROM consignment_items WHERE id = ?", String.class, itemId))
+        .isEqualTo("SOLD");
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM consignment_listings WHERE consignment_item_id = ?",
+                Integer.class,
+                itemId))
+        .isEqualTo(1);
+  }
+
   @Test
   @DisplayName(
       "TC-F21-01, TC-SM13-07, TC-SM13-10 lab offers 3,000,000 -> seller accepts -> lab publishes listing -> item LISTED, listing ON_SALE with public Condition Report")

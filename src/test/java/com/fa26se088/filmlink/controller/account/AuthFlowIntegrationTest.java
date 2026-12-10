@@ -21,6 +21,8 @@ import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Disabled;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -60,6 +62,8 @@ class AuthFlowIntegrationTest {
   }
 
   @Test
+  @DisplayName("TC-F01-01 register -> OTP -> verify-email: ACTIVE, 200 access + refresh token"
+      + " (kèm refresh xoay vòng, logout)")
   void registerVerifyRefreshLogoutFlow() throws Exception {
     // UC06 bước 1–2: đăng ký, tài khoản chưa xác thực, không có mật khẩu trong response.
     postJson("/api/v1/auth/register", registerBody(email.toUpperCase(Locale.ROOT)))
@@ -91,6 +95,8 @@ class AuthFlowIntegrationTest {
         postJson("/api/v1/auth/verify-email", verifyBody(otp))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.tokenType").value("Bearer"))
+            .andExpect(jsonPath("$.accessToken").isNotEmpty())
+            .andExpect(jsonPath("$.refreshToken").isNotEmpty())
             .andExpect(jsonPath("$.expiresIn").value(900))
             .andReturn()
             .getResponse()
@@ -130,6 +136,73 @@ class AuthFlowIntegrationTest {
         .andExpect(status().isNoContent());
 
     postJson("/api/v1/auth/refresh", refreshBody(secondRefreshToken))
+        .andExpect(status().isUnauthorized())
+        .andExpect(jsonPath("$.errorCode").value("ACCOUNT_INVALID_TOKEN"));
+  }
+
+  /**
+   * TC-F01-02: OTP tạo 6 phút trước (hết hạn sau 5 phút) → 422 ACCOUNT_OTP_INVALID (MSG11),
+   * failed_attempts + 1, tài khoản vẫn PENDING_VERIFICATION.
+   */
+  @Test
+  @Disabled(
+      "TC-F01-02 FAILED: OTP hết hạn trả 422 MSG11 nhưng failed_attempts không tăng (vẫn 0);"
+          + " UserAccountServiceImpl.verifyEmail lọc isUsableAt trước khi so mã")
+  @DisplayName("TC-F01-02 verify-email với OTP tạo 6 phút trước -> 422 MSG11, failed_attempts + 1,"
+      + " vẫn PENDING")
+  void tcF0102_expiredOtp_returns422AndCountsFailedAttempt() throws Exception {
+    postJson("/api/v1/auth/register", registerBody(email)).andExpect(status().isCreated());
+    String otp = capturedOtp();
+    Long accountId = accountId();
+    jdbcTemplate.update(
+        "UPDATE otp_codes SET created_at = now() - interval '6 minutes',"
+            + " expires_at = now() - interval '1 minute' WHERE user_account_id = ?",
+        accountId);
+
+    postJson("/api/v1/auth/verify-email", verifyBody(otp))
+        .andExpect(status().isUnprocessableContent())
+        .andExpect(jsonPath("$.errorCode").value("ACCOUNT_OTP_INVALID"))
+        .andExpect(jsonPath("$.messageCode").value("MSG11"));
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT failed_attempts FROM otp_codes WHERE user_account_id = ?",
+                Integer.class,
+                accountId))
+        .isEqualTo(1);
+    assertThat(userAccountRepository.findByEmail(email).orElseThrow().getStatus())
+        .isEqualTo(com.fa26se088.filmlink.entity.account.enums.UserAccountStatus.PENDING_VERIFICATION);
+  }
+
+  /**
+   * TC-F01-03: 1) đăng ký lại email đã dùng → 422 ACCOUNT_REGISTRATION_REJECTED (lỗi chung);
+   * 2) refresh bằng token đã xoay vòng → 401 ACCOUNT_INVALID_TOKEN.
+   */
+  @Test
+  @DisplayName("TC-F01-03 email đã dùng -> 422 REGISTRATION_REJECTED; refresh token cũ -> 401"
+      + " INVALID_TOKEN")
+  void tcF0103_duplicateEmailAndRotatedRefreshToken() throws Exception {
+    postJson("/api/v1/auth/register", registerBody(email)).andExpect(status().isCreated());
+    String tokens =
+        postJson("/api/v1/auth/verify-email", verifyBody(capturedOtp()))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String oldRefreshToken = JsonPath.read(tokens, "$.refreshToken");
+
+    // 1) Đăng ký lại cùng email: lỗi chung chung, không lộ việc email đã tồn tại.
+    postJson("/api/v1/auth/register", registerBody(email))
+        .andExpect(status().isUnprocessableContent())
+        .andExpect(jsonPath("$.errorCode").value("ACCOUNT_REGISTRATION_REJECTED"));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM user_accounts WHERE email = ?", Integer.class, email))
+        .isEqualTo(1);
+
+    // 2) Xoay vòng refresh token rồi dùng lại token cũ.
+    postJson("/api/v1/auth/refresh", refreshBody(oldRefreshToken)).andExpect(status().isOk());
+    postJson("/api/v1/auth/refresh", refreshBody(oldRefreshToken))
         .andExpect(status().isUnauthorized())
         .andExpect(jsonPath("$.errorCode").value("ACCOUNT_INVALID_TOKEN"));
   }

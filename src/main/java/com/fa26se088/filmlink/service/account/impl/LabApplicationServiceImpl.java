@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -49,6 +50,7 @@ public class LabApplicationServiceImpl implements LabApplicationService {
   private static final int CODE_RANDOM_LENGTH = 6;
   private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("yyMMdd");
   private static final SecureRandom RANDOM = new SecureRandom();
+  private static final Map<String, Object> DOCUMENTS_FIELD = Map.of("field", "documents");
 
   private final LabRegistrationApplicationRepository applicationRepository;
   private final ServiceTypeRepository serviceTypeRepository;
@@ -65,7 +67,8 @@ public class LabApplicationServiceImpl implements LabApplicationService {
     if (documents == null || documents.isEmpty() || documents.size() > 5) {
       throw new BusinessException(
           ErrorCode.LAB_APPLICATION_DOCUMENT_COUNT_INVALID,
-          "Hồ sơ đăng ký phải đính kèm từ 1 đến 5 tài liệu pháp lý");
+          "Hồ sơ đăng ký phải đính kèm từ 1 đến 5 tài liệu pháp lý",
+          DOCUMENTS_FIELD);
     }
 
     // BR-16: Kiểm tra tính hợp lệ và trạng thái ACTIVE của Master Data
@@ -106,14 +109,15 @@ public class LabApplicationServiceImpl implements LabApplicationService {
           ErrorCode.STORAGE_UNAVAILABLE, "Không thể đọc nội dung file tải lên");
     } catch (RuntimeException e) {
       cleanupBlobs(uploadedKeys);
-      throw e;
+      throw withDocumentsField(e);
     }
 
     if (documentEntities.isEmpty()) {
       cleanupBlobs(uploadedKeys);
       throw new BusinessException(
           ErrorCode.LAB_APPLICATION_DOCUMENT_COUNT_INVALID,
-          "Hồ sơ đăng ký cần ít nhất 1 file tài liệu hợp lệ");
+          "Hồ sơ đăng ký cần ít nhất 1 file tài liệu hợp lệ",
+          DOCUMENTS_FIELD);
     }
 
     // UH-02: Kiểm tra trùng lặp mã số thuế hoặc địa chỉ
@@ -174,6 +178,16 @@ public class LabApplicationServiceImpl implements LabApplicationService {
                         ErrorCode.LAB_APPLICATION_NOT_FOUND,
                         "Không tìm thấy đơn đăng ký với mã " + applicationCode));
     return mapper.toResponse(application, storageClient);
+  }
+
+  /** UC07: lỗi do chính file gửi lên (quá dung lượng, sai loại) thì chỉ rõ trường documents. */
+  private static RuntimeException withDocumentsField(RuntimeException e) {
+    if (e instanceof BusinessException ex
+        && (ex.getErrorCode() == ErrorCode.STORAGE_FILE_TOO_LARGE
+            || ex.getErrorCode() == ErrorCode.STORAGE_FILE_TYPE_NOT_ALLOWED)) {
+      return new BusinessException(ex.getErrorCode(), ex.getMessage(), DOCUMENTS_FIELD);
+    }
+    return e;
   }
 
   private Set<ServiceType> validateServiceTypes(Set<Long> ids) {

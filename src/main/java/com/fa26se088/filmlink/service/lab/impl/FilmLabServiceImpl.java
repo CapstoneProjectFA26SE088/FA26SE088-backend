@@ -54,6 +54,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.event.EventListener;
@@ -497,8 +498,8 @@ public class FilmLabServiceImpl implements FilmLabService {
   }
 
   private static void validateOpeningHours(List<FilmLabOpeningHourRequest> openingHours) {
-    if (openingHours == null || openingHours.size() != DAYS_PER_WEEK) {
-      throw validationError("Giờ mở cửa phải có đủ 7 ngày trong tuần.");
+    if (openingHours == null) {
+      throw openingHoursError("Giờ mở cửa phải có đủ 7 ngày trong tuần.");
     }
     Set<Short> days = new HashSet<>();
     for (FilmLabOpeningHourRequest item : openingHours) {
@@ -506,7 +507,7 @@ public class FilmLabServiceImpl implements FilmLabService {
         throw validationError("Ngày trong tuần phải từ 1 (Thứ Hai) đến 7 (Chủ nhật).");
       }
       if (!days.add(item.dayOfWeek())) {
-        throw validationError("Ngày " + item.dayOfWeek() + " bị khai báo trùng.");
+        throw openingHoursError("Ngày " + item.dayOfWeek() + " bị khai báo trùng.");
       }
       if (Boolean.TRUE.equals(item.closed())) {
         if (item.opensAt() != null || item.closesAt() != null) {
@@ -518,6 +519,21 @@ public class FilmLabServiceImpl implements FilmLabService {
         throw validationError("Ngày " + item.dayOfWeek() + ": giờ mở cửa phải trước giờ đóng cửa.");
       }
     }
+    if (days.size() < DAYS_PER_WEEK) {
+      String missing =
+          IntStream.rangeClosed(1, DAYS_PER_WEEK)
+              .filter(day -> !days.contains((short) day))
+              .mapToObj(day -> "Ngày " + day)
+              .collect(Collectors.joining(", "));
+      throw openingHoursError("Giờ mở cửa phải có đủ 7 ngày trong tuần, còn thiếu: " + missing + ".");
+    }
+  }
+
+  private static BusinessException openingHoursError(String message) {
+    return new BusinessException(
+        ErrorCode.VALIDATION_ERROR,
+        message,
+        Map.of("errors", List.of(new FieldViolation("openingHours", message))));
   }
 
   private static FilmLabOpeningHour newOpeningHour(Long filmLabId, Short dayOfWeek) {

@@ -173,9 +173,26 @@ class FilmReturnIntegrationTest {
             jdbcTemplate.execute(
                 "ALTER TABLE processing_stage_records"
                     + " ENABLE TRIGGER processing_stage_records_append_only");
+            // TC-WF01: sự kiện IPN của đơn ONLINE (append-only).
+            jdbcTemplate.execute(
+                "ALTER TABLE payment_gateway_events"
+                    + " DISABLE TRIGGER payment_gateway_events_append_only");
+            jdbcTemplate.update(
+                "DELETE FROM payment_gateway_events WHERE payment_id IN"
+                    + " (SELECT id FROM payments WHERE service_order_id IN ("
+                    + orderIds
+                    + "))");
+            jdbcTemplate.execute(
+                "ALTER TABLE payment_gateway_events"
+                    + " ENABLE TRIGGER payment_gateway_events_append_only");
           });
       jdbcTemplate.update(
           "DELETE FROM commissions WHERE service_order_id IN (" + orderIds + ")");
+      jdbcTemplate.update(
+          "DELETE FROM payments WHERE service_order_id IN ("
+              + orderIds
+              + ") AND refunded_payment_id IS NOT NULL");
+      jdbcTemplate.update("DELETE FROM payments WHERE service_order_id IN (" + orderIds + ")");
       jdbcTemplate.update("DELETE FROM film_rolls WHERE service_order_id IN (" + orderIds + ")");
       jdbcTemplate.update("DELETE FROM service_orders WHERE film_lab_id = ?", id);
     }
@@ -356,7 +373,7 @@ class FilmReturnIntegrationTest {
    * E2E-PAY-AT-LAB: chạy trọn luồng đơn PAY_AT_LAB qua API, kiểm trạng thái ở mỗi bước. Đơn 2 cuộn
    * 135 C-41, Standard, SELF_DROP_OFF; giá theo bảng giá: 2 × (80.000 gói + 30.000 scan) = 220.000.
    *
-   * <p>{@code TC-WF01} (ONLINE + VNPay IPN) sẽ viết khi contract thanh toán (SPEC-00 §4.5) lên dev.
+   * <p>Luồng ONLINE + IPN: {@code tcWf01_onlineOrderFullFlow}.
    */
   @Test
   @DisplayName("E2E-PAY-AT-LAB create -> accept -> receive -> schedule -> stages -> scans -> return -> CLOSED")
@@ -465,6 +482,126 @@ class FilmReturnIntegrationTest {
         .andExpect(jsonPath("$.totalElements").value(2))
         .andExpect(jsonPath("$.content[0].orderCode").value(orderCode(orderId)))
         .andExpect(jsonPath("$.content[1].orderCode").value(orderCode(orderId)));
+  }
+
+  /**
+   * TC-WF01 (tự động hoá thay cho chạy tay): luồng ONLINE đầy đủ qua API. Đơn 2 cuộn 135 C-41,
+   * Standard, ONLINE, SELF_DROP_OFF → IPN VNPay (cổng giả lập của profile test, gọi đúng endpoint
+   * IPN) → lab nhận đơn → nhận phim → xác nhận lịch → 5 công đoạn tới QC → giao scan → trả phim →
+   * khách xác nhận → {@code CLOSED}; 2 cuộn trong archive; tổng 220.000 = công thức bảng giá; có
+   * commission ONLINE (khấu trừ).
+   */
+  @Test
+  @DisplayName("TC-WF01 ONLINE: tạo đơn -> IPN -> nhận đơn -> nhận phim -> lịch -> công đoạn ->"
+      + " scan -> trả phim -> CLOSED, archive 2 cuộn, 220,000, có commission")
+  void tcWf01_onlineOrderFullFlow() throws Exception {
+    long expectedTotal = 2 * (UNIT_PRICE_VND + SCAN_OPTION_PRICE_VND);
+
+    // 1. Photographer tạo đơn ONLINE → chờ thanh toán, có link thanh toán.
+    String created =
+        createOrderRequest(photographer, 2, "ONLINE")
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.status").value("AWAITING_PAYMENT"))
+            .andExpect(jsonPath("$.estimatedTotalVnd").value(expectedTotal))
+            .andExpect(jsonPath("$.payment.transactionCode", notNullValue()))
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+    long orderId = ((Number) JsonPath.read(created, "$.id")).longValue();
+    String txnRef = JsonPath.read(created, "$.payment.transactionCode");
+    List<Long> rolls = rollIds(orderId);
+
+    // 2. Cổng thanh toán gọi IPN thành công → AWAITING_LAB_CONFIRMATION.
+    mockMvc
+        .perform(
+            get("/api/v1/payments/vnpay/ipn")
+                .param("vnp_TxnRef", txnRef)
+                .param("vnp_Amount", String.valueOf(expectedTotal * 100))
+                .param("vnp_ResponseCode", "00")
+                .param("vnp_TransactionStatus", "00")
+                .param("vnp_TransactionNo", "WF01" + orderId)
+                .param("vnp_BankCode", "NCB")
+                .param("vnp_SecureHash", "mock-signature"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.RspCode").value("00"));
+    assertThat(statusOf(orderId)).isEqualTo("AWAITING_LAB_CONFIRMATION");
+
+    // 3. Lab nhận đơn, nhận phim (chốt giá = số đã trả, không top-up / hoàn).
+    mockMvc
+        .perform(
+            post(LAB_ORDERS_PATH + "/" + orderId + "/accept")
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("AWAITING_FILM"));
+    receiveAll(orderId, 2)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("AWAITING_MACHINE_ASSIGNMENT"))
+        .andExpect(jsonPath("$.finalTotalVnd").value(expectedTotal));
+
+    // 4. Xác nhận lịch, 5. công đoạn tới QC.
+    mockMvc
+        .perform(
+            post(LAB_ORDERS_PATH + "/" + orderId + "/schedule-confirmation")
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("IN_PROCESSING"));
+    for (String stage : NEXT_STAGES) {
+      recordStage(orderId, stage).andExpect(status().isOk());
+    }
+
+    // 6. Scan + link, 7. giao scan.
+    for (Long rollId : rolls) {
+      uploadScans(orderId, rollId, List.of(jpeg(16, 16, 11), jpeg(16, 16, 12)))
+          .andExpect(status().isOk());
+      setLink(orderId, rollId, "https://drive.example.com/wf01-" + rollId)
+          .andExpect(status().isOk());
+    }
+    deliverScans(orderId)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("READY_FOR_HANDOVER"));
+
+    // 8. Trả phim tại lab, 9. khách xác nhận → CLOSED.
+    returnFilm(owner, orderId, false, null, 1)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("DELIVERED"));
+    confirmReceipt(photographer, orderId)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("CLOSED"))
+        .andExpect(jsonPath("$.paymentMethod").value("ONLINE"))
+        .andExpect(jsonPath("$.finalTotalVnd").value(expectedTotal))
+        .andExpect(jsonPath("$.stages", hasSize(6)));
+
+    assertThat(statusOf(orderId)).isEqualTo("CLOSED");
+    Long formula =
+        jdbcTemplate.queryForObject(
+            "SELECT sum(unit_price_vnd + scan_option_price_vnd + push_pull_surcharge_vnd"
+                + " + express_surcharge_vnd) FROM film_rolls"
+                + " WHERE service_order_id = ? AND status = 'RECEIVED'",
+            Long.class,
+            orderId);
+    assertThat(formula).isEqualTo(expectedTotal);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT coalesce(sum(CASE WHEN direction = 'IN' THEN amount_vnd"
+                    + " ELSE -amount_vnd END), 0) FROM payments"
+                    + " WHERE service_order_id = ? AND status = 'SUCCEEDED'",
+                Long.class,
+                orderId))
+        .isEqualTo(expectedTotal);
+
+    Map<String, Object> commission =
+        jdbcTemplate.queryForMap(
+            "SELECT base_amount_vnd, amount_vnd, collection_mode FROM commissions"
+                + " WHERE service_order_id = ? AND kind = 'ORDER'",
+            orderId);
+    assertThat(((Number) commission.get("base_amount_vnd")).longValue()).isEqualTo(expectedTotal);
+    assertThat(((Number) commission.get("amount_vnd")).longValue()).isPositive();
+    assertThat(commission.get("collection_mode")).isEqualTo("DEDUCTED");
+
+    mockMvc
+        .perform(get(ARCHIVE_PATH).header(HttpHeaders.AUTHORIZATION, bearer(photographer)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(2));
   }
 
   // --- Trả phim: lỗi ---
@@ -687,6 +824,11 @@ class FilmReturnIntegrationTest {
 
   /** Đơn PAY_AT_LAB, SELF_DROP_OFF, Standard; mỗi cuộn 135 C-41, Kodak Gold 200, scan M. */
   private ResultActions createOrderRequest(UserAccount account, int rollCount) throws Exception {
+    return createOrderRequest(account, rollCount, "PAY_AT_LAB");
+  }
+
+  private ResultActions createOrderRequest(UserAccount account, int rollCount, String paymentMethod)
+      throws Exception {
     long scanOptionId =
         jdbcTemplate.queryForObject(
             "SELECT id FROM service_package_scan_options WHERE service_package_id = ?",
@@ -708,9 +850,9 @@ class FilmReturnIntegrationTest {
     String body =
         """
         {"idempotencyKey":"%s","filmLabId":%d,"serviceTier":"STANDARD",
-         "filmHandoverMethod":"SELF_DROP_OFF","paymentMethod":"PAY_AT_LAB","rolls":[%s]}
+         "filmHandoverMethod":"SELF_DROP_OFF","paymentMethod":"%s","rolls":[%s]}
         """
-            .formatted(UUID.randomUUID(), labId, String.join(",", rolls));
+            .formatted(UUID.randomUUID(), labId, paymentMethod, String.join(",", rolls));
     return mockMvc.perform(
         post(ORDERS_PATH)
             .header(HttpHeaders.AUTHORIZATION, bearer(account))

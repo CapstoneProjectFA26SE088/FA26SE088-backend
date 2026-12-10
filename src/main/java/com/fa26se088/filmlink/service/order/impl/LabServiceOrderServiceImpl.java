@@ -406,8 +406,10 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
    * <ul>
    *   <li>CR-14: đơn của lab khác → 404. Đọc đơn bằng {@code SELECT ... FOR UPDATE} rồi mới kiểm
    *       trạng thái: chỉ {@code AWAITING_MACHINE_ASSIGNMENT}, khác (kể cả xác nhận lần hai) → 409.
-   *   <li>Gọi lại {@code propose} (công suất có thể đã đổi từ lúc lab xem đề xuất). UH-51: không
-   *       khả thi → 422 {@code ORDER_SCHEDULE_INFEASIBLE} (huỷ + hoàn tiền 100% là Later).
+   *   <li>Gọi lại {@code propose} (công suất có thể đã đổi từ lúc lab xem đề xuất). Không khả thi:
+   *       UH-51 / BR-58 không còn máy tráng hoặc scan ACTIVE tương thích → huỷ do hệ thống ({@code
+   *       NO_COMPATIBLE_MACHINE}, hoàn 100%, audit, báo hai bên), trả 200 với đơn {@code
+   *       CANCELLED}; lý do khác (hết công suất) → 422 {@code ORDER_SCHEDULE_INFEASIBLE}.
    *   <li>BR-60: ngày lab chọn sớm hơn ngày đề xuất → 422 {@code ORDER_PROMISED_DATE_TOO_EARLY};
    *       không gửi ngày = dùng ngày đề xuất.
    *   <li>BR-59: {@code confirm} ghi phân bổ công suất (domain machine); {@code promised_return_at}
@@ -432,12 +434,20 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     CapacityRequest capacityRequest = capacityRequest(order);
     CapacityProposal proposal = capacitySchedulingService.propose(capacityRequest);
     if (!proposal.feasible()) {
+      if (hasNoCompatibleActiveMachine(lab.getId(), capacityRequest.groups())) {
+        // UH-51, BR-58: không còn máy ACTIVE tương thích → huỷ do hệ thống, hoàn 100%.
+        serviceOrderService.cancelBySystem(
+            order.getId(),
+            SystemCancellationReason.NO_COMPATIBLE_MACHINE,
+            proposal.infeasibleReason());
+        // cancelBySystem đọc lại cùng entity đã khoá (cùng persistence context).
+        return toLabResponse(order);
+      }
       throw new BusinessException(
           ErrorCode.ORDER_SCHEDULE_INFEASIBLE,
           "Lab chưa xếp được lịch xử lý cho đơn "
               + order.getOrderCode()
-              + (proposal.infeasibleReason() == null ? "." : ": " + proposal.infeasibleReason())
-              + " Huỷ đơn và hoàn tiền sẽ có ở giai đoạn sau.");
+              + (proposal.infeasibleReason() == null ? "." : ": " + proposal.infeasibleReason()));
     }
     Instant requested = request == null ? null : request.promisedReturnAt();
     Instant chosen = requested == null ? proposal.promisedReturnAt() : requested;
@@ -951,6 +961,16 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
                   Math.ceilDiv(frames, rolls.size()));
             })
         .toList();
+  }
+
+  /** UH-51: có nhóm cuộn không còn máy tráng hoặc máy scan ACTIVE tương thích. */
+  private boolean hasNoCompatibleActiveMachine(Long filmLabId, List<RollGroup> groups) {
+    return capacitySchedulingService
+            .findStageMachineUnavailabilityReason(filmLabId, MachineType.PROCESSOR, groups)
+            .isPresent()
+        || capacitySchedulingService
+            .findStageMachineUnavailabilityReason(filmLabId, MachineType.SCANNER, groups)
+            .isPresent();
   }
 
   /**

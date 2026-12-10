@@ -75,6 +75,13 @@ public class ChatbotServiceImpl implements ChatbotService {
       "Trợ lý tư vấn AI tạm thời không khả dụng. Bạn có thể đọc các bài viết của Photography"
           + " Expert trong mục Expert Article, hoặc hỏi trực tiếp Film Lab để được tư vấn.";
 
+  /** TC-F23-03: mở đầu câu dự phòng khi đã tìm được bài liên quan nhưng LLM lỗi. */
+  static final String FALLBACK_WITH_ARTICLES_INTRO =
+      "Trợ lý tư vấn AI tạm thời không khả dụng. Bạn có thể đọc các bài Expert Article liên quan:";
+
+  /** Đường dẫn trang bài Expert Article phía FE, {@code %d} là {@code expert_articles.id}. */
+  static final String EXPERT_ARTICLE_PATH = "/expert-articles/%d";
+
   static final String REFUSED_ANSWER =
       "Hiện chưa có thông tin về nội dung này trong kho kiến thức của FilmLink. Bạn có thể đọc"
           + " thêm các bài Expert Article hoặc hỏi trực tiếp Film Lab.";
@@ -240,6 +247,7 @@ public class ChatbotServiceImpl implements ChatbotService {
     long start = System.nanoTime();
     Integer embeddingTokens = null;
     List<Long> chunkIds = List.of();
+    List<RetrievedChunk> chunks = List.of();
     try {
       EmbeddingResult embedding = llmClient.embed(List.of(question), embeddingModel);
       embeddingTokens = embedding.promptTokens();
@@ -248,7 +256,7 @@ public class ChatbotServiceImpl implements ChatbotService {
         throw new LlmClientException("Unexpected question embedding shape");
       }
       String queryVector = KnowledgeBaseText.toVectorLiteral(embedding.vectors().getFirst());
-      List<RetrievedChunk> chunks =
+      chunks =
           readTx.execute(
               status ->
                   knowledgeBaseChunkRepository.findNearest(queryVector, RETRIEVAL_LIMIT));
@@ -283,9 +291,29 @@ public class ChatbotServiceImpl implements ChatbotService {
           null);
     } catch (LlmClientException ex) {
       log.warn("Advisory chatbot fell back: {}", ex.getMessage());
-      return Answer.fallback(
-          null, chunkIds, elapsedMs(start), embeddingTokens, null, ex.getMessage());
+      Answer fallback =
+          Answer.fallback(null, chunkIds, elapsedMs(start), embeddingTokens, null, ex.getMessage());
+      if (chunks == null || chunks.isEmpty()) {
+        // Retrieval chưa xong (embedding lỗi) → giữ câu dự phòng chung.
+        return fallback;
+      }
+      return fallback.withText(fallbackWithArticles(citations(chunks, DB_MAX_CITATIONS)));
     }
+  }
+
+  /**
+   * UH-08, TC-F23-03: retrieval đã tìm được bài nhưng LLM lỗi / timeout → câu dự phòng kèm tiêu đề
+   * và đường dẫn của tối đa {@value #DB_MAX_CITATIONS} bài Expert Article (gần câu hỏi nhất trước).
+   */
+  static String fallbackWithArticles(List<ChatbotCitationResponse> articles) {
+    StringBuilder text = new StringBuilder(FALLBACK_WITH_ARTICLES_INTRO);
+    for (ChatbotCitationResponse article : articles) {
+      text.append("\n- ")
+          .append(article.title())
+          .append(": ")
+          .append(EXPERT_ARTICLE_PATH.formatted(article.articleId()));
+    }
+    return text.toString();
   }
 
   /** System prompt kèm ngữ cảnh đánh số theo thứ tự gần câu hỏi nhất. */
@@ -428,6 +456,19 @@ public class ChatbotServiceImpl implements ChatbotService {
       Integer promptTokens,
       Integer completionTokens,
       String errorMessage) {
+
+    Answer withText(String newText) {
+      return new Answer(
+          newText,
+          status,
+          citations,
+          modelName,
+          chunkIds,
+          latencyMs,
+          promptTokens,
+          completionTokens,
+          errorMessage);
+    }
 
     static Answer fallback(
         String modelName,

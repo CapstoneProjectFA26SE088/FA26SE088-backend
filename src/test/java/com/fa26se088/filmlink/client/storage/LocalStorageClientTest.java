@@ -23,6 +23,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -30,6 +31,7 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpStatus;
 
 class LocalStorageClientTest {
 
@@ -124,6 +126,27 @@ class LocalStorageClientTest {
     LocalStorageClient.LocalStoredFile file = open(params);
     assertThat(file.type()).isEqualTo(StorageFileType.PNG);
     assertThat(file.secondsLeft()).isEqualTo(60);
+  }
+
+  /**
+   * TC-NFR-06 (NFR-PRI-02): preview scan đã upload, lấy link ký, mở ngay → được (controller trả
+   * 200); sau 16 phút → {@code STORAGE_LINK_INVALID} (HTTP 403). Kiểm ở {@link LocalStorageClient}
+   * với clock giả để không phải chờ thật; ánh xạ HTTP lấy từ {@link ErrorCode}.
+   */
+  @Test
+  @DisplayName("TC-NFR-06 preview scan signed URL: open at once OK, after 16 min -> 403")
+  void tcNfr06_previewScanSignedUrlExpiresAfter16Minutes() throws Exception {
+    String key = upload(StoragePurpose.PREVIEW_SCAN, "preview.jpg", jpeg(200));
+    Map<String, String> params = queryParams(client.signedUrl(key));
+
+    LocalStorageClient.LocalStoredFile file = open(params);
+    assertThat(file.type()).isEqualTo(StorageFileType.JPEG);
+    assertThat(Files.readAllBytes(file.path())).hasSize(200);
+
+    clock.advance(Duration.ofMinutes(16));
+
+    assertError(() -> open(params), ErrorCode.STORAGE_LINK_INVALID);
+    assertThat(ErrorCode.STORAGE_LINK_INVALID.getHttpStatus()).isEqualTo(HttpStatus.FORBIDDEN);
   }
 
   /** NFR-PRI-02: link hết hạn thì 403, cùng mã với sai chữ ký. */

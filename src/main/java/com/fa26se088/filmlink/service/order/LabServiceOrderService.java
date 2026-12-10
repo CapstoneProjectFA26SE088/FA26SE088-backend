@@ -88,7 +88,8 @@ public interface LabServiceOrderService {
 
   /**
    * UC69, BR-07, BR-60: lab xác nhận ngày hẹn trả → {@code IN_PROCESSING}, ghi công đoạn đầu tiên
-   * {@code RECEIVED}.
+   * {@code RECEIVED}. UH-51: không còn máy ACTIVE tương thích → đơn bị huỷ do hệ thống, hoàn 100%,
+   * trả đơn {@code CANCELLED}.
    *
    * @param request {@code null} hoặc {@code promisedReturnAt = null} = dùng ngày đề xuất
    * @throws com.fa26se088.filmlink.exception.BusinessException {@code ORDER_NOT_FOUND} (404),
