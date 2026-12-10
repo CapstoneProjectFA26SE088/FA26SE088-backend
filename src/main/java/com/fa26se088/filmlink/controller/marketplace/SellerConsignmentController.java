@@ -1,7 +1,9 @@
 package com.fa26se088.filmlink.controller.marketplace;
 
 import com.fa26se088.filmlink.dto.common.PageResponse;
+import com.fa26se088.filmlink.dto.marketplace.request.CounterPriceOfferRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.CreateConsignmentBookingRequest;
+import com.fa26se088.filmlink.dto.marketplace.request.RejectPriceOfferRequest;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentBookingResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemDetailResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemOverviewResponse;
@@ -56,6 +58,27 @@ public class SellerConsignmentController {
   public ResponseEntity<PriceOfferResponse> acceptOffer(
       @PathVariable("id") Long offerId, @AuthenticationPrincipal AuthenticatedAccount seller) {
     return ResponseEntity.ok(listingService.acceptOffer(offerId, seller));
+  }
+
+  /** Người bán phản đề xuất mức giá khác cho Film Lab (UC47, tối đa 3 vòng). */
+  @PostMapping("/offers/{id}/counter")
+  @PreAuthorize("hasRole('PHOTOGRAPHER')")
+  public ResponseEntity<PriceOfferResponse> counterOffer(
+      @PathVariable("id") Long offerId,
+      @Valid @RequestBody CounterPriceOfferRequest request,
+      @AuthenticationPrincipal AuthenticatedAccount seller) {
+    return ResponseEntity.status(HttpStatus.CREATED)
+        .body(listingService.counterOfferBySeller(offerId, request, seller));
+  }
+
+  /** Người bán từ chối đề xuất giá và chấm dứt thương lượng (UH-45). */
+  @PostMapping("/offers/{id}/reject")
+  @PreAuthorize("hasRole('PHOTOGRAPHER')")
+  public ResponseEntity<PriceOfferResponse> rejectOffer(
+      @PathVariable("id") Long offerId,
+      @Valid @RequestBody(required = false) RejectPriceOfferRequest request,
+      @AuthenticationPrincipal AuthenticatedAccount seller) {
+    return ResponseEntity.ok(listingService.rejectOfferBySeller(offerId, request, seller));
   }
 
   @GetMapping("/bookings")

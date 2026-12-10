@@ -1,12 +1,13 @@
 package com.fa26se088.filmlink.service.marketplace;
 
+import com.fa26se088.filmlink.dto.marketplace.request.ConsignmentListingFilter;
+import com.fa26se088.filmlink.dto.marketplace.request.CounterPriceOfferRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.CreatePriceOfferRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.PublishConsignmentListingRequest;
-import com.fa26se088.filmlink.dto.marketplace.request.ConsignmentListingFilter;
+import com.fa26se088.filmlink.dto.marketplace.request.RejectPriceOfferRequest;
+import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentListingDetailResponse;
-import com.fa26se088.filmlink.dto.marketplace.request.ConsignmentListingFilter;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentListingSummaryResponse;
-import com.fa26se088.filmlink.dto.marketplace.request.ConsignmentListingFilter;
 import com.fa26se088.filmlink.dto.marketplace.response.PriceOfferResponse;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import org.springframework.data.domain.Page;
@@ -21,6 +22,28 @@ public interface ConsignmentListingService {
 
   /** Người bán đồng ý đề xuất giá của Lab (UC47, BR-52). */
   PriceOfferResponse acceptOffer(Long offerId, AuthenticatedAccount sellerAccount);
+
+  /** Người bán phản đề xuất mức giá khác cho Lab (UC47, tối đa 3 vòng). */
+  PriceOfferResponse counterOfferBySeller(
+      Long offerId, CounterPriceOfferRequest request, AuthenticatedAccount sellerAccount);
+
+  /** Người bán từ chối đề xuất giá và chấm dứt thương lượng -> AWAITING_COLLECTION (UH-45). */
+  PriceOfferResponse rejectOfferBySeller(
+      Long offerId, RejectPriceOfferRequest request, AuthenticatedAccount sellerAccount);
+
+  /** Lab đồng ý mức giá phản đề xuất của người bán -> READY_TO_LIST (UC47, BR-52). */
+  PriceOfferResponse acceptOfferByLab(Long offerId, AuthenticatedAccount ownerAccount);
+
+  /** Lab gửi đề xuất giá vòng tiếp theo (tối đa vòng 3) phản hồi người bán (UC47). */
+  PriceOfferResponse counterOfferByLab(
+      Long offerId, CreatePriceOfferRequest request, AuthenticatedAccount ownerAccount);
+
+  /** Lab từ chối mức giá phản đề xuất của người bán -> AWAITING_COLLECTION (UH-45). */
+  PriceOfferResponse rejectOfferByLab(
+      Long offerId, RejectPriceOfferRequest request, AuthenticatedAccount ownerAccount);
+
+  /** Lab xác nhận người bán đã tới nhận lại thiết bị từ trạng thái AWAITING_COLLECTION (UH-45). */
+  ConsignmentItemResponse markItemCollected(Long itemId, AuthenticatedAccount ownerAccount);
 
   /** Lab xuất bản tin đăng bán công khai kèm biên bản kiểm định (UC48, BR-51, BR-53). */
   ConsignmentListingDetailResponse publishListing(
