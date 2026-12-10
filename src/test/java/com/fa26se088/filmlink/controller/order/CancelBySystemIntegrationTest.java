@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -16,6 +17,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fa26se088.filmlink.client.storage.FullResolutionLinkVerifier;
 import com.fa26se088.filmlink.client.storage.StorageClient;
+import com.fa26se088.filmlink.dto.machine.CapacityProposal;
 import com.fa26se088.filmlink.entity.account.UserAccount;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
@@ -339,10 +341,95 @@ class CancelBySystemIntegrationTest {
         .notify(eq(owner.getId()), any(), any(), any(), any());
   }
 
+  /**
+   * TC-SM05-10 (UC69, UH-51, BR-58): đơn ONLINE đã trả ở {@code AWAITING_MACHINE_ASSIGNMENT}, mọi
+   * máy của lab chuyển DOWN → lab xác nhận ngày hẹn: đơn {@code CANCELLED} do hệ thống
+   * ({@code NO_COMPATIBLE_MACHINE}), hoàn 100%, audit {@code ORDER_CANCELLED}, báo hai bên.
+   */
+  @Test
+  @DisplayName(
+      "TC-SM05-10 & TC-F12-03 UC69 không còn máy ACTIVE tương thích -> CANCELLED, hoàn 100%, audit + thông báo")
+  void tcSm0510_noCompatibleMachine_cancelsAndRefundsInFull() throws Exception {
+    long orderId = createOrder("ONLINE");
+    markOrderPaid(orderId);
+    mockMvc
+        .perform(
+            post(LAB_ORDERS_PATH + "/" + orderId + "/accept")
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(status().isOk());
+    receiveAll(orderId).andExpect(status().isOk());
+    assertThat(statusOf(orderId)).isEqualTo("AWAITING_MACHINE_ASSIGNMENT");
+    long netPaid = netPaid(orderId);
+    assertThat(netPaid).isPositive();
+    jdbcTemplate.update("UPDATE machines SET status = 'DOWN' WHERE film_lab_id = ?", labId);
+    // Máy fixture không có giờ làm việc nên propose() của domain machine đi nhánh dự phòng (luôn
+    // khả thi); ghi đè bằng kết quả engine trả khi không có máy tương thích (UH-51).
+    doReturn(
+            new CapacityProposal(
+                false,
+                "Không có máy tráng phù hợp đang hoạt động cho quy trình và khổ phim đã chọn.",
+                List.of(),
+                null,
+                null))
+        .when(capacitySchedulingService)
+        .propose(any());
+    clearInvocations(notificationService);
+
+    mockMvc
+        .perform(
+            post(LAB_ORDERS_PATH + "/" + orderId + "/schedule-confirmation")
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("CANCELLED"));
+
+    Map<String, Object> order =
+        jdbcTemplate.queryForMap(
+            "SELECT status, cancelled_by_account_id, cancellation_reason, cancellation_fee_vnd,"
+                + " promised_return_at FROM service_orders WHERE id = ?",
+            orderId);
+    assertThat(order.get("status")).isEqualTo("CANCELLED");
+    assertThat(order.get("cancelled_by_account_id")).isNull();
+    assertThat((String) order.get("cancellation_reason"))
+        .startsWith(SystemCancellationReason.NO_COMPATIBLE_MACHINE.label());
+    assertThat(((Number) order.get("cancellation_fee_vnd")).longValue()).isZero();
+    assertThat(order.get("promised_return_at")).isNull();
+    assertThat(refundAmounts(orderId)).containsExactly(netPaid);
+    assertThat(netPaid(orderId)).isZero();
+    verify(capacitySchedulingService, never()).confirm(any(), any());
+
+    Map<String, Object> audit =
+        jdbcTemplate.queryForMap(
+            "SELECT reason AS note, before_data ->> 'status' AS before_status,"
+                + " after_data ->> 'status' AS after_status,"
+                + " after_data ->> 'refundVnd' AS refund"
+                + " FROM audit_logs WHERE action = 'ORDER_CANCELLED' AND target_id = ?",
+            orderId);
+    assertThat(audit.get("note")).isEqualTo("System: NO_COMPATIBLE_MACHINE");
+    assertThat(audit.get("before_status")).isEqualTo("AWAITING_MACHINE_ASSIGNMENT");
+    assertThat(audit.get("after_status")).isEqualTo("CANCELLED");
+    assertThat(audit.get("refund")).isEqualTo(String.valueOf(netPaid));
+
+    String code = orderCode(orderId);
+    verify(notificationService)
+        .notify(
+            eq(photographer.getId()),
+            eq(NotificationType.ORDER_STATUS),
+            eq("Đơn " + code + " đã bị huỷ"),
+            contains("Số tiền đã thanh toán sẽ được hoàn lại."),
+            any());
+    verify(notificationService)
+        .notify(
+            eq(owner.getId()),
+            eq(NotificationType.ORDER_STATUS),
+            eq("Đơn " + code + " đã bị huỷ"),
+            contains("Hệ thống đã huỷ đơn"),
+            any());
+  }
+
   // --- UC72: khách chọn Huỷ / Chuyển lab khi đổi lịch ---
 
   @Test
-  @DisplayName("TC-SM05-13 khách chọn CANCEL khi đổi lịch thì đơn CANCELLED và hoàn 100%")
+  @DisplayName("TC-SM05-13 & TC-F14-03 khách chọn CANCEL khi đổi lịch thì đơn CANCELLED, hoàn 100%, không phí huỷ")
   void tcSm0513_answerCancel_cancelsAndRefunds() throws Exception {
     long orderId = createPaidOrderInProcessing();
     insertAllocation(orderId);
@@ -363,6 +450,10 @@ class CancelBySystemIntegrationTest {
                 + " — Thay đổi lịch #"
                 + changeId);
     assertThat(refundAmounts(orderId)).containsExactly(netPaid);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT cancellation_fee_vnd FROM service_orders WHERE id = ?", Long.class, orderId))
+        .isZero();
     assertThat(allocationCount(orderId)).isZero();
     assertThat(
             jdbcTemplate.queryForObject(

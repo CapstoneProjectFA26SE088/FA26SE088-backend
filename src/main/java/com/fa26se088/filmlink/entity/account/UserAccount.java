@@ -83,6 +83,9 @@ public class UserAccount extends BaseEntity {
   @Column(name = "is_push_notification_enabled", nullable = false)
   private boolean pushNotificationEnabled = true;
 
+  @Column(name = "must_change_password", nullable = false)
+  private boolean mustChangePassword = false;
+
   @Column(name = "deleted_at")
   private Instant deletedAt;
 }

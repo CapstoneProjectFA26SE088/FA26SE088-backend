@@ -116,6 +116,11 @@ public enum ErrorCode {
   ORDER_PROMISED_DATE_TOO_EARLY(HttpStatus.UNPROCESSABLE_CONTENT, null),
   /** BR-07, UC24: công đoạn ghi không phải công đoạn kế tiếp (nhảy cóc, lùi, lặp, hoặc đã tới QC). */
   ORDER_STAGE_OUT_OF_ORDER(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /**
+   * TC014, TC019, UC20, UC24: lab chưa khai báo máy tương thích hoặc không có máy tráng/scan đang
+   * hoạt động cho đơn hàng / công đoạn yêu cầu.
+   */
+  ORDER_MACHINE_UNAVAILABLE(HttpStatus.UNPROCESSABLE_CONTENT, null),
   /** UC26: cuộn không thuộc đơn, hoặc không ở trạng thái RECEIVED (không lộ cuộn của đơn khác). */
   ORDER_ROLL_NOT_FOUND(HttpStatus.NOT_FOUND, null),
   /** UC20, BR-63: khổ in không còn ACTIVE hoặc Film Lab không có giá in cho khổ đó. */
@@ -205,6 +210,11 @@ public enum ErrorCode {
   /** UC19: session chatbot không tồn tại hoặc của người khác (không lộ session của người khác). */
   AI_CHAT_SESSION_NOT_FOUND(HttpStatus.NOT_FOUND, null),
   /**
+   * B1-12, UC19: tài khoản đã dùng hết hạn mức câu hỏi chatbot trong ngày (giờ Việt Nam), tham số
+   * {@code CHATBOT_DAILY_QUESTION_QUOTA}.
+   */
+  AI_CHATBOT_QUOTA_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "MSG27"),
+  /**
    * UC77, BR-71: mô tả màu mong muốn không nói về màu sắc / cảm giác ảnh (LLM trả {@code relevant =
    * false}); Photographer cần viết lại.
    */
@@ -217,7 +227,16 @@ public enum ErrorCode {
   /** UC76: ảnh giả lập không tồn tại, đã bị job dọn xoá, hoặc của người khác. */
   AI_SIMULATION_NOT_FOUND(HttpStatus.NOT_FOUND, null),
   /** BR-70: ảnh giả lập đã quá 24 giờ; Photographer tạo lại. */
-  AI_SIMULATION_EXPIRED(HttpStatus.GONE, null);
+  AI_SIMULATION_EXPIRED(HttpStatus.GONE, null),
+  /**
+   * UC78, BR-72: ảnh gửi lên đã là dương bản (ảnh thường, ảnh in, slide E-6), không phải âm bản C-41
+   * hay đen trắng.
+   */
+  AI_NOT_A_NEGATIVE(HttpStatus.UNPROCESSABLE_CONTENT, "MSG43"),
+  /** UC78: bản chuyển âm bản không tồn tại, đã bị job dọn xoá, hoặc của người khác. */
+  AI_NEGATIVE_CONVERSION_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** BR-72, BR-70: bản chuyển chưa lưu đã quá 24 giờ (hoặc lưu lại sau 24 giờ); chuyển lại. */
+  AI_NEGATIVE_CONVERSION_EXPIRED(HttpStatus.GONE, null);
 
   private final HttpStatus httpStatus;
   private final String messageCode;

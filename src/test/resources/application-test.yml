@@ -2,11 +2,15 @@
 filmlink:
   db:
     schema: ${DB_TEST_SCHEMA:filmlink_test}
+  # Hai TTL dưới đây cố định để test không phụ thuộc .env của từng máy.
+  jwt:
+    access-token-ttl: PT15M
   # File test ghi vào thư mục tạm, không đụng STORAGE_LOCAL_ROOT của máy dev.
   payment:
     provider: mock
   storage:
     provider: local
+    signed-url-ttl: PT15M
     local:
       root-dir: ${java.io.tmpdir}/filmlink-test-storage
       public-base-url: http://localhost:8080

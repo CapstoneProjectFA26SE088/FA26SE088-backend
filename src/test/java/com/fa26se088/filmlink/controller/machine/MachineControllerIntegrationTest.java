@@ -666,9 +666,14 @@ class MachineControllerIntegrationTest {
             any());
   }
 
+  /**
+   * TC-SM04-03 (UC70): máy ACTIVE, sự cố chưa rõ giờ khắc phục → DOWN, audit {@code
+   * MACHINE_INCIDENT_REPORTED} có before ACTIVE / after DOWN. Không có đơn bị ảnh hưởng nên không
+   * có thông báo (thông báo khách khi đổi lịch: TC-F14-01).
+   */
   @Test
   @DisplayName(
-      "Báo cáo sự cố không xác định thời điểm khắc phục (expectedAvailableAt = null) -> 201 Created, máy chuyển DOWN")
+      "TC-SM04-03: Báo cáo sự cố không xác định thời điểm khắc phục (expectedAvailableAt = null) -> 201 Created, máy ACTIVE chuyển DOWN, ghi audit")
   void reportIncident_withoutExpectedAvailableAt_returns201AndSetsMachineDown() throws Exception {
     String requestBody =
         """
@@ -679,19 +684,198 @@ class MachineControllerIntegrationTest {
         }
         """;
 
-    mockMvc
-        .perform(
-            post(API_PATH + "/" + savedP1Id + "/incidents")
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerToken)
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(requestBody))
-        .andExpect(status().isCreated())
-        .andExpect(jsonPath("$.machineId", is(savedP1Id.intValue())))
-        .andExpect(jsonPath("$.machineStatusAfter", is("DOWN")))
-        .andExpect(jsonPath("$.expectedAvailableAt").value(nullValue()));
+    long incidentId =
+        reportIncident(requestBody)
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.machineId", is(savedP1Id.intValue())))
+            .andExpect(jsonPath("$.machineStatusAfter", is("DOWN")))
+            .andExpect(jsonPath("$.expectedAvailableAt").value(nullValue()))
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8)
+            .transform(this::idOf);
 
     Machine updatedP1 = machineRepository.findById(savedP1Id).orElseThrow();
     assertThat(updatedP1.getStatus()).isEqualTo(MachineStatus.DOWN);
+    assertIncidentAudit(incidentId, "MACHINE_INCIDENT_REPORTED", "ACTIVE", "DOWN");
+  }
+
+  /**
+   * TC-SM04-04 (UC70): máy đang MAINTENANCE (sự cố có giờ khắc phục), sự cố kéo dài chưa rõ giờ xong
+   * → khai báo thêm sự cố không có {@code expectedAvailableAt} → DOWN, audit before MAINTENANCE /
+   * after DOWN. Hệ thống không có thao tác "gia hạn" sự cố riêng; khai báo sự cố mới là cách UC70
+   * hiện có để ghi nhận.
+   */
+  @Test
+  @DisplayName("TC-SM04-04: Máy MAINTENANCE, sự cố kéo dài chưa rõ giờ khắc phục -> DOWN, ghi audit")
+  void tcSm0404_maintenanceIncidentExtendedWithoutEnd_setsDown() throws Exception {
+    reportIncident(
+            """
+            {"cause": "MACHINE_FAILURE", "description": "Thay sensor P1",
+             "unavailableFrom": "2026-11-18T01:00:00Z", "expectedAvailableAt": "2026-11-18T09:00:00Z"}
+            """)
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.machineStatusAfter", is("MAINTENANCE")));
+    assertThat(machineRepository.findById(savedP1Id).orElseThrow().getStatus())
+        .isEqualTo(MachineStatus.MAINTENANCE);
+
+    long incidentId =
+        reportIncident(
+                """
+                {"cause": "MACHINE_FAILURE", "description": "Chưa có linh kiện thay, chưa rõ ngày sửa xong",
+                 "unavailableFrom": "2026-11-18T09:00:00Z"}
+                """)
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.machineStatusAfter", is("DOWN")))
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8)
+            .transform(this::idOf);
+
+    assertThat(machineRepository.findById(savedP1Id).orElseThrow().getStatus())
+        .isEqualTo(MachineStatus.DOWN);
+    assertIncidentAudit(incidentId, "MACHINE_INCIDENT_REPORTED", "MAINTENANCE", "DOWN");
+  }
+
+  /** TC-SM04-07 (UC70): máy DOWN, sự cố được khắc phục → ACTIVE, audit before DOWN / after ACTIVE. */
+  @Test
+  @DisplayName("TC-SM04-07: Máy DOWN, giải quyết sự cố -> ACTIVE, ghi audit MACHINE_INCIDENT_RESOLVED")
+  void tcSm0407_downIncidentResolved_setsActive() throws Exception {
+    long incidentId =
+        reportIncident(
+                """
+                {"cause": "POWER_OUTAGE", "description": "Mất điện chưa rõ giờ có lại",
+                 "unavailableFrom": "2026-11-18T01:00:00Z"}
+                """)
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.machineStatusAfter", is("DOWN")))
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8)
+            .transform(this::idOf);
+
+    mockMvc
+        .perform(
+            post(API_PATH + "/" + savedP1Id + "/incidents/" + incidentId + "/resolve")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerToken))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.resolvedAt", notNullValue()))
+        .andExpect(jsonPath("$.machineStatusAfter", is("ACTIVE")));
+
+    assertThat(machineRepository.findById(savedP1Id).orElseThrow().getStatus())
+        .isEqualTo(MachineStatus.ACTIVE);
+    assertIncidentAudit(incidentId, "MACHINE_INCIDENT_RESOLVED", "DOWN", "ACTIVE");
+  }
+
+  /**
+   * TC-F06-02: trùng mã máy (không phân biệt hoa thường) → 409 {@code MACHINE_CODE_DUPLICATE}, không
+   * tạo máy. TC cần sửa Kết quả mong đợi: 422 → 409.
+   */
+  @Test
+  @DisplayName("TC-F06-02: Tạo máy mã 'p1' khi đã có P1 -> 409 trùng mã (không phân biệt hoa thường)")
+  void tcF0602_duplicateCodeIgnoringCase_returns409() throws Exception {
+    String requestBody =
+        """
+        {
+          "machineCode": "p1",
+          "modelName": "Duplicate P1",
+          "machineType": "PROCESSOR",
+          "capacityPerHour": 26,
+          "filmProcessIds": [%d],
+          "filmFormatIds": [%d],
+          "workingHours": [
+            {"dayOfWeek": 1, "closed": false, "opensAt": "08:00", "closesAt": "16:00"}
+          ]
+        }
+        """
+            .formatted(activeProcessId, activeFormatId);
+
+    mockMvc
+        .perform(
+            post(API_PATH)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(requestBody))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.errorCode", is("MACHINE_CODE_DUPLICATE")));
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM machines WHERE film_lab_id = ? AND lower(machine_code) = 'p1'",
+                Integer.class,
+                labId))
+        .isEqualTo(1);
+  }
+
+  /**
+   * TC-F06-03 (một phần): P1 đang có công suất phân bổ cho đơn mở; đặt công suất 0 → bị từ chối
+   * (400 VALIDATION_ERROR), công suất giữ nguyên. Phần "xoá máy bị từ chối, gợi ý MAINTENANCE"
+   * chưa có code (không có API xoá máy) nên không kiểm ở đây.
+   */
+  @Test
+  @DisplayName("TC-F06-03 (phần capacity 0): P1 có công suất phân bổ cho đơn mở, đặt công suất 0 -> bị từ chối")
+  void tcF0603_capacityZeroRefused() throws Exception {
+    Instant receivedAt = Instant.parse("2026-11-16T03:00:00Z");
+    long orderId = insertInProcessingOrder(receivedAt, receivedAt.plusSeconds(3L * 86400));
+    saveAllocation(orderId, LocalDate.of(2026, 11, 17), ServiceTier.STANDARD, (short) 3, receivedAt);
+
+    String requestBody =
+        """
+        {
+          "modelName": "Noritsu V30",
+          "capacityPerHour": 0,
+          "filmProcessIds": [%d],
+          "filmFormatIds": [%d],
+          "workingHours": [
+            {"dayOfWeek": 1, "closed": false, "opensAt": "08:00", "closesAt": "16:00"}
+          ]
+        }
+        """
+            .formatted(activeProcessId, activeFormatId);
+
+    mockMvc
+        .perform(
+            put(API_PATH + "/" + savedP1Id)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(requestBody))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errorCode", is("VALIDATION_ERROR")))
+        .andExpect(jsonPath("$.errors[0].field", is("capacityPerHour")));
+
+    assertThat(machineRepository.findById(savedP1Id).orElseThrow().getCapacityPerHour())
+        .isEqualTo(26);
+  }
+
+  private org.springframework.test.web.servlet.ResultActions reportIncident(String body)
+      throws Exception {
+    return mockMvc.perform(
+        post(API_PATH + "/" + savedP1Id + "/incidents")
+            .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerToken)
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(body));
+  }
+
+  private long idOf(String json) {
+    try {
+      return objectMapper.readTree(json).get("id").asLong();
+    } catch (Exception e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  private void assertIncidentAudit(
+      long incidentId, String action, String statusBefore, String statusAfter) {
+    var audit =
+        jdbcTemplate.queryForMap(
+            "SELECT actor_account_id, before_data ->> 'machineStatus' AS before_status,"
+                + " after_data ->> 'machineStatus' AS after_status FROM audit_logs"
+                + " WHERE action = ? AND target_type = 'MACHINE_INCIDENT' AND target_id = ?",
+            action,
+            incidentId);
+    assertThat(audit.get("actor_account_id")).isNotNull();
+    assertThat(audit.get("before_status")).isEqualTo(statusBefore);
+    assertThat(audit.get("after_status")).isEqualTo(statusAfter);
   }
 
   @Test

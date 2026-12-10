@@ -39,6 +39,7 @@ import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
 import com.fa26se088.filmlink.entity.audit.enums.AuditTargetType;
 import com.fa26se088.filmlink.entity.delivery.enums.HandoverPoint;
 import com.fa26se088.filmlink.entity.lab.FilmLab;
+import com.fa26se088.filmlink.entity.machine.enums.MachineType;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.entity.order.FilmRoll;
 import com.fa26se088.filmlink.entity.order.FilmRollDamagePhoto;
@@ -68,6 +69,7 @@ import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.delivery.FilmHandoverService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.machine.CapacitySchedulingService;
+import com.fa26se088.filmlink.service.machine.ScheduleChangeService;
 import com.fa26se088.filmlink.service.masterdata.PrintSizeService;
 import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import com.fa26se088.filmlink.service.order.LabServiceOrderService;
@@ -150,6 +152,7 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
   private final FilmHandoverService filmHandoverService;
   private final ProcessingStageRecordRepository processingStageRecordRepository;
   private final CapacitySchedulingService capacitySchedulingService;
+  private final ScheduleChangeService scheduleChangeService;
   private final ArchiveService archiveService;
   private final StorageClient storageClient;
   private final PaymentService paymentService;
@@ -403,8 +406,10 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
    * <ul>
    *   <li>CR-14: đơn của lab khác → 404. Đọc đơn bằng {@code SELECT ... FOR UPDATE} rồi mới kiểm
    *       trạng thái: chỉ {@code AWAITING_MACHINE_ASSIGNMENT}, khác (kể cả xác nhận lần hai) → 409.
-   *   <li>Gọi lại {@code propose} (công suất có thể đã đổi từ lúc lab xem đề xuất). UH-51: không
-   *       khả thi → 422 {@code ORDER_SCHEDULE_INFEASIBLE} (huỷ + hoàn tiền 100% là Later).
+   *   <li>Gọi lại {@code propose} (công suất có thể đã đổi từ lúc lab xem đề xuất). Không khả thi:
+   *       UH-51 / BR-58 không còn máy tráng hoặc scan ACTIVE tương thích → huỷ do hệ thống ({@code
+   *       NO_COMPATIBLE_MACHINE}, hoàn 100%, audit, báo hai bên), trả 200 với đơn {@code
+   *       CANCELLED}; lý do khác (hết công suất) → 422 {@code ORDER_SCHEDULE_INFEASIBLE}.
    *   <li>BR-60: ngày lab chọn sớm hơn ngày đề xuất → 422 {@code ORDER_PROMISED_DATE_TOO_EARLY};
    *       không gửi ngày = dùng ngày đề xuất.
    *   <li>BR-59: {@code confirm} ghi phân bổ công suất (domain machine); {@code promised_return_at}
@@ -429,12 +434,20 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     CapacityRequest capacityRequest = capacityRequest(order);
     CapacityProposal proposal = capacitySchedulingService.propose(capacityRequest);
     if (!proposal.feasible()) {
+      if (hasNoCompatibleActiveMachine(lab.getId(), capacityRequest.groups())) {
+        // UH-51, BR-58: không còn máy ACTIVE tương thích → huỷ do hệ thống, hoàn 100%.
+        serviceOrderService.cancelBySystem(
+            order.getId(),
+            SystemCancellationReason.NO_COMPATIBLE_MACHINE,
+            proposal.infeasibleReason());
+        // cancelBySystem đọc lại cùng entity đã khoá (cùng persistence context).
+        return toLabResponse(order);
+      }
       throw new BusinessException(
           ErrorCode.ORDER_SCHEDULE_INFEASIBLE,
           "Lab chưa xếp được lịch xử lý cho đơn "
               + order.getOrderCode()
-              + (proposal.infeasibleReason() == null ? "." : ": " + proposal.infeasibleReason())
-              + " Huỷ đơn và hoàn tiền sẽ có ở giai đoạn sau.");
+              + (proposal.infeasibleReason() == null ? "." : ": " + proposal.infeasibleReason()));
     }
     Instant requested = request == null ? null : request.promisedReturnAt();
     Instant chosen = requested == null ? proposal.promisedReturnAt() : requested;
@@ -526,6 +539,7 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     }
     ProcessingStage current = currentStage(order.getId());
     requireNextStage(order, current, request.stage());
+    requireActiveMachineForStage(lab.getId(), order.getId(), request.stage());
 
     ProcessingStageRecord record = new ProcessingStageRecord();
     record.setServiceOrderId(order.getId());
@@ -916,9 +930,18 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
    * tròn lên. {@code receivedAt} = thời điểm chốt giá khi nhận phim (UC23).
    */
   private CapacityRequest capacityRequest(ServiceOrder order) {
+    List<RollGroup> groups = receivedRollGroups(order.getId());
+    return new CapacityRequest(
+        order.getId(),
+        order.getFilmLabId(),
+        order.getServiceTier(),
+        order.getPriceLockedAt(),
+        groups);
+  }
+
+  private List<RollGroup> receivedRollGroups(Long orderId) {
     Map<List<Long>, List<FilmRoll>> byGroup = new LinkedHashMap<>();
-    for (FilmRoll roll :
-        filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(order.getId())) {
+    for (FilmRoll roll : filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(orderId)) {
       if (roll.getStatus() == FilmRollStatus.RECEIVED) {
         byGroup
             .computeIfAbsent(
@@ -926,25 +949,60 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
             .add(roll);
       }
     }
-    List<RollGroup> groups =
-        byGroup.entrySet().stream()
-            .map(
-                entry -> {
-                  List<FilmRoll> rolls = entry.getValue();
-                  int frames = rolls.stream().mapToInt(FilmRoll::getExposureCount).sum();
-                  return new RollGroup(
-                      entry.getKey().get(0),
-                      entry.getKey().get(1),
-                      rolls.size(),
-                      Math.ceilDiv(frames, rolls.size()));
-                })
-            .toList();
-    return new CapacityRequest(
-        order.getId(),
-        order.getFilmLabId(),
-        order.getServiceTier(),
-        order.getPriceLockedAt(),
-        groups);
+    return byGroup.entrySet().stream()
+        .map(
+            entry -> {
+              List<FilmRoll> rolls = entry.getValue();
+              int frames = rolls.stream().mapToInt(FilmRoll::getExposureCount).sum();
+              return new RollGroup(
+                  entry.getKey().get(0),
+                  entry.getKey().get(1),
+                  rolls.size(),
+                  Math.ceilDiv(frames, rolls.size()));
+            })
+        .toList();
+  }
+
+  /** UH-51: có nhóm cuộn không còn máy tráng hoặc máy scan ACTIVE tương thích. */
+  private boolean hasNoCompatibleActiveMachine(Long filmLabId, List<RollGroup> groups) {
+    return capacitySchedulingService
+            .findStageMachineUnavailabilityReason(filmLabId, MachineType.PROCESSOR, groups)
+            .isPresent()
+        || capacitySchedulingService
+            .findStageMachineUnavailabilityReason(filmLabId, MachineType.SCANNER, groups)
+            .isPresent();
+  }
+
+  /**
+   * TC019, UC24: chặn ghi công đoạn {@code DEVELOPING} / {@code SCANNING} khi lab không có máy
+   * tráng / scan tương thích đang ở trạng thái {@code ACTIVE}. Các bước {@code WASHING}, {@code
+   * DRYING}, {@code QC} không bị chặn.
+   */
+  private void requireActiveMachineForStage(Long filmLabId, Long orderId, ProcessingStage stage) {
+    MachineType requiredType;
+    if (stage == ProcessingStage.DEVELOPING) {
+      requiredType = MachineType.PROCESSOR;
+    } else if (stage == ProcessingStage.SCANNING) {
+      requiredType = MachineType.SCANNER;
+    } else {
+      return;
+    }
+    List<RollGroup> groups = receivedRollGroups(orderId);
+    capacitySchedulingService
+        .findStageMachineUnavailabilityReason(filmLabId, requiredType, groups)
+        .ifPresent(
+            reason -> {
+              throw new BusinessException(
+                  ErrorCode.ORDER_MACHINE_UNAVAILABLE,
+                  reason,
+                  Map.of(
+                      "field",
+                      "stage",
+                      "stage",
+                      stage.name(),
+                      "requiredMachineType",
+                      requiredType.name()));
+            });
   }
 
   private static ScheduleProposalResponse toProposalResponse(CapacityProposal proposal) {
@@ -1481,6 +1539,7 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
             order.getId()),
         archiveService.getScanStatuses(rolls.stream().map(FilmRoll::getId).toList()),
         loadDamagePhotos(rolls),
+        scheduleChangeService.getByServiceOrderId(order.getId()),
         CancelledOrderFilmReturn.isPending(order, handovers),
         printLineResponses(printLines, rolls),
         OrderPriceCalculator.billablePrintSubtotal(printLines, rolls),

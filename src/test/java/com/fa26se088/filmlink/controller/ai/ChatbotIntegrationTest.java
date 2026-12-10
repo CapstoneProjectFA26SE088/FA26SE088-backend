@@ -33,6 +33,8 @@ import com.jayway.jsonpath.JsonPath;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -239,24 +241,57 @@ class ChatbotIntegrationTest {
 
   /**
    * UH-08: chat lỗi (ví dụ timeout, HTTP 500) → 200, câu dự phòng, FALLBACK kèm error_message.
-   * Trùng nội dung với TC-F23-03 (Later) nên không gắn mã TC.
+   * TC-F23-03: retrieval đã tìm được bài → câu dự phòng kèm tiêu đề + đường dẫn bài Expert Article
+   * (tối đa 3), HTTP 200, không 5xx.
    */
   @Test
+  @DisplayName("TC-F23-03 LLM lỗi -> 200, câu dự phòng kèm tiêu đề + link bài Expert Article, không 5xx")
   void chatFails_returnsFallbackWith200() throws Exception {
-    insertApprovedPortraArticle();
+    long portra = insertApprovedPortraArticle();
     reindex(admin).andExpect(status().isOk());
     when(llmClient.chat(anyList()))
         .thenThrow(new LlmClientException("LLM call /chat/completions returned HTTP 500"));
 
-    ask(photographer, QUESTION, null)
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.fallback").value(true))
-        .andExpect(jsonPath("$.citations", empty()));
+    String body =
+        ask(photographer, QUESTION, null)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.fallback").value(true))
+            .andExpect(jsonPath("$.answer").value(containsString("Expert Article")))
+            .andExpect(jsonPath("$.citations", empty()))
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+
+    String answer = JsonPath.read(body, "$.answer");
+    assertThat(answer)
+        .contains("Push Portra 400 thêm một stop")
+        .contains("/expert-articles/" + portra)
+        .doesNotContain("chưa duyệt");
+    assertThat(answer.lines().filter(line -> line.startsWith("- "))).hasSizeBetween(1, 3);
 
     Map<String, Object> interaction = onlyInteraction(photographer);
     assertThat(interaction.get("status")).isEqualTo("FALLBACK");
     assertThat(interaction.get("is_fallback")).isEqualTo(true);
     assertThat((String) interaction.get("error_message")).contains("HTTP 500");
+  }
+
+  /** TC-F23-03 (nhánh phụ): embedding câu hỏi lỗi → retrieval không xong → giữ câu dự phòng chung. */
+  @Test
+  @DisplayName("TC-F23-03 retrieval lỗi -> 200, giữ câu dự phòng chung, không link bài")
+  void embeddingFails_returnsGenericFallbackWithoutLinks() throws Exception {
+    insertApprovedPortraArticle();
+    reindex(admin).andExpect(status().isOk());
+    when(llmClient.embed(anyList(), anyString()))
+        .thenThrow(new LlmClientException("LLM call /embeddings timed out"));
+
+    ask(photographer, QUESTION, null)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.fallback").value(true))
+        .andExpect(jsonPath("$.answer").value(containsString("mục Expert Article")))
+        .andExpect(jsonPath("$.answer").value(not(containsString("/expert-articles/"))))
+        .andExpect(jsonPath("$.citations", empty()));
+
+    verify(llmClient, never()).chat(anyList());
   }
 
   /** BR-29: Knowledge Base trống → REFUSED, không trích dẫn, không gọi chat. */
@@ -416,6 +451,85 @@ class ChatbotIntegrationTest {
                 Integer.class,
                 other.getId()))
         .isZero();
+  }
+
+  // --- B1-12: hạn mức câu hỏi trong ngày (MSG27) ---
+
+  /**
+   * TC-F23-02 (UC19, B1-12): user đã hỏi đủ hạn mức (30) câu hôm nay theo giờ Việt Nam; hỏi câu
+   * tiếp theo → 429, errorCode AI_CHATBOT_QUOTA_EXCEEDED, messageCode MSG27; không gọi embedding /
+   * LLM và không ghi thêm dòng {@code ai_interactions}.
+   */
+  @Test
+  @DisplayName("TC-F23-02 hỏi câu thứ 31 trong ngày -> 429 MSG27, không gọi LLM")
+  void tcF2302_questionOverDailyQuota_returns429Msg27() throws Exception {
+    int quota = dailyQuota();
+    seedTodayInteractions(photographer, quota);
+
+    ask(photographer, QUESTION, null)
+        .andExpect(status().isTooManyRequests())
+        .andExpect(jsonPath("$.errorCode").value("AI_CHATBOT_QUOTA_EXCEEDED"))
+        .andExpect(jsonPath("$.messageCode").value("MSG27"))
+        .andExpect(jsonPath("$.detail").value(containsString("hết " + quota + " câu hỏi")));
+
+    verify(llmClient, never()).isAvailable();
+    verify(llmClient, never()).embed(anyList(), anyString());
+    verify(llmClient, never()).chat(anyList());
+    assertThat(interactionCount(photographer)).isEqualTo(quota);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM chatbot_sessions WHERE user_account_id = ?",
+                Integer.class,
+                photographer.getId()))
+        .isZero();
+  }
+
+  /** B1-12: đã hỏi quota − 1 câu hôm nay → câu thứ quota (30) vẫn được trả lời. */
+  @Test
+  @DisplayName("B1-12 câu thứ 30 vẫn được trả lời")
+  void b112_lastQuestionWithinQuota_isAnswered() throws Exception {
+    int quota = dailyQuota();
+    seedTodayInteractions(photographer, quota - 1);
+    insertApprovedPortraArticle();
+    reindex(admin).andExpect(status().isOk());
+
+    ask(photographer, QUESTION, null)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.answer").value(CHAT_ANSWER));
+
+    verify(llmClient, times(1)).chat(anyList());
+    assertThat(interactionCount(photographer)).isEqualTo(quota);
+    // Đã dùng đủ hạn mức: câu kế tiếp bị chặn.
+    ask(photographer, QUESTION, null).andExpect(status().isTooManyRequests());
+  }
+
+  /** B1-12: câu hỏi của hôm qua (theo giờ Việt Nam) không bị tính vào hạn mức hôm nay. */
+  @Test
+  @DisplayName("B1-12 câu của hôm qua không bị tính")
+  void b112_yesterdaysQuestions_notCounted() throws Exception {
+    int quota = dailyQuota();
+    Instant startOfTodayVn =
+        LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh"))
+            .atStartOfDay(ZoneId.of("Asia/Ho_Chi_Minh"))
+            .toInstant();
+    seedInteractions(photographer, quota, startOfTodayVn.minusSeconds(60));
+    when(llmClient.isAvailable()).thenReturn(false);
+
+    ask(photographer, QUESTION, null).andExpect(status().isOk());
+
+    assertThat(interactionCount(photographer)).isEqualTo(quota + 1);
+  }
+
+  /** B1-12: user khác đã hết hạn mức không ảnh hưởng tới user này. */
+  @Test
+  @DisplayName("B1-12 user khác không bị ảnh hưởng")
+  void b112_otherUsersQuota_doesNotAffect() throws Exception {
+    UserAccount other = createAccount(UserAccountRole.PHOTOGRAPHER);
+    seedTodayInteractions(other, dailyQuota());
+    when(llmClient.isAvailable()).thenReturn(false);
+
+    ask(other, QUESTION, null).andExpect(status().isTooManyRequests());
+    ask(photographer, QUESTION, null).andExpect(status().isOk());
   }
 
   // --- Validation / phân quyền ---
@@ -615,6 +729,41 @@ class ChatbotIntegrationTest {
         "SELECT sender, content, ai_interaction_id, citations -> 0 ->> 'expertArticleId' AS first_cited"
             + " FROM chatbot_messages WHERE chatbot_session_id = ? ORDER BY created_at, id",
         sessionId);
+  }
+
+  private int dailyQuota() {
+    return Integer.parseInt(
+        jdbcTemplate.queryForObject(
+            "SELECT param_value FROM system_parameters"
+                + " WHERE param_key = 'CHATBOT_DAILY_QUESTION_QUOTA'",
+            String.class));
+  }
+
+  private void seedTodayInteractions(UserAccount account, int count) {
+    seedInteractions(account, count, Instant.now());
+  }
+
+  /** Ghi {@code count} câu hỏi chatbot đã trả lời (SUCCEEDED / FALLBACK xen kẽ) tại {@code at}. */
+  private void seedInteractions(UserAccount account, int count, Instant at) {
+    for (int i = 0; i < count; i++) {
+      boolean fallback = i % 2 == 1;
+      jdbcTemplate.update(
+          "INSERT INTO ai_interactions (user_account_id, feature, status, is_fallback,"
+              + " created_at, updated_at) VALUES (?, 'ADVISORY_CHATBOT', ?, ?, ?, ?)",
+          account.getId(),
+          fallback ? "FALLBACK" : "SUCCEEDED",
+          fallback,
+          Timestamp.from(at),
+          Timestamp.from(at));
+    }
+  }
+
+  private int interactionCount(UserAccount account) {
+    return jdbcTemplate.queryForObject(
+        "SELECT count(*) FROM ai_interactions WHERE user_account_id = ?"
+            + " AND feature = 'ADVISORY_CHATBOT'",
+        Integer.class,
+        account.getId());
   }
 
   private int chunkCount(long articleId) {

@@ -87,6 +87,7 @@ class AuthenticationServiceImplTest {
 
     assertThat(response.tokenType()).isEqualTo("Bearer");
     assertThat(response.expiresIn()).isEqualTo(900);
+    assertThat(response.mustChangePassword()).isFalse();
     assertThat(jwtTokenProvider.parseAccountId(response.accessToken())).isEqualTo(1L);
 
     ArgumentCaptor<RefreshToken> captor = ArgumentCaptor.forClass(RefreshToken.class);
@@ -97,6 +98,19 @@ class AuthenticationServiceImplTest {
         .isBetween(Instant.now().plus(Duration.ofDays(7)).minusSeconds(5), Instant.now().plus(Duration.ofDays(7)));
     // 32 byte ngẫu nhiên → 43 ký tự Base64URL.
     assertThat(response.refreshToken()).hasSize(43);
+  }
+
+  /** TC009: tài khoản có mật khẩu tạm phải nhận cờ mustChangePassword = true khi đăng nhập. */
+  @Test
+  void login_accountMustChangePassword_returnsFlagTrue() {
+    UserAccount account = account(UserAccountStatus.ACTIVE);
+    account.setRole(UserAccountRole.FILM_LAB_OWNER);
+    account.setMustChangePassword(true);
+    when(userAccountRepository.findByEmailForUpdate(EMAIL)).thenReturn(Optional.of(account));
+
+    TokenResponse response = service.login(new LoginRequest(EMAIL, PASSWORD));
+
+    assertThat(response.mustChangePassword()).isTrue();
   }
 
   @Test
@@ -174,6 +188,22 @@ class AuthenticationServiceImplTest {
     assertThat(current.getReplacedBy()).isSameAs(next);
     assertThat(next.getTokenHash()).isEqualTo(sha256Hex(response.refreshToken()));
     assertThat(response.refreshToken()).isNotEqualTo(RAW_REFRESH_TOKEN);
+    assertThat(response.mustChangePassword()).isFalse();
+  }
+
+  /** TC009: refresh token vẫn giữ nguyên cờ mustChangePassword = true nếu chưa đổi mật khẩu. */
+  @Test
+  void refresh_accountMustChangePassword_returnsFlagTrue() {
+    UserAccount owner = account(UserAccountStatus.ACTIVE);
+    owner.setRole(UserAccountRole.FILM_LAB_OWNER);
+    owner.setMustChangePassword(true);
+    RefreshToken current = refreshToken(owner, Instant.now().plusSeconds(60));
+    when(refreshTokenRepository.findByTokenHash(sha256Hex(RAW_REFRESH_TOKEN)))
+        .thenReturn(Optional.of(current));
+
+    TokenResponse response = service.refresh(new RefreshTokenRequest(RAW_REFRESH_TOKEN));
+
+    assertThat(response.mustChangePassword()).isTrue();
   }
 
   @Test

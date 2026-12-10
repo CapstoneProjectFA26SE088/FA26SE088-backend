@@ -1,6 +1,7 @@
 package com.fa26se088.filmlink.controller.lab;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
@@ -207,6 +208,42 @@ class FilmLabControllerIntegrationTest {
         .andExpect(jsonPath("$.errors[0].field").value("openingHours"));
   }
 
+  /**
+   * TC-F04-02: giờ mở cửa thiếu ngày / giờ ngược → 400 VALIDATION_ERROR, câu lỗi nêu rõ ngày sai,
+   * không lưu. TC cần sửa Kết quả mong đợi: 422 → 400.
+   */
+  @Test
+  @DisplayName("TC-F04-02 opening hours with 6 days / reversed hours -> 400 VALIDATION_ERROR naming the day")
+  void tcF0402_invalidOpeningHours_returns400WithDay() throws Exception {
+    StringBuilder sixDays = new StringBuilder("{\"openingHours\":[");
+    for (int day = 1; day <= 6; day++) {
+      sixDays.append(day == 1 ? "" : ",").append(day(day, "08:00", "18:00"));
+    }
+    sixDays.append("]}");
+    mockMvc
+        .perform(
+            put(PATH + "/opening-hours")
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(sixDays.toString()))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"))
+        .andExpect(jsonPath("$.detail", containsString("Ngày 7")));
+
+    mockMvc
+        .perform(openingHours("18:00", "08:00"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"))
+        .andExpect(jsonPath("$.detail", containsString("Ngày 1")));
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM film_lab_opening_hours WHERE film_lab_id = ?",
+                Integer.class,
+                labId))
+        .isZero();
+  }
+
   // --- Ảnh mẫu ---
 
   @Test
@@ -349,6 +386,37 @@ class FilmLabControllerIntegrationTest {
             labId,
             owner.getId());
     assertThat(auditRows).isEqualTo(2);
+  }
+
+  /**
+   * TC-F04-03 (BR-57, CR-14): 1) lab có PROCESSOR ACTIVE nhưng không có SCANNER ACTIVE, có gói
+   * ON_SALE → bật nhận đơn 422 {@code LAB_MACHINES_NOT_READY} (MSG32), cờ không đổi; 2) chủ lab khác
+   * gọi {@code GET /film-labs/me} → chỉ nhận lab của chính mình.
+   */
+  @Test
+  @DisplayName("TC-F04-03 lab without ACTIVE scanner cannot accept orders (MSG32); other owner sees only own lab")
+  void tcF0403_noActiveScannerAndOtherOwnerSeesOwnLab() throws Exception {
+    fixture.insertMachine(labId, "PROCESSOR", "ACTIVE");
+    fixture.insertPackage(labId, "C-41 35mm", "DEVELOPING", "C41", "135", 60_000, "ON_SALE");
+
+    mockMvc
+        .perform(acceptingOrders(true))
+        .andExpect(status().isUnprocessableContent())
+        .andExpect(jsonPath("$.errorCode").value("LAB_MACHINES_NOT_READY"))
+        .andExpect(jsonPath("$.messageCode").value("MSG32"))
+        .andExpect(jsonPath("$.missing[0]").value("MACHINES"));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT is_accepting_orders FROM film_labs WHERE id = ?", Boolean.class, labId))
+        .isFalse();
+
+    UserAccount ownerB = fixture.createAccount(UserAccountRole.FILM_LAB_OWNER);
+    long labB = fixture.createLab(ownerB, "Lab Chủ B");
+    mockMvc
+        .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, bearer(ownerB)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.id").value(labB))
+        .andExpect(jsonPath("$.labName").value("Lab Chủ B"));
   }
 
   /**

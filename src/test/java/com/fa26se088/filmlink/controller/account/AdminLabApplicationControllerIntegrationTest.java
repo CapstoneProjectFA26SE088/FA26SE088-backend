@@ -6,8 +6,10 @@ import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.is;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -27,6 +29,8 @@ import com.fa26se088.filmlink.repository.account.UserAccountRepository;
 import com.fa26se088.filmlink.repository.audit.AuditLogRepository;
 import com.fa26se088.filmlink.repository.lab.FilmLabRepository;
 import com.fa26se088.filmlink.security.JwtTokenProvider;
+import com.jayway.jsonpath.JsonPath;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -41,10 +45,12 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockMultipartHttpServletRequestBuilder;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -388,6 +394,109 @@ class AdminLabApplicationControllerIntegrationTest {
     assertThat(logs.getFirst().getAction()).isEqualTo(AuditAction.LAB_APPLICATION_REJECTED);
 
     verify(emailClient).send(eq("saigon@lab.vn"), anyString(), anyString());
+  }
+
+  /**
+   * TC-SM02-06 (UC08): Admin từ chối đơn đã APPROVED → 409 {@code LAB_APPLICATION_ALREADY_REVIEWED},
+   * đơn vẫn APPROVED, không ghi audit từ chối, không gửi email.
+   */
+  @Test
+  @DisplayName("TC-SM02-06: Admin từ chối đơn đã APPROVED -> 409, trạng thái giữ APPROVED")
+  void tcSm0206_rejectApprovedApplication_returns409() throws Exception {
+    mockMvc
+        .perform(
+            post(API_PATH + "/" + savedApp2Id + "/reject")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """
+                    {"version": 0, "reason": "Từ chối lại đơn đã được duyệt trước đó"}
+                    """))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.errorCode", is("LAB_APPLICATION_ALREADY_REVIEWED")));
+
+    assertThat(applicationRepository.findById(savedApp2Id).orElseThrow().getStatus())
+        .isEqualTo(LabApplicationStatus.APPROVED);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM audit_logs WHERE action = 'LAB_APPLICATION_REJECTED'"
+                    + " AND target_id = ?",
+                Integer.class,
+                savedApp2Id))
+        .isZero();
+    verify(emailClient, never()).send(eq("hanoi@lab.vn"), anyString(), anyString());
+  }
+
+  /**
+   * TC-F02-02 (UC07, UH-02): đã có đơn mã số thuế 0312345678; nộp đơn mới cùng mã số thuế → vẫn
+   * nhận (201), {@code isDuplicateSuspected = true}, và hàng chờ duyệt của Admin hiển thị cờ đó.
+   */
+  @Test
+  @DisplayName("TC-F02-02: Nộp đơn trùng mã số thuế 0312345678 -> được nhận, isDuplicateSuspected = true, Admin thấy cờ trong hàng chờ")
+  void tcF0202_duplicateTaxCode_acceptedAndFlagged() throws Exception {
+    long firstId = submitPublicApplication("TC F0202 Lab Một", "11 Hai Ba Trung");
+    createdApplicationIds.add(firstId);
+
+    String second =
+        mockMvc
+            .perform(publicSubmission("TC F0202 Lab Hai", "22 Le Thanh Ton"))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.status", is("PENDING_REVIEW")))
+            .andExpect(jsonPath("$.isDuplicateSuspected", is(true)))
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+    long secondId = ((Number) JsonPath.read(second, "$.id")).longValue();
+    createdApplicationIds.add(secondId);
+
+    mockMvc
+        .perform(
+            get(API_PATH)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .param("status", "PENDING_REVIEW"))
+        .andExpect(status().isOk())
+        .andExpect(
+            jsonPath("$.content[?(@.id == " + secondId + ")].isDuplicateSuspected", hasItem(true)));
+  }
+
+  private long submitPublicApplication(String labName, String address) throws Exception {
+    String body =
+        mockMvc
+            .perform(publicSubmission(labName, address))
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+    return ((Number) JsonPath.read(body, "$.id")).longValue();
+  }
+
+  private MockMultipartHttpServletRequestBuilder publicSubmission(String labName, String address) {
+    long serviceTypeId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM service_types WHERE status = 'ACTIVE' ORDER BY id LIMIT 1", Long.class);
+    long processId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM film_processes WHERE status = 'ACTIVE' ORDER BY id LIMIT 1", Long.class);
+    long formatId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM film_formats WHERE status = 'ACTIVE' ORDER BY id LIMIT 1", Long.class);
+    String json =
+        """
+        {"labName":"%s","taxCode":"0312345678","addressLine":"%s","district":"Quan 3",
+         "province":"TP Ho Chi Minh","contactEmail":"f0202@filmlink.vn","contactPhone":"0912345678",
+         "serviceTypeIds":[%d],"filmProcessIds":[%d],"filmFormatIds":[%d]}
+        """
+            .formatted(labName, address, serviceTypeId, processId, formatId);
+    return multipart("/api/v1/public/lab-applications")
+        .file(
+            new MockMultipartFile(
+                "data", "", MediaType.APPLICATION_JSON_VALUE, json.getBytes(StandardCharsets.UTF_8)))
+        .file(
+            new MockMultipartFile(
+                "documents",
+                "giay_phep.pdf",
+                "application/pdf",
+                "%PDF-1.4 tc-f02-02".getBytes(StandardCharsets.UTF_8)));
   }
 
   @Test

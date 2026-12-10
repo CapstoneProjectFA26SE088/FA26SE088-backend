@@ -30,6 +30,8 @@ import com.fa26se088.filmlink.service.ai.ChatbotService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -60,6 +62,9 @@ public class ChatbotServiceImpl implements ChatbotService {
   /** {@code ck_chatbot_messages_citations}: DB chặn quá 3 trích dẫn dù tham số đặt cao hơn. */
   static final int DB_MAX_CITATIONS = 3;
 
+  /** B1-12: ngày tính hạn mức câu hỏi theo giờ Việt Nam (JVM chạy UTC). */
+  static final ZoneId VIETNAM_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
   static final int SESSION_TITLE_MAX = 150;
   static final int ERROR_MESSAGE_MAX = 1_000;
 
@@ -69,6 +74,13 @@ public class ChatbotServiceImpl implements ChatbotService {
   static final String FALLBACK_ANSWER =
       "Trợ lý tư vấn AI tạm thời không khả dụng. Bạn có thể đọc các bài viết của Photography"
           + " Expert trong mục Expert Article, hoặc hỏi trực tiếp Film Lab để được tư vấn.";
+
+  /** TC-F23-03: mở đầu câu dự phòng khi đã tìm được bài liên quan nhưng LLM lỗi. */
+  static final String FALLBACK_WITH_ARTICLES_INTRO =
+      "Trợ lý tư vấn AI tạm thời không khả dụng. Bạn có thể đọc các bài Expert Article liên quan:";
+
+  /** Đường dẫn trang bài Expert Article phía FE, {@code %d} là {@code expert_articles.id}. */
+  static final String EXPERT_ARTICLE_PATH = "/expert-articles/%d";
 
   static final String REFUSED_ANSWER =
       "Hiện chưa có thông tin về nội dung này trong kho kiến thức của FilmLink. Bạn có thể đọc"
@@ -153,6 +165,7 @@ public class ChatbotServiceImpl implements ChatbotService {
   // ---------------------------------------------------------------- bước 1: đọc
 
   private Conversation loadConversation(Long accountId, Long sessionId) {
+    checkDailyQuota(accountId);
     int contextTurns = Math.max(0, systemParameterService.getInteger(SystemParameterKey.CHATBOT_CONTEXT_TURNS));
     int maxCitations =
         Math.clamp(
@@ -185,6 +198,26 @@ public class ChatbotServiceImpl implements ChatbotService {
     return new Conversation(sessionId, history, maxCitations, embeddingModel);
   }
 
+  /**
+   * B1-12, UC19 (MSG27): mỗi tài khoản hỏi tối đa {@code CHATBOT_DAILY_QUESTION_QUOTA} câu mỗi ngày
+   * theo giờ Việt Nam. Đếm mọi câu đã gửi (một câu = một dòng {@code ai_interactions} với feature
+   * ADVISORY_CHATBOT, mọi status). Kiểm trước khi gọi embedding / LLM; câu bị từ chối vì hạn mức
+   * không được ghi nên không tự đếm chính nó.
+   */
+  private void checkDailyQuota(Long accountId) {
+    int quota = systemParameterService.getInteger(SystemParameterKey.CHATBOT_DAILY_QUESTION_QUOTA);
+    Instant startOfDay =
+        LocalDate.now(clock.withZone(VIETNAM_ZONE)).atStartOfDay(VIETNAM_ZONE).toInstant();
+    long asked =
+        aiInteractionRepository.countByUserAccountIdAndFeatureAndCreatedAtGreaterThanEqual(
+            accountId, AiFeature.ADVISORY_CHATBOT, startOfDay);
+    if (asked >= quota) {
+      throw new BusinessException(
+          ErrorCode.AI_CHATBOT_QUOTA_EXCEEDED,
+          "Bạn đã dùng hết " + quota + " câu hỏi hôm nay. Vui lòng quay lại vào ngày mai.");
+    }
+  }
+
   private ChatbotSession findOwnSession(Long accountId, Long sessionId) {
     return chatbotSessionRepository
         .findByIdAndUserAccountId(sessionId, accountId)
@@ -214,6 +247,7 @@ public class ChatbotServiceImpl implements ChatbotService {
     long start = System.nanoTime();
     Integer embeddingTokens = null;
     List<Long> chunkIds = List.of();
+    List<RetrievedChunk> chunks = List.of();
     try {
       EmbeddingResult embedding = llmClient.embed(List.of(question), embeddingModel);
       embeddingTokens = embedding.promptTokens();
@@ -222,7 +256,7 @@ public class ChatbotServiceImpl implements ChatbotService {
         throw new LlmClientException("Unexpected question embedding shape");
       }
       String queryVector = KnowledgeBaseText.toVectorLiteral(embedding.vectors().getFirst());
-      List<RetrievedChunk> chunks =
+      chunks =
           readTx.execute(
               status ->
                   knowledgeBaseChunkRepository.findNearest(queryVector, RETRIEVAL_LIMIT));
@@ -257,9 +291,29 @@ public class ChatbotServiceImpl implements ChatbotService {
           null);
     } catch (LlmClientException ex) {
       log.warn("Advisory chatbot fell back: {}", ex.getMessage());
-      return Answer.fallback(
-          null, chunkIds, elapsedMs(start), embeddingTokens, null, ex.getMessage());
+      Answer fallback =
+          Answer.fallback(null, chunkIds, elapsedMs(start), embeddingTokens, null, ex.getMessage());
+      if (chunks == null || chunks.isEmpty()) {
+        // Retrieval chưa xong (embedding lỗi) → giữ câu dự phòng chung.
+        return fallback;
+      }
+      return fallback.withText(fallbackWithArticles(citations(chunks, DB_MAX_CITATIONS)));
     }
+  }
+
+  /**
+   * UH-08, TC-F23-03: retrieval đã tìm được bài nhưng LLM lỗi / timeout → câu dự phòng kèm tiêu đề
+   * và đường dẫn của tối đa {@value #DB_MAX_CITATIONS} bài Expert Article (gần câu hỏi nhất trước).
+   */
+  static String fallbackWithArticles(List<ChatbotCitationResponse> articles) {
+    StringBuilder text = new StringBuilder(FALLBACK_WITH_ARTICLES_INTRO);
+    for (ChatbotCitationResponse article : articles) {
+      text.append("\n- ")
+          .append(article.title())
+          .append(": ")
+          .append(EXPERT_ARTICLE_PATH.formatted(article.articleId()));
+    }
+    return text.toString();
   }
 
   /** System prompt kèm ngữ cảnh đánh số theo thứ tự gần câu hỏi nhất. */
@@ -402,6 +456,19 @@ public class ChatbotServiceImpl implements ChatbotService {
       Integer promptTokens,
       Integer completionTokens,
       String errorMessage) {
+
+    Answer withText(String newText) {
+      return new Answer(
+          newText,
+          status,
+          citations,
+          modelName,
+          chunkIds,
+          latencyMs,
+          promptTokens,
+          completionTokens,
+          errorMessage);
+    }
 
     static Answer fallback(
         String modelName,

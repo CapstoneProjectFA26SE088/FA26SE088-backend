@@ -284,7 +284,8 @@ public class AuthenticationServiceImpl implements AuthenticationService {
             accessToken,
             rawRefreshToken,
             TOKEN_TYPE,
-            jwtTokenProvider.getAccessTokenTtl().toSeconds());
+            jwtTokenProvider.getAccessTokenTtl().toSeconds(),
+            account.isMustChangePassword());
     return new IssuedTokens(refreshToken, response);
   }
 

@@ -1,6 +1,7 @@
 package com.fa26se088.filmlink.dto.order.response;
 
 import com.fa26se088.filmlink.dto.delivery.response.FilmHandoverResponse;
+import com.fa26se088.filmlink.dto.machine.response.OrderScheduleChangeResponse;
 import com.fa26se088.filmlink.entity.machine.enums.ServiceTier;
 import com.fa26se088.filmlink.entity.order.enums.FilmHandoverMethod;
 import com.fa26se088.filmlink.entity.order.enums.PaymentMethod;
@@ -65,6 +66,7 @@ public record LabServiceOrderResponse(
     List<FilmRollResponse> rolls,
     List<FilmHandoverResponse> handovers,
     List<ProcessingStageRecordResponse> stages,
+    List<OrderScheduleChangeResponse> scheduleChanges,
     Instant createdAt,
     boolean filmReturnPending,
     List<OrderPrintLineResponse> printLines,

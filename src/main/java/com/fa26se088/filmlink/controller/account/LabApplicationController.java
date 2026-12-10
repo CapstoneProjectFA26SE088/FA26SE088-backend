@@ -15,6 +15,7 @@ import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validation;
 import jakarta.validation.Validator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -67,8 +68,11 @@ public class LabApplicationController {
 
     Set<ConstraintViolation<SubmitLabApplicationRequest>> violations = validator.validate(request);
     if (!violations.isEmpty()) {
-      String firstError = violations.iterator().next().getMessage();
-      throw new BusinessException(ErrorCode.VALIDATION_ERROR, firstError);
+      ConstraintViolation<SubmitLabApplicationRequest> first = violations.iterator().next();
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR,
+          first.getMessage(),
+          Map.of("field", first.getPropertyPath().toString()));
     }
 
     return labApplicationService.submitApplication(request, documents);

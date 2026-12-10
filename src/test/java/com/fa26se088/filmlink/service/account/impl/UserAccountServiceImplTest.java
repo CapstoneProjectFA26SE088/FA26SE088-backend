@@ -479,6 +479,19 @@ class UserAccountServiceImplTest {
                         && entry.after() == null));
   }
 
+  @Test
+  void changePassword_accountMustChangePassword_clearsFlag() {
+    UserAccount account = activeAccount("TempPass123!");
+    account.setRole(UserAccountRole.FILM_LAB_OWNER);
+    account.setMustChangePassword(true);
+    when(userAccountRepository.findById(1L)).thenReturn(Optional.of(account));
+
+    service.changePassword(1L, new ChangePasswordRequest("TempPass123!", "NewSecret456"));
+
+    assertThat(account.isMustChangePassword()).isFalse();
+    verify(userAccountRepository).saveAndFlush(account);
+  }
+
   // --- getNotificationPreference (UC04, R4) ---
 
   @Test
@@ -865,6 +878,20 @@ class UserAccountServiceImplTest {
   }
 
   @Test
+  void resetPassword_accountMustChangePassword_clearsFlag() {
+    UserAccount account = activeAccount("TempPass123!");
+    account.setRole(UserAccountRole.FILM_LAB_OWNER);
+    account.setMustChangePassword(true);
+    when(jwtTokenProvider.parsePasswordResetToken("valid-token")).thenReturn(1L);
+    when(userAccountRepository.findById(1L)).thenReturn(Optional.of(account));
+
+    service.resetPassword(new ResetPasswordRequest("valid-token", "newPassword456"));
+
+    assertThat(account.isMustChangePassword()).isFalse();
+    verify(userAccountRepository).saveAndFlush(account);
+  }
+
+  @Test
   void resetPassword_sameAsOldPassword_throws() {
     UserAccount account = activeAccount("currentSecret123");
     when(jwtTokenProvider.parsePasswordResetToken("valid-token")).thenReturn(1L);
@@ -925,6 +952,19 @@ class UserAccountServiceImplTest {
     assertThat(response).isNotNull();
     assertThat(response.id()).isEqualTo(1L);
     assertThat(response.email()).isEqualTo(EMAIL);
+    assertThat(response.mustChangePassword()).isFalse();
+  }
+
+  @Test
+  void getAccountById_bySelf_exposesMustChangePasswordTrue() {
+    UserAccount account = activeAccount("TempPass123!");
+    account.setRole(UserAccountRole.FILM_LAB_OWNER);
+    account.setMustChangePassword(true);
+    when(userAccountRepository.findById(1L)).thenReturn(Optional.of(account));
+
+    UserAccountResponse response = service.getAccountById(1L, selfAuth);
+
+    assertThat(response.mustChangePassword()).isTrue();
   }
 
   @Test

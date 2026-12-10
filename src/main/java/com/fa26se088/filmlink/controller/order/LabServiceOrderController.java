@@ -150,7 +150,8 @@ public class LabServiceOrderController {
       summary = "Xác nhận ngày hẹn trả: AWAITING_MACHINE_ASSIGNMENT → IN_PROCESSING",
       description =
           "UC69, BR-07, BR-60. Body tuỳ chọn; không gửi promisedReturnAt = dùng ngày đề xuất. Ngày"
-              + " sớm hơn đề xuất → 422 ORDER_PROMISED_DATE_TOO_EARLY; lab không xếp được lịch →"
+              + " sớm hơn đề xuất → 422 ORDER_PROMISED_DATE_TOO_EARLY; không còn máy ACTIVE tương thích"
+              + " (UH-51) → 200, đơn CANCELLED và hoàn 100%; hết công suất →"
               + " 422 ORDER_SCHEDULE_INFEASIBLE; sai trạng thái → 409 ORDER_STATUS_CONFLICT.")
   public LabServiceOrderResponse confirmSchedule(
       @AuthenticationPrincipal AuthenticatedAccount account,

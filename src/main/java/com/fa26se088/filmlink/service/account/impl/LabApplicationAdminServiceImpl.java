@@ -141,6 +141,7 @@ public class LabApplicationAdminServiceImpl implements LabApplicationAdminServic
     ownerAccount.setStatus(UserAccountStatus.ACTIVE);
     ownerAccount.setEmailVerifiedAt(now);
     ownerAccount.setTermsAcceptedAt(now);
+    ownerAccount.setMustChangePassword(true);
 
     try {
       ownerAccount = userAccountRepository.saveAndFlush(ownerAccount);

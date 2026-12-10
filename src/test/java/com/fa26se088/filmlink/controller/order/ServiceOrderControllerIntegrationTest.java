@@ -13,6 +13,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -219,6 +220,7 @@ class ServiceOrderControllerIntegrationTest {
 
   /** NFR-REL-02: gửi lại cùng idempotencyKey → 200, đúng đơn cũ, không tạo thêm. */
   @Test
+  @DisplayName("TC-F08-03 POST lại cùng idempotency key: trả đúng đơn cũ, không tạo đơn thứ hai")
   void sameIdempotencyKey_returnsExistingOrder() throws Exception {
     String body = orderJson(UUID.randomUUID(), "ONLINE", "SELF_DROP_OFF", "STANDARD", rolls(2));
     long firstId = idOf(createOrder(body).andExpect(status().isCreated()));
@@ -239,15 +241,19 @@ class ServiceOrderControllerIntegrationTest {
         .andExpect(jsonPath("$.errors[0].field").value("idempotencyKey"));
   }
 
+  /** UC20: tối đa 20 cuộn mỗi đơn ({@code @Size(max = 20)} của {@code rolls}). */
   @Test
+  @DisplayName("TC-F08-03 đơn 21 cuộn bị từ chối 400, không tạo đơn")
   void twentyOneRolls_returns400() throws Exception {
     createOrder(orderJson(UUID.randomUUID(), "ONLINE", "SELF_DROP_OFF", "STANDARD", rolls(21)))
         .andExpect(status().isBadRequest())
         .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"))
         .andExpect(jsonPath("$.errors[0].field").value("rolls"));
+    assertThat(orderCountOfLab()).isZero();
   }
 
   @Test
+  @DisplayName("TC-F08-03 lab không nhận đơn: tạo đơn bị từ chối 422 ORDER_LAB_NOT_ACCEPTING")
   void labNotAccepting_returns422() throws Exception {
     fixture.setAcceptingOrders(labId, false);
 
@@ -442,6 +448,53 @@ class ServiceOrderControllerIntegrationTest {
     assertThat(saved.get("status")).isEqualTo("DECLARED");
   }
 
+  /**
+   * TC-F05-02 (UC13, Report 4 §3.5): đơn O1 tạo khi gói giá 60.000; chủ lab đổi giá gói thành 70.000
+   * qua API bảng giá → báo giá đơn mới ra 70.000, cuộn của O1 vẫn giữ 60.000.
+   */
+  @Test
+  @DisplayName("TC-F05-02 package price 60,000 -> 70,000: new quote 70,000, O1 roll snapshot stays 60,000")
+  void tcF0502_priceChangeAffectsNewOrdersOnly() throws Exception {
+    String roll = "[" + rollJson(packageId, scanLId, format135Id, 0) + "]";
+    long o1 =
+        idOf(
+            createOrder(orderJson(UUID.randomUUID(), "PAY_AT_LAB", "SELF_DROP_OFF", "STANDARD", roll))
+                .andExpect(status().isCreated()));
+
+    String packageBody =
+        """
+        {"packageName":"C-41 35mm","serviceTypeId":%d,"filmProcessId":%d,"filmFormatId":%d,
+         "priceVnd":70000,"turnaroundDays":5,"pushPullAvailable":false,
+         "scanOptions":[{"resolutionLabel":"L","priceVnd":50000}]}
+        """
+            .formatted(
+                fixture.catalogId("service_types", "DEVELOPING"),
+                fixture.catalogId("film_processes", "C41"),
+                format135Id);
+    mockMvc
+        .perform(
+            put("/api/v1/film-labs/me/packages/" + packageId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(packageBody))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.priceVnd").value(70_000));
+
+    mockMvc
+        .perform(
+            post(QUOTE_PATH)
+                .header(HttpHeaders.AUTHORIZATION, bearer(photographer))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(orderJson(UUID.randomUUID(), "PAY_AT_LAB", "SELF_DROP_OFF", "STANDARD", roll)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.rolls[0].unitPriceVnd").value(70_000));
+
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT unit_price_vnd FROM film_rolls WHERE service_order_id = ?", Long.class, o1))
+        .isEqualTo(60_000L);
+  }
+
   // --- Quyền ---
 
   @Test
@@ -466,6 +519,60 @@ class ServiceOrderControllerIntegrationTest {
             .content(orderJson(null, "ONLINE", "SELF_DROP_OFF", "STANDARD", rolls(1))))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.estimatedTotalVnd").value(110_000));
+  }
+
+  @Test
+  @DisplayName(
+      "TC014: Lab chỉ khai báo máy tráng C-41 (135) & scan (135) -> chặn đặt đơn gói B&W 422"
+          + " ORDER_MACHINE_UNAVAILABLE, vẫn cho đặt gói C-41")
+  void tc014_createOrder_whenLabOnlyDeclaresOtherMachine_returns422() throws Exception {
+    long c41Id = fixture.catalogId("film_processes", "C41");
+    long processorId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM machines WHERE film_lab_id = ? AND machine_type = 'PROCESSOR' LIMIT 1",
+            Long.class,
+            labId);
+    long scannerId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM machines WHERE film_lab_id = ? AND machine_type = 'SCANNER' LIMIT 1",
+            Long.class,
+            labId);
+
+    jdbcTemplate.update(
+        "INSERT INTO machine_film_processes (machine_id, film_process_id) VALUES (?, ?)",
+        processorId,
+        c41Id);
+    jdbcTemplate.update(
+        "INSERT INTO machine_film_formats (machine_id, film_format_id) VALUES (?, ?)",
+        processorId,
+        format135Id);
+    jdbcTemplate.update(
+        "INSERT INTO machine_film_formats (machine_id, film_format_id) VALUES (?, ?)",
+        scannerId,
+        format135Id);
+
+    long bwPackageId =
+        fixture.insertPackage(labId, "B&W 35mm", "DEVELOPING", "BW", "135", 70_000, "ON_SALE");
+    fixture.insertScanOption(bwPackageId, "M", 30_000);
+    long bwScanId = scanOptionId(bwPackageId, "M");
+
+    String bwOrderBody =
+        orderJson(
+            UUID.randomUUID(),
+            "PAY_AT_LAB",
+            "SELF_DROP_OFF",
+            "STANDARD",
+            "[" + rollJson(bwPackageId, bwScanId, format135Id, 0) + "]");
+
+    createOrder(bwOrderBody)
+        .andExpect(status().isUnprocessableContent())
+        .andExpect(jsonPath("$.errorCode").value("ORDER_MACHINE_UNAVAILABLE"));
+    assertThat(orderCountOfLab()).isZero();
+
+    String c41OrderBody =
+        orderJson(UUID.randomUUID(), "PAY_AT_LAB", "SELF_DROP_OFF", "STANDARD", rolls(1));
+    createOrder(c41OrderBody).andExpect(status().isCreated());
+    assertThat(orderCountOfLab()).isEqualTo(1);
   }
 
   // --- helpers ---

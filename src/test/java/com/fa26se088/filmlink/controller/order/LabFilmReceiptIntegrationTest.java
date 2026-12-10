@@ -1,6 +1,7 @@
 package com.fa26se088.filmlink.controller.order;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.notNullValue;
@@ -37,9 +38,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -50,6 +53,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockMultipartHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 
 /**
  * {@code POST /api/v1/lab/orders/{id}/receipt} trên DB thật (schema test): Film Lab Owner xác nhận
@@ -81,6 +86,10 @@ class LabFilmReceiptIntegrationTest {
   @Autowired private ApplicationEventPublisher eventPublisher;
   @Autowired private TransactionTemplate transactionTemplate;
   @Autowired private StorageClient storageClient;
+
+  @Autowired
+  @Qualifier("requestMappingHandlerMapping")
+  private RequestMappingHandlerMapping requestMappingHandlerMapping;
 
   @MockitoBean private NotificationService notificationService;
 
@@ -229,6 +238,72 @@ class LabFilmReceiptIntegrationTest {
     assertThat(audit.get("after_status")).isEqualTo("AWAITING_MACHINE_ASSIGNMENT");
     assertThat(audit.get("final_total")).isEqualTo("220000");
     assertThat(audit.get("received")).isEqualTo("2");
+  }
+
+  /**
+   * TC-F10-03 (BR-25, NFR-DAT-03): dòng bàn giao đã ghi không sửa / xoá được. SQL {@code UPDATE} /
+   * {@code DELETE} trên {@code film_handovers} và {@code film_handover_photos} bị trigger {@code
+   * trg_append_only} từ chối; API không có endpoint PUT / PATCH / DELETE nào cho bàn giao phim.
+   */
+  @Test
+  @DisplayName("TC-F10-03 sửa / xoá bàn giao phim bị từ chối: trigger append-only, API không có"
+      + " endpoint sửa")
+  void tcF1003_handoverRowsAreAppendOnly() throws Exception {
+    long orderId = createAcceptedOrder(1);
+    receipt(owner, orderId, rollsJson(rollIds(orderId), true), "Nguyên seal", png("a"))
+        .andExpect(status().isOk());
+    Map<String, Object> before =
+        jdbcTemplate.queryForMap(
+            "SELECT id, roll_count, note FROM film_handovers WHERE service_order_id = ?", orderId);
+    long handoverId = ((Number) before.get("id")).longValue();
+
+    assertAppendOnly(
+        "UPDATE film_handovers SET note = 'sửa', roll_count = 0 WHERE id = ?",
+        handoverId,
+        "film_handovers is append-only: UPDATE");
+    assertAppendOnly(
+        "DELETE FROM film_handovers WHERE id = ?", handoverId, "film_handovers is append-only");
+    assertAppendOnly(
+        "UPDATE film_handover_photos SET display_order = 9 WHERE film_handover_id = ?",
+        handoverId,
+        "film_handover_photos is append-only: UPDATE");
+    assertAppendOnly(
+        "DELETE FROM film_handover_photos WHERE film_handover_id = ?",
+        handoverId,
+        "film_handover_photos is append-only");
+
+    assertThat(
+            jdbcTemplate.queryForMap(
+                "SELECT id, roll_count, note FROM film_handovers WHERE id = ?", handoverId))
+        .isEqualTo(before);
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM film_handover_photos WHERE film_handover_id = ?",
+                Integer.class,
+                handoverId))
+        .isEqualTo(1);
+
+    // API: không có handler PUT / PATCH / DELETE nào trên đường dẫn bàn giao phim.
+    List<String> mutatingHandoverEndpoints =
+        requestMappingHandlerMapping.getHandlerMethods().keySet().stream()
+            .filter(
+                info ->
+                    info.getMethodsCondition().getMethods().stream()
+                        .anyMatch(
+                            m ->
+                                m == RequestMethod.PUT
+                                    || m == RequestMethod.PATCH
+                                    || m == RequestMethod.DELETE))
+            .flatMap(info -> info.getPatternValues().stream())
+            .filter(path -> path.contains("handover") && !path.contains("consignment"))
+            .toList();
+    assertThat(mutatingHandoverEndpoints).isEmpty();
+  }
+
+  private void assertAppendOnly(String sql, long handoverId, String expectedMessage) {
+    assertThatThrownBy(() -> jdbcTemplate.update(sql, handoverId))
+        .isInstanceOf(DataAccessException.class)
+        .hasMessageContaining(expectedMessage);
   }
 
   /** TC-SM05-07 (UC23): lab xác nhận nhận phim, đếm cuộn, chốt giá → AWAITING_MACHINE_ASSIGNMENT. */

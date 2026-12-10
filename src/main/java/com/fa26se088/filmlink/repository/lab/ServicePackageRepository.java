@@ -53,4 +53,11 @@ public interface ServicePackageRepository extends JpaRepository<ServicePackage, 
   /** UC05: bảng giá công khai của lab: các gói đang bán, rẻ nhất trước. */
   List<ServicePackage> findByFilmLabIdAndStatusOrderByPriceVndAscIdAsc(
       Long filmLabId, ServicePackageStatus status);
+
+  /**
+   * UC17 (so sánh), UC18 (ứng viên gợi ý): gói theo trạng thái của nhiều lab trong một query, tránh
+   * N+1 khi gom khổ / quy trình / giá thấp nhất của từng lab.
+   */
+  List<ServicePackage> findByFilmLabIdInAndStatus(
+      Collection<Long> filmLabIds, ServicePackageStatus status);
 }
