@@ -5,10 +5,12 @@ import com.fa26se088.filmlink.dto.marketplace.request.CreatePriceOfferRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.PublishConsignmentListingRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.RecordConditionReportRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.RecordConsignmentHandoverRequest;
+import com.fa26se088.filmlink.dto.marketplace.request.RejectPriceOfferRequest;
 import com.fa26se088.filmlink.dto.marketplace.response.ConditionReportResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentBookingResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemDetailResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemOverviewResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentListingDetailResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentSaleResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.LabBookingSummaryResponse;
@@ -91,6 +93,43 @@ public class LabConsignmentController {
       @AuthenticationPrincipal AuthenticatedAccount owner) {
     return ResponseEntity.status(HttpStatus.CREATED)
         .body(listingService.createInitialOffer(itemId, request, owner));
+  }
+
+  /** Film Lab đồng ý mức giá phản đề xuất của người bán (UC47, BR-52). */
+  @PostMapping("/offers/{id}/accept")
+  @PreAuthorize("hasRole('FILM_LAB_OWNER')")
+  public ResponseEntity<PriceOfferResponse> acceptOffer(
+      @PathVariable("id") Long offerId, @AuthenticationPrincipal AuthenticatedAccount owner) {
+    return ResponseEntity.ok(listingService.acceptOfferByLab(offerId, owner));
+  }
+
+  /** Film Lab gửi đề xuất giá vòng tiếp theo (tối đa vòng 3) phản hồi người bán (UC47). */
+  @PostMapping("/offers/{id}/counter")
+  @PreAuthorize("hasRole('FILM_LAB_OWNER')")
+  public ResponseEntity<PriceOfferResponse> counterOffer(
+      @PathVariable("id") Long offerId,
+      @Valid @RequestBody CreatePriceOfferRequest request,
+      @AuthenticationPrincipal AuthenticatedAccount owner) {
+    return ResponseEntity.status(HttpStatus.CREATED)
+        .body(listingService.counterOfferByLab(offerId, request, owner));
+  }
+
+  /** Film Lab từ chối mức giá phản đề xuất của người bán -> AWAITING_COLLECTION (UH-45). */
+  @PostMapping("/offers/{id}/reject")
+  @PreAuthorize("hasRole('FILM_LAB_OWNER')")
+  public ResponseEntity<PriceOfferResponse> rejectOffer(
+      @PathVariable("id") Long offerId,
+      @Valid @RequestBody(required = false) RejectPriceOfferRequest request,
+      @AuthenticationPrincipal AuthenticatedAccount owner) {
+    return ResponseEntity.ok(listingService.rejectOfferByLab(offerId, request, owner));
+  }
+
+  /** Film Lab xác nhận người bán đã tới nhận lại thiết bị từ AWAITING_COLLECTION (UH-45). */
+  @PostMapping("/items/{id}/collect")
+  @PreAuthorize("hasRole('FILM_LAB_OWNER')")
+  public ResponseEntity<ConsignmentItemResponse> markItemCollected(
+      @PathVariable("id") Long itemId, @AuthenticationPrincipal AuthenticatedAccount owner) {
+    return ResponseEntity.ok(listingService.markItemCollected(itemId, owner));
   }
 
   /** Xuất bản tin đăng bán công khai cho thiết bị đã thống nhất giá với người bán. */

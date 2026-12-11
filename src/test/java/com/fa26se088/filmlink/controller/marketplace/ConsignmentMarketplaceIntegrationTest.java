@@ -1047,6 +1047,321 @@ class ConsignmentMarketplaceIntegrationTest {
     return itemId;
   }
 
+  @Test
+  @DisplayName(
+      "TC-UC47-01 Seller counters Lab Round 1 offer then Lab accepts -> NEGOTIATING -> READY_TO_LIST")
+  void tcUc4701_sellerCountersThenLabAccepts_reachesReadyToList() throws Exception {
+    long itemId = createInspectedItem();
+    String labOfferJson =
+        offerPrice(itemId, 3_000_000L)
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+    long labOfferId = ((Number) JsonPath.read(labOfferJson, "$.id")).longValue();
+
+    // Seller phản đề xuất 3,300,000 VND
+    String sellerCounterJson =
+        mockMvc
+            .perform(
+                post("/api/v1/consignments/offers/" + labOfferId + "/counter")
+                    .header(HttpHeaders.AUTHORIZATION, bearer(seller))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(
+                        """
+                        {
+                          "priceVnd": 3300000,
+                          "justification": "Máy mới bảo dưỡng cơ tốc, mong muốn giá 3.3 triệu."
+                        }
+                        """))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.roundNumber").value(1))
+            .andExpect(jsonPath("$.offeredByParty").value("SELLER"))
+            .andExpect(jsonPath("$.priceVnd").value(3_300_000))
+            .andExpect(jsonPath("$.status").value("PENDING"))
+            .andExpect(jsonPath("$.itemStatus").value("NEGOTIATING"))
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+    long sellerOfferId = ((Number) JsonPath.read(sellerCounterJson, "$.id")).longValue();
+
+    // Lab chấp nhận mức giá phản đề xuất của Seller -> READY_TO_LIST
+    mockMvc
+        .perform(
+            post("/api/v1/lab/consignments/offers/" + sellerOfferId + "/accept")
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("ACCEPTED"))
+        .andExpect(jsonPath("$.itemStatus").value("READY_TO_LIST"));
+
+    // GET chi tiết trả đầy đủ 2 offer và conditionReport
+    mockMvc
+        .perform(
+            get("/api/v1/consignments/items/" + itemId)
+                .header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.item.status").value("READY_TO_LIST"))
+        .andExpect(jsonPath("$.item.agreedPriceVnd").value(3_300_000))
+        .andExpect(jsonPath("$.offers", hasSize(2)))
+        .andExpect(jsonPath("$.offers[0].status").value("COUNTERED"))
+        .andExpect(jsonPath("$.offers[1].status").value("ACCEPTED"))
+        .andExpect(jsonPath("$.conditionReport.overallGrade").value("B"));
+  }
+
+  @Test
+  @DisplayName(
+      "TC-UC47-02 Seller rejects Lab offer -> AWAITING_COLLECTION (NEGOTIATION_FAILED) -> Lab marks COLLECTED")
+  void tcUc4702_sellerRejectsOfferThenLabMarksCollected() throws Exception {
+    long itemId = createInspectedItem();
+    String labOfferJson =
+        offerPrice(itemId, 2_500_000L)
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString(StandardCharsets.UTF_8);
+    long labOfferId = ((Number) JsonPath.read(labOfferJson, "$.id")).longValue();
+
+    // Seller từ chối đề xuất giá
+    mockMvc
+        .perform(
+            post("/api/v1/consignments/offers/" + labOfferId + "/reject")
+                .header(HttpHeaders.AUTHORIZATION, bearer(seller))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """
+                    {
+                      "reason": "Giá đề xuất thấp hơn kỳ vọng nên tôi xin nhận lại máy."
+                    }
+                    """))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("REJECTED"))
+        .andExpect(jsonPath("$.itemStatus").value("AWAITING_COLLECTION"));
+
+    Map<String, Object> itemRow =
+        jdbcTemplate.queryForMap(
+            "SELECT status, closing_reason, collection_due_at FROM consignment_items WHERE id = ?",
+            itemId);
+    assertThat(itemRow.get("status")).isEqualTo("AWAITING_COLLECTION");
+    assertThat(itemRow.get("closing_reason")).isEqualTo("NEGOTIATION_FAILED");
+    assertThat(itemRow.get("collection_due_at")).isNotNull();
+
+    // Lab xác nhận người bán đã tới nhận lại thiết bị -> COLLECTED
+    mockMvc
+        .perform(
+            post("/api/v1/lab/consignments/items/" + itemId + "/collect")
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("COLLECTED"))
+        .andExpect(jsonPath("$.closingReason").value("NEGOTIATION_FAILED"));
+
+    Timestamp collectedAt =
+        jdbcTemplate.queryForObject(
+            "SELECT collected_at FROM consignment_items WHERE id = ?", Timestamp.class, itemId);
+    assertThat(collectedAt).isNotNull();
+
+    // Gọi collect lần 2 bị từ chối 409
+    mockMvc
+        .perform(
+            post("/api/v1/lab/consignments/items/" + itemId + "/collect")
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(status().isConflict());
+  }
+
+  @Test
+  @DisplayName(
+      "TC-UC47-03 Multi-round limit: 3 rounds max, Lab counter on Round 3 returns 409, Lab reject moves to AWAITING_COLLECTION")
+  void tcUc4703_threeRoundNegotiationLimitAndLabReject() throws Exception {
+    long itemId = createInspectedItem();
+
+    // Round 1: Lab -> Seller
+    long labR1 =
+        ((Number)
+                JsonPath.read(
+                    offerPrice(itemId, 2_800_000L)
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(StandardCharsets.UTF_8),
+                    "$.id"))
+            .longValue();
+    long sellerR1 =
+        ((Number)
+                JsonPath.read(
+                    mockMvc
+                        .perform(
+                            post("/api/v1/consignments/offers/" + labR1 + "/counter")
+                                .header(HttpHeaders.AUTHORIZATION, bearer(seller))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                    """
+                                    {"priceVnd": 3400000, "justification": "Vòng 1 muốn 3.4tr"}
+                                    """))
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(StandardCharsets.UTF_8),
+                    "$.id"))
+            .longValue();
+
+    // Round 2: Lab -> Seller
+    long labR2 =
+        ((Number)
+                JsonPath.read(
+                    mockMvc
+                        .perform(
+                            post("/api/v1/lab/consignments/offers/" + sellerR1 + "/counter")
+                                .header(HttpHeaders.AUTHORIZATION, bearer(owner))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                    """
+                                    {
+                                      "priceVnd": 3000000,
+                                      "justification": "Vòng 2: Lab nâng lên 3 triệu dựa trên mặt bằng giá thị trường máy hạng B."
+                                    }
+                                    """))
+                        .andExpect(status().isCreated())
+                        .andExpect(jsonPath("$.roundNumber").value(2))
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(StandardCharsets.UTF_8),
+                    "$.id"))
+            .longValue();
+    long sellerR2 =
+        ((Number)
+                JsonPath.read(
+                    mockMvc
+                        .perform(
+                            post("/api/v1/consignments/offers/" + labR2 + "/counter")
+                                .header(HttpHeaders.AUTHORIZATION, bearer(seller))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                    """
+                                    {"priceVnd": 3300000, "justification": "Vòng 2 giảm còn 3.3tr"}
+                                    """))
+                        .andExpect(status().isCreated())
+                        .andExpect(jsonPath("$.roundNumber").value(2))
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(StandardCharsets.UTF_8),
+                    "$.id"))
+            .longValue();
+
+    // Round 3: Lab -> Seller
+    long labR3 =
+        ((Number)
+                JsonPath.read(
+                    mockMvc
+                        .perform(
+                            post("/api/v1/lab/consignments/offers/" + sellerR2 + "/counter")
+                                .header(HttpHeaders.AUTHORIZATION, bearer(owner))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                    """
+                                    {
+                                      "priceVnd": 3100000,
+                                      "justification": "Vòng 3 cuối cùng: Lab đề xuất 3.1 triệu để đảm bảo bán nhanh trong 60 ngày."
+                                    }
+                                    """))
+                        .andExpect(status().isCreated())
+                        .andExpect(jsonPath("$.roundNumber").value(3))
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(StandardCharsets.UTF_8),
+                    "$.id"))
+            .longValue();
+    long sellerR3 =
+        ((Number)
+                JsonPath.read(
+                    mockMvc
+                        .perform(
+                            post("/api/v1/consignments/offers/" + labR3 + "/counter")
+                                .header(HttpHeaders.AUTHORIZATION, bearer(seller))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                    """
+                                    {"priceVnd": 3250000, "justification": "Vòng 3 giá cuối 3.25tr"}
+                                    """))
+                        .andExpect(status().isCreated())
+                        .andExpect(jsonPath("$.roundNumber").value(3))
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(StandardCharsets.UTF_8),
+                    "$.id"))
+            .longValue();
+
+    // Lab cố counter sang vòng 4 -> bị chặn 409 CONSIGNMENT_STATUS_CONFLICT
+    mockMvc
+        .perform(
+            post("/api/v1/lab/consignments/offers/" + sellerR3 + "/counter")
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """
+                    {
+                      "priceVnd": 3150000,
+                      "justification": "Thử phản đề xuất vòng 4 vượt giới hạn tối đa 3 vòng của hệ thống."
+                    }
+                    """))
+        .andExpect(status().isConflict());
+
+    // Lab từ chối đề xuất vòng 3 -> AWAITING_COLLECTION
+    mockMvc
+        .perform(
+            post("/api/v1/lab/consignments/offers/" + sellerR3 + "/reject")
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("REJECTED"))
+        .andExpect(jsonPath("$.itemStatus").value("AWAITING_COLLECTION"));
+  }
+
+  @Test
+  @DisplayName(
+      "TC-UC47-04 Ownership & state guards: other photographer gets 404, re-countering COUNTERED offer gets 409")
+  void tcUc4704_ownershipAndStateGuardsOnOfferNegotiation() throws Exception {
+    long itemId = createInspectedItem();
+    long labOfferId =
+        ((Number)
+                JsonPath.read(
+                    offerPrice(itemId, 3_000_000L)
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(StandardCharsets.UTF_8),
+                    "$.id"))
+            .longValue();
+
+    // Buyer (không phải seller của item) không thể counter/reject -> 404
+    mockMvc
+        .perform(
+            post("/api/v1/consignments/offers/" + labOfferId + "/reject")
+                .header(HttpHeaders.AUTHORIZATION, bearer(buyer)))
+        .andExpect(status().isNotFound());
+
+    // Seller counter hợp lệ -> labOfferId chuyển sang COUNTERED
+    mockMvc
+        .perform(
+            post("/api/v1/consignments/offers/" + labOfferId + "/counter")
+                .header(HttpHeaders.AUTHORIZATION, bearer(seller))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """
+                    {"priceVnd": 3200000, "justification": "Đề xuất lại 3.2 triệu"}
+                    """))
+        .andExpect(status().isCreated());
+
+    // Counter lại cùng offer đã COUNTERED -> 409
+    mockMvc
+        .perform(
+            post("/api/v1/consignments/offers/" + labOfferId + "/counter")
+                .header(HttpHeaders.AUTHORIZATION, bearer(seller))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """
+                    {"priceVnd": 3250000, "justification": "Thử counter lại lần 2"}
+                    """))
+        .andExpect(status().isConflict());
+  }
+
   private void enableLabConsignment() throws Exception {
     mockMvc
         .perform(

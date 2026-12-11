@@ -98,6 +98,8 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
       @Param("purposes") Collection<PaymentPurpose> purposes,
       @Param("now") Instant now);
 
+  List<Payment> findByCommissionDebtIdAndStatus(Long commissionDebtId, PaymentStatus status);
+
   boolean existsByTransactionCode(String transactionCode);
 }
 

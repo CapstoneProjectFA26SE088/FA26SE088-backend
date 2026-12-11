@@ -21,6 +21,9 @@ import com.fa26se088.filmlink.entity.payment.Payment;
 import com.fa26se088.filmlink.entity.payment.enums.CommissionCollectionMode;
 import com.fa26se088.filmlink.entity.payment.enums.CommissionDebtStatus;
 import com.fa26se088.filmlink.entity.payment.enums.CommissionStatus;
+import com.fa26se088.filmlink.entity.payment.enums.PaymentConfirmationStatus;
+import com.fa26se088.filmlink.entity.payment.enums.PaymentMethod;
+import com.fa26se088.filmlink.entity.payment.enums.PaymentStatus;
 import com.fa26se088.filmlink.mapper.payment.CommissionDebtMapper;
 import com.fa26se088.filmlink.repository.payment.CommissionDebtRepository;
 import com.fa26se088.filmlink.repository.payment.CommissionRepository;
@@ -200,7 +203,14 @@ class CommissionDebtServiceImplTest {
     CommissionDebtResponse response = debtService.reportDebtPayment(100L, request, labOwnerAccount);
 
     assertNotNull(response);
-    verify(paymentRepository).save(any(Payment.class));
+    ArgumentCaptor<Payment> paymentCaptor = ArgumentCaptor.forClass(Payment.class);
+    verify(paymentRepository).save(paymentCaptor.capture());
+    Payment saved = paymentCaptor.getValue();
+    assertEquals(PaymentMethod.BANK_TRANSFER, saved.getMethod());
+    assertEquals(PaymentStatus.PENDING, saved.getStatus());
+    assertEquals(PaymentConfirmationStatus.NOT_REQUIRED, saved.getConfirmationStatus());
+    assertNull(saved.getConfirmationDueAt());
+    assertNull(saved.getConfirmedAt());
   }
 
   @Test
@@ -214,7 +224,15 @@ class CommissionDebtServiceImplTest {
     debt.setPaidAmountVnd(0L);
     debt.setStatus(CommissionDebtStatus.UNPAID);
 
+    Payment pendingTransfer = new Payment();
+    pendingTransfer.setCommissionDebtId(100L);
+    pendingTransfer.setMethod(PaymentMethod.BANK_TRANSFER);
+    pendingTransfer.setStatus(PaymentStatus.PENDING);
+    pendingTransfer.setConfirmationStatus(PaymentConfirmationStatus.NOT_REQUIRED);
+
     when(debtRepository.findById(100L)).thenReturn(Optional.of(debt));
+    when(paymentRepository.findByCommissionDebtIdAndStatus(100L, PaymentStatus.PENDING))
+        .thenReturn(List.of(pendingTransfer));
     when(debtRepository.save(any(CommissionDebt.class))).thenAnswer(i -> i.getArgument(0));
 
     CommissionDebtResponse response = debtService.confirmDebtPayment(100L, adminAccount);
@@ -223,6 +241,11 @@ class CommissionDebtServiceImplTest {
     assertEquals(50_000L, response.paidAmountVnd());
     assertNotNull(response.settledAt());
     assertEquals(1L, debt.getSettledByAccountId());
+    assertEquals(PaymentStatus.SUCCEEDED, pendingTransfer.getStatus());
+    assertNotNull(pendingTransfer.getSucceededAt());
+    assertEquals(PaymentConfirmationStatus.NOT_REQUIRED, pendingTransfer.getConfirmationStatus());
+    assertNull(pendingTransfer.getConfirmedAt());
+    verify(paymentRepository).save(pendingTransfer);
 
     ArgumentCaptor<AuditEntry> audit = ArgumentCaptor.forClass(AuditEntry.class);
     verify(auditLogService).recordSuccess(audit.capture());
