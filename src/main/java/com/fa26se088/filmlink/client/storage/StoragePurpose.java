@@ -47,6 +47,16 @@ public enum StoragePurpose {
       10 * StoragePurpose.MB,
       Set.of(StorageFileType.JPEG, StorageFileType.PNG)),
 
+  /** Ảnh kèm đánh giá lab (UC37, 0–5 ảnh): JPG/PNG, tối đa 10 MB mỗi file. */
+  LAB_REVIEW_PHOTO(
+      "lab-review-photo",
+      10 * StoragePurpose.MB,
+      Set.of(StorageFileType.JPEG, StorageFileType.PNG)),
+
+  /** Ảnh bài Photo Feed (UC39, 1–10 ảnh): JPG/PNG, tối đa 10 MB mỗi file. */
+  FEED_PHOTO(
+      "feed-photo", 10 * StoragePurpose.MB, Set.of(StorageFileType.JPEG, StorageFileType.PNG)),
+
   /**
    * Ảnh giả lập kết quả film (UC76, BR-70): chỉ JPEG do server sinh, tối đa 10 MB; xoá sau 24 giờ
    * bởi {@code FilmSimulationCleanupJob}.
