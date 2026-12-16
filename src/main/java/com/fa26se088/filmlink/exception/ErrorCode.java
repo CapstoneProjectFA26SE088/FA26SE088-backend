@@ -56,6 +56,12 @@ public enum ErrorCode {
   LAB_APPLICATION_ALREADY_REVIEWED(HttpStatus.CONFLICT, null),
   /** UC08: xung đột phiên bản (Optimistic Locking) khi 2 Admin cùng xử lý một đơn đăng ký lab. */
   LAB_APPLICATION_CONFLICT(HttpStatus.CONFLICT, null),
+  /** UC09: tài khoản đang có một hồ sơ nâng cấp Expert chờ duyệt. */
+  EXPERT_APPLICATION_PENDING_EXISTS(HttpStatus.CONFLICT, null),
+  /** UC09, BR-02: tài khoản đã là Photography Expert. */
+  EXPERT_ALREADY_GRANTED(HttpStatus.CONFLICT, null),
+  /** UC10: hồ sơ Expert không còn chờ duyệt, kể cả khi hai Admin quyết định cùng lúc. */
+  EXPERT_APPLICATION_ALREADY_DECIDED(HttpStatus.CONFLICT, null),
 
   // --- lab ---
   LAB_NOT_FOUND(HttpStatus.NOT_FOUND, null),
@@ -164,7 +170,7 @@ public enum ErrorCode {
   CONSIGNMENT_SELF_PURCHASE_FORBIDDEN(HttpStatus.UNPROCESSABLE_CONTENT, null),
   CONSIGNMENT_SALE_NOT_FOUND(HttpStatus.NOT_FOUND, null),
 
-  // --- community (UC37, UC38, UC39) ---
+  // --- community (UC37, UC38, UC39, UC43, UC44) ---
   /** Đơn chưa có đánh giá, hoặc đánh giá không thuộc người gọi (không lộ là có tồn tại). */
   REVIEW_NOT_FOUND(HttpStatus.NOT_FOUND, null),
   /** UC37, BR-33: đơn chưa CLOSED hoặc đã huỷ. */
@@ -181,6 +187,13 @@ public enum ErrorCode {
   FEED_FILM_STOCK_CONFLICT(HttpStatus.BAD_REQUEST, null),
   /** UC39: thích, bình luận hoặc sửa bài đã bị ẩn / gỡ. */
   FEED_POST_NOT_VISIBLE(HttpStatus.CONFLICT, null),
+  /** UC43: đề xuất bài không PUBLISHED, hoặc bài đang chờ duyệt / đã ở trong Knowledge Base. */
+  ARTICLE_KB_SUBMISSION_INVALID(HttpStatus.CONFLICT, null),
+  /**
+   * UC44: duyệt / từ chối bài không chờ duyệt hoặc đã bị tác giả sửa (khác {@code version}), hoặc
+   * rút bài không ở trong Knowledge Base.
+   */
+  ARTICLE_KB_REVIEW_INVALID(HttpStatus.CONFLICT, null),
 
   // --- delivery / geocoding (client/maps, client/delivery) ---
   /** DEL-GEO-01: API key Google Maps chưa được cấu hình. */

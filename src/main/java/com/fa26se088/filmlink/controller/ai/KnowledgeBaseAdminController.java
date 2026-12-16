@@ -10,7 +10,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Admin lập chỉ mục Knowledge Base của chatbot (BR-29) khi chưa có luồng duyệt bài (UC44). */
+/** Admin lập chỉ mục lại toàn bộ Knowledge Base của chatbot (BR-29). */
 @RestController
 @RequestMapping("/api/v1/admin/knowledge-base")
 @PreAuthorize("hasRole('ADMIN')")
