@@ -34,6 +34,12 @@ public enum AuditAction {
   /** ACC-09: Vô hiệu hoá / xoá mềm tài khoản (chuyển trạng thái sang INACTIVE). */
   ACCOUNT_DEACTIVATED,
 
+  /** UC10, BR-02: Admin duyệt hồ sơ Expert; after ghi {@code accountId} và role mới. */
+  EXPERT_APPLICATION_APPROVED,
+
+  /** UC10: Admin từ chối hồ sơ Expert; after ghi {@code accountId} và lý do. */
+  EXPERT_APPLICATION_REJECTED,
+
   // --- masterdata (MD-02, UC54) ---
   MASTERDATA_CREATED,
   MASTERDATA_UPDATED,
@@ -222,6 +228,18 @@ public enum AuditAction {
 
   /** UC39: tác giả gỡ bài Photo Feed; before/after ghi {@code status}. */
   FEED_POST_REMOVED,
+
+  /** UC42: tác giả gỡ bài Expert; before/after ghi {@code status}, {@code kbStatus}. */
+  EXPERT_ARTICLE_REMOVED,
+
+  /** UC44, BR-29: Moderator duyệt bài vào Knowledge Base; before/after ghi {@code kbStatus}. */
+  EXPERT_ARTICLE_KB_APPROVED,
+
+  /** UC44: Moderator từ chối bài; before/after ghi {@code kbStatus}, after thêm lý do. */
+  EXPERT_ARTICLE_KB_REJECTED,
+
+  /** UC44: Moderator rút bài khỏi Knowledge Base; before/after ghi {@code kbStatus}. */
+  EXPERT_ARTICLE_KB_WITHDRAWN,
 
   // --- ai ---
   /**

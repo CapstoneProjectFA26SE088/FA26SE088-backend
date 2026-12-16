@@ -6,7 +6,8 @@ import com.fa26se088.filmlink.dto.ai.response.KnowledgeBaseReindexResponse;
  * BR-29: lập chỉ mục Knowledge Base của Advisory Chatbot từ các Expert Article đã được Moderator
  * duyệt ({@code kb_status = APPROVED}) và đang hiển thị ({@code status = PUBLISHED}).
  *
- * <p>Luồng duyệt bài (UC44) chưa có, nên Admin gọi lập chỉ mục bằng tay (demo, test).
+ * <p>Duyệt / rút từng bài (UC44) tự gọi {@link #indexArticle} / {@link #removeArticle}; {@link
+ * #reindexAll} để Admin lập lại toàn bộ khi đổi cấu hình hoặc bù bài bị lỗi.
  */
 public interface KnowledgeBaseIndexer {
 
@@ -19,4 +20,16 @@ public interface KnowledgeBaseIndexer {
    *     khi LLM chưa cấu hình hoặc lỗi; các bài đã ghi trước đó được giữ
    */
   KnowledgeBaseReindexResponse reindexAll();
+
+  /**
+   * BR-29, UC44: lập chỉ mục đúng một bài, theo cùng các bước như {@link #reindexAll}. Bài không
+   * còn APPROVED + PUBLISHED thì không làm gì. Gọi ngoài transaction.
+   *
+   * @throws com.fa26se088.filmlink.exception.BusinessException {@code AI_PROVIDER_UNAVAILABLE} (503)
+   *     khi LLM chưa cấu hình hoặc lỗi
+   */
+  void indexArticle(Long articleId);
+
+  /** BR-29, UC44: xoá mọi chunk của một bài (mọi model embedding). Gọi ngoài transaction. */
+  void removeArticle(Long articleId);
 }

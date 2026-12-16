@@ -68,6 +68,13 @@ public interface KnowledgeBaseChunkRepository extends JpaRepository<KnowledgeBas
       nativeQuery = true)
   int deleteByArticleAndModel(@Param("articleId") Long articleId, @Param("model") String model);
 
+  /** Xoá chunk của một bài rời Knowledge Base, mọi model. */
+  @Modifying
+  @Query(
+      value = "DELETE FROM knowledge_base_chunks WHERE expert_article_id = :articleId",
+      nativeQuery = true)
+  int deleteByArticle(@Param("articleId") Long articleId);
+
   /**
    * Ghi một chunk kèm embedding.
    *

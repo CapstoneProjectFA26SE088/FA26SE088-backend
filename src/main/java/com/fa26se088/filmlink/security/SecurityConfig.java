@@ -69,6 +69,9 @@ public class SecurityConfig {
     "/api/v1/public/feed/posts",
     "/api/v1/public/feed/posts/*",
     "/api/v1/public/feed/posts/*/comments",
+    // UC05, UC42: bài viết Expert công khai
+    "/api/v1/public/expert-articles",
+    "/api/v1/public/expert-articles/*",
     "/api/v1/public/consignment-listings",
     "/api/v1/public/consignment-listings/*",
     // UC30: VNPay gọi IPN bằng GET; trình duyệt quay về return URL sau khi thanh toán
