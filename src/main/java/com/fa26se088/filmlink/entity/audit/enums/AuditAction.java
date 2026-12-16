@@ -241,6 +241,25 @@ public enum AuditAction {
   /** UC44: Moderator rút bài khỏi Knowledge Base; before/after ghi {@code kbStatus}. */
   EXPERT_ARTICLE_KB_WITHDRAWN,
 
+  // --- moderation (UC50) ---
+  /**
+   * UC50: Moderator giữ nội dung. Target là nội dung; before/after ghi {@code status}, after thêm
+   * {@code moderationActionId}, số báo cáo đã xử lý và hình phạt (yêu cầu, thực áp, tự nâng mức).
+   */
+  MODERATION_CONTENT_KEPT,
+
+  /** UC50: Moderator ẩn nội dung; dữ liệu như {@link #MODERATION_CONTENT_KEPT}. */
+  MODERATION_CONTENT_HIDDEN,
+
+  /** UC50: Moderator gỡ nội dung; dữ liệu như {@link #MODERATION_CONTENT_KEPT}. */
+  MODERATION_CONTENT_REMOVED,
+
+  /** UH-31: hoàn tác quyết định ẩn / gỡ; after ghi action gốc và việc gỡ khoá tạm. */
+  MODERATION_CONTENT_RESTORED,
+
+  /** UH-29: bác hàng loạt báo cáo của một người; target là tài khoản người gửi. */
+  MODERATION_REPORTS_BULK_DISMISSED,
+
   // --- ai ---
   /**
    * UC19, BR-29: Admin lập chỉ mục lại Knowledge Base từ các Expert Article đã duyệt. Target type

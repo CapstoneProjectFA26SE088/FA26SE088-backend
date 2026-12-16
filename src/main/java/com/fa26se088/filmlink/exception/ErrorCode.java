@@ -32,6 +32,8 @@ public enum ErrorCode {
   ACCOUNT_INVALID_CREDENTIALS(HttpStatus.UNAUTHORIZED, "MSG09"),
   ACCOUNT_NOT_VERIFIED(HttpStatus.FORBIDDEN, null),
   ACCOUNT_LOCKED(HttpStatus.FORBIDDEN, null),
+  /** UC50: Moderator khoá tạm 7 hoặc 30 ngày; body có {@code suspendedUntil}, {@code reason}. */
+  ACCOUNT_SUSPENDED(HttpStatus.FORBIDDEN, null),
   /** NFR-SEC-07: khoá đăng nhập tạm thời 15 phút sau 5 lần sai liên tiếp (MSG10). */
   ACCOUNT_TEMPORARILY_LOCKED(HttpStatus.TOO_MANY_REQUESTS, "MSG10"),
   ACCOUNT_INVALID_TOKEN(HttpStatus.UNAUTHORIZED, null),
@@ -194,6 +196,26 @@ public enum ErrorCode {
    * rút bài không ở trong Knowledge Base.
    */
   ARTICLE_KB_REVIEW_INVALID(HttpStatus.CONFLICT, null),
+
+  // --- moderation (UC49, UC50) ---
+  /** UC49, UC50: loại nội dung chưa hỗ trợ báo cáo / kiểm duyệt (forum, tin ký gửi). */
+  REPORT_TARGET_NOT_SUPPORTED(HttpStatus.BAD_REQUEST, null),
+  /** UC49: báo cáo nội dung của chính mình. */
+  REPORT_OWN_CONTENT(HttpStatus.BAD_REQUEST, null),
+  /** UC49: mỗi người báo cáo một nội dung một lần, kể cả khi báo cáo cũ đã xử lý. */
+  REPORT_ALREADY_SUBMITTED(HttpStatus.CONFLICT, null),
+  /** UH-29: vượt {@code CONTENT_REPORT_DAILY_LIMIT} trong ngày (giờ Việt Nam). */
+  REPORT_DAILY_LIMIT_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, null),
+  /** UC50: nội dung không còn báo cáo OPEN, thường do Moderator khác đã xử lý. */
+  MODERATION_NO_OPEN_REPORT(HttpStatus.CONFLICT, null),
+  /** UC50: {@code contentRevision} không khớp, nội dung đã đổi sau khi Moderator mở xem. */
+  MODERATION_CONTENT_CHANGED(HttpStatus.CONFLICT, null),
+  /** UC50: quyết định không hợp với trạng thái hiện tại của nội dung. */
+  MODERATION_DECISION_INVALID(HttpStatus.CONFLICT, null),
+  /** UC50: hình phạt đi kèm KEEP, hoặc khoá tài khoản ngoài thẩm quyền của Moderator. */
+  MODERATION_SANCTION_NOT_ALLOWED(HttpStatus.BAD_REQUEST, null),
+  /** UH-31: action không đủ điều kiện hoàn tác. */
+  MODERATION_RESTORE_INVALID(HttpStatus.CONFLICT, null),
 
   // --- delivery / geocoding (client/maps, client/delivery) ---
   /** DEL-GEO-01: API key Google Maps chưa được cấu hình. */

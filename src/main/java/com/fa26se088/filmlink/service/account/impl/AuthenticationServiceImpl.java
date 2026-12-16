@@ -15,6 +15,7 @@ import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.security.JwtProperties;
 import com.fa26se088.filmlink.security.JwtTokenProvider;
 import com.fa26se088.filmlink.service.account.AuthenticationService;
+import com.fa26se088.filmlink.service.account.impl.ActiveSuspensionReader.ActiveSuspension;
 import com.fa26se088.filmlink.utils.EmailUtils;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -69,6 +70,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
   private final PasswordEncoder passwordEncoder;
   private final JwtTokenProvider jwtTokenProvider;
   private final JwtProperties jwtProperties;
+  private final ActiveSuspensionReader activeSuspensionReader;
 
   /**
    * UC01: đăng nhập bằng email và mật khẩu với bảo vệ khoá tạm thời (NFR-SEC-07).
@@ -135,6 +137,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         // ACTIVE: tiếp tục cấp token.
       }
     }
+    activeSuspensionReader.find(account.getId(), now).ifPresent(AuthenticationServiceImpl::refuse);
 
     // Đăng nhập thành công: reset bộ đếm thất bại.
     resetFailedLogin(account);
@@ -150,6 +153,7 @@ public class AuthenticationServiceImpl implements AuthenticationService {
   @Transactional
   public TokenResponse refresh(RefreshTokenRequest request) {
     Instant now = Instant.now();
+    requireNotSuspended(request, now);
     RefreshToken current =
         refreshTokenRepository
             .findByTokenHash(sha256Hex(request.refreshToken()))
@@ -209,6 +213,36 @@ public class AuthenticationServiceImpl implements AuthenticationService {
         .findById(accountId)
         .filter(account -> account.getStatus() == UserAccountStatus.ACTIVE)
         .map(account -> new AuthenticatedAccount(account.getId(), account.getEmail(), account.getRole()));
+  }
+
+  // ─── Helpers: khoá tạm do Moderator (UC50) ─────────────────────────────────
+
+  /**
+   * UC50: refresh trong lúc bị khoá tạm trả 403 {@code ACCOUNT_SUSPENDED} thay vì 401. Khoá tạm đã
+   * thu hồi mọi refresh token nên phải nhận cả token bị thu hồi từ lúc khoá; token chết trước đó (đã
+   * xoay vòng, đã đăng xuất) vẫn đi tiếp và nhận 401 như cũ, không lộ lý do khoá.
+   */
+  private void requireNotSuspended(RefreshTokenRequest request, Instant now) {
+    refreshTokenRepository
+        .findByTokenHash(sha256Hex(request.refreshToken()))
+        .filter(token -> token.getExpiresAt().isAfter(now))
+        .filter(token -> token.getUserAccount().getStatus() == UserAccountStatus.ACTIVE)
+        .ifPresent(
+            token ->
+                activeSuspensionReader
+                    .find(token.getUserAccount().getId(), now)
+                    .filter(
+                        suspension ->
+                            token.getRevokedAt() == null
+                                || !token.getRevokedAt().isBefore(suspension.since()))
+                    .ifPresent(AuthenticationServiceImpl::refuse));
+  }
+
+  private static void refuse(ActiveSuspension suspension) {
+    throw new BusinessException(
+        ErrorCode.ACCOUNT_SUSPENDED,
+        "Tài khoản đang bị khoá tạm thời do vi phạm quy định nội dung.",
+        Map.of("suspendedUntil", suspension.until(), "reason", suspension.reason()));
   }
 
   // ─── Helpers: login-lock (NFR-SEC-07) ──────────────────────────────────────

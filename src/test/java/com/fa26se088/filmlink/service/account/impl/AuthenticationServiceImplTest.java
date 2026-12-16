@@ -24,6 +24,7 @@ import com.fa26se088.filmlink.repository.account.UserAccountRepository;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.security.JwtProperties;
 import com.fa26se088.filmlink.security.JwtTokenProvider;
+import com.fa26se088.filmlink.service.account.impl.ActiveSuspensionReader.ActiveSuspension;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -34,6 +35,7 @@ import java.util.HexFormat;
 import java.util.Optional;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -52,6 +54,7 @@ class AuthenticationServiceImplTest {
 
   @Mock private UserAccountRepository userAccountRepository;
   @Mock private RefreshTokenRepository refreshTokenRepository;
+  @Mock private ActiveSuspensionReader activeSuspensionReader;
 
   private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder(4);
   private JwtTokenProvider jwtTokenProvider;
@@ -71,7 +74,8 @@ class AuthenticationServiceImplTest {
             refreshTokenRepository,
             passwordEncoder,
             jwtTokenProvider,
-            properties);
+            properties,
+            activeSuspensionReader);
   }
 
   // --- login (UC01) ---
@@ -237,6 +241,61 @@ class AuthenticationServiceImplTest {
     when(refreshTokenRepository.findByTokenHash(anyString())).thenReturn(Optional.of(current));
 
     assertError(() -> service.refresh(new RefreshTokenRequest(RAW_REFRESH_TOKEN)), ErrorCode.ACCOUNT_INVALID_TOKEN);
+  }
+
+  // --- khoá tạm do Moderator (UC50) ---
+
+  @Test
+  @DisplayName("UC50 đăng nhập khi đang bị khoá tạm -> ACCOUNT_SUSPENDED kèm hạn và lý do")
+  void login_suspendedAccount_isRefused() {
+    Instant until = Instant.now().plusSeconds(3600);
+    when(userAccountRepository.findByEmailForUpdate(EMAIL))
+        .thenReturn(Optional.of(account(UserAccountStatus.ACTIVE)));
+    when(activeSuspensionReader.find(any(), any()))
+        .thenReturn(Optional.of(new ActiveSuspension(Instant.now(), until, "Đăng ảnh vi phạm.")));
+
+    assertThatThrownBy(() -> service.login(new LoginRequest(EMAIL, PASSWORD)))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> {
+              assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.ACCOUNT_SUSPENDED);
+              assertThat(ex.getProperties())
+                  .containsEntry("suspendedUntil", until)
+                  .containsEntry("reason", "Đăng ảnh vi phạm.");
+            });
+    verify(refreshTokenRepository, never()).save(any());
+  }
+
+  @Test
+  @DisplayName("UC50 sai mật khẩu khi đang bị khoá tạm -> MSG09, không lộ việc bị khoá")
+  void login_suspendedAccountWithWrongPassword_returnsMsg09() {
+    when(userAccountRepository.findByEmailForUpdate(EMAIL))
+        .thenReturn(Optional.of(account(UserAccountStatus.ACTIVE)));
+
+    assertError(
+        () -> service.login(new LoginRequest(EMAIL, "wrong-password1")),
+        ErrorCode.ACCOUNT_INVALID_CREDENTIALS);
+    verify(activeSuspensionReader, never()).find(any(), any());
+  }
+
+  @Test
+  @DisplayName("UC50 refresh bằng token bị thu hồi từ lúc khoá -> 403; token chết trước đó -> 401")
+  void refresh_suspendedAccount_dependsOnRevocationTime() {
+    Instant since = Instant.now().minusSeconds(60);
+    RefreshToken token =
+        refreshToken(account(UserAccountStatus.ACTIVE), Instant.now().plusSeconds(600));
+    when(refreshTokenRepository.findByTokenHash(anyString())).thenReturn(Optional.of(token));
+    when(activeSuspensionReader.find(any(), any()))
+        .thenReturn(
+            Optional.of(new ActiveSuspension(since, since.plusSeconds(3600), "Đăng ảnh vi phạm.")));
+    RefreshTokenRequest request = new RefreshTokenRequest(RAW_REFRESH_TOKEN);
+
+    assertError(() -> service.refresh(request), ErrorCode.ACCOUNT_SUSPENDED);
+    token.setRevokedAt(since.plusSeconds(1));
+    assertError(() -> service.refresh(request), ErrorCode.ACCOUNT_SUSPENDED);
+    token.setRevokedAt(since.minusSeconds(1));
+    assertError(() -> service.refresh(request), ErrorCode.ACCOUNT_INVALID_TOKEN);
+    verify(refreshTokenRepository, never()).save(any());
   }
 
   // --- logout (UC01 bước 3) ---
