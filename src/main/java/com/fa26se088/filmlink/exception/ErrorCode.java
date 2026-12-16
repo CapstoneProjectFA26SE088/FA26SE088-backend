@@ -164,6 +164,24 @@ public enum ErrorCode {
   CONSIGNMENT_SELF_PURCHASE_FORBIDDEN(HttpStatus.UNPROCESSABLE_CONTENT, null),
   CONSIGNMENT_SALE_NOT_FOUND(HttpStatus.NOT_FOUND, null),
 
+  // --- community (UC37, UC38, UC39) ---
+  /** Đơn chưa có đánh giá, hoặc đánh giá không thuộc người gọi (không lộ là có tồn tại). */
+  REVIEW_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** UC37, BR-33: đơn chưa CLOSED hoặc đã huỷ. */
+  REVIEW_ORDER_NOT_ELIGIBLE(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** UC37, BR-33: mỗi đơn chỉ có một đánh giá. */
+  REVIEW_ALREADY_EXISTS(HttpStatus.CONFLICT, null),
+  /** UC37: quá {@code LAB_REVIEW_EDIT_DAYS} ngày kể từ lúc tạo đánh giá. */
+  REVIEW_EDIT_WINDOW_EXPIRED(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** UC37, UC38: sửa hoặc trả lời đánh giá đang bị ẩn / gỡ. */
+  REVIEW_NOT_VISIBLE(HttpStatus.CONFLICT, null),
+  /** UC39: bài không có ảnh hoặc quá 10 ảnh. */
+  FEED_IMAGE_COUNT_INVALID(HttpStatus.BAD_REQUEST, null),
+  /** UC39: gửi cả {@code filmStockId} và {@code filmStockNameText}. */
+  FEED_FILM_STOCK_CONFLICT(HttpStatus.BAD_REQUEST, null),
+  /** UC39: thích, bình luận hoặc sửa bài đã bị ẩn / gỡ. */
+  FEED_POST_NOT_VISIBLE(HttpStatus.CONFLICT, null),
+
   // --- delivery / geocoding (client/maps, client/delivery) ---
   /** DEL-GEO-01: API key Google Maps chưa được cấu hình. */
   GEOCODING_SERVICE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, null),

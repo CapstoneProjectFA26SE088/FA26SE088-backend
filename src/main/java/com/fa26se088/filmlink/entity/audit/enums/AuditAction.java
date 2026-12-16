@@ -210,6 +210,19 @@ public enum AuditAction {
   CONSIGNMENT_OFFER_REJECTED,
   CONSIGNMENT_ITEM_COLLECTED,
 
+  // --- community ---
+  /** UC37: Photographer đánh giá lab; after ghi đơn, lab, số sao, số ảnh (không ghi nội dung). */
+  LAB_REVIEW_CREATED,
+
+  /** UC37: người viết sửa đánh giá; before/after ghi số sao, số ảnh. */
+  LAB_REVIEW_UPDATED,
+
+  /** UC38: Film Lab Owner trả lời hoặc sửa câu trả lời; before/after ghi {@code replied}. */
+  LAB_REVIEW_REPLIED,
+
+  /** UC39: tác giả gỡ bài Photo Feed; before/after ghi {@code status}. */
+  FEED_POST_REMOVED,
+
   // --- ai ---
   /**
    * UC19, BR-29: Admin lập chỉ mục lại Knowledge Base từ các Expert Article đã duyệt. Target type

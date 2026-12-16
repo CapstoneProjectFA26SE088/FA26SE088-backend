@@ -52,6 +52,12 @@ public enum AuditTargetType {
   CONSIGNMENT_LISTING,
   CONSIGNMENT_SALE,
 
+  // --- community ---
+  /** UC37, UC38: đánh giá lab. */
+  LAB_REVIEW,
+  /** UC39: bài Photo Feed, gồm bài PR của lab. */
+  PHOTO_FEED_POST,
+
   // --- ai ---
   /** Knowledge Base Entry (ERD #46): chunk của Expert Article đã duyệt (BR-29). */
   KNOWLEDGE_BASE_ENTRY
