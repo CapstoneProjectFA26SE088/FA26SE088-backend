@@ -4,6 +4,7 @@ import com.fa26se088.filmlink.dto.community.response.ExpertArticleAuthorResponse
 import com.fa26se088.filmlink.dto.community.response.ExpertArticleResponse;
 import com.fa26se088.filmlink.entity.community.ExpertArticle;
 import com.fa26se088.filmlink.entity.community.enums.ExpertArticleKbStatus;
+import com.fa26se088.filmlink.utils.TextUtils;
 import org.springframework.stereotype.Component;
 
 /** Chuyển bài Expert sang DTO. */
@@ -38,11 +39,6 @@ public class ExpertArticleMapper {
 
   /** Gộp khoảng trắng, cắt còn {@value #MAX_EXCERPT_LENGTH} ký tự, tính cả dấu "…". */
   static String excerpt(String content) {
-    String text = content.strip().replaceAll("\\s+", " ");
-    if (text.codePointCount(0, text.length()) <= MAX_EXCERPT_LENGTH) {
-      return text;
-    }
-    return text.substring(0, text.offsetByCodePoints(0, MAX_EXCERPT_LENGTH - 1)).stripTrailing()
-        + "…";
+    return TextUtils.excerpt(content, MAX_EXCERPT_LENGTH);
   }
 }

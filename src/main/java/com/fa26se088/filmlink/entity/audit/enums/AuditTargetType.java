@@ -59,6 +59,8 @@ public enum AuditTargetType {
   LAB_REVIEW,
   /** UC39: bài Photo Feed, gồm bài PR của lab. */
   PHOTO_FEED_POST,
+  /** UC39, UC50: bình luận trên Photo Feed. */
+  PHOTO_FEED_COMMENT,
   /** UC42, UC43, UC44: bài viết của Photography Expert. */
   EXPERT_ARTICLE,
 
