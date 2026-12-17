@@ -12,6 +12,7 @@ import com.fa26se088.filmlink.repository.masterdata.FilmProcessRepository;
 import com.fa26se088.filmlink.repository.masterdata.FilmStockRepository;
 import com.fa26se088.filmlink.repository.masterdata.ServiceTypeRepository;
 import com.fa26se088.filmlink.service.masterdata.MasterdataService;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
@@ -77,5 +78,38 @@ public class MasterdataServiceImpl implements MasterdataService {
   @Transactional(readOnly = true)
   public Optional<FilmStockResponse> findFilmStock(Long id) {
     return filmStockRepository.findById(id).map(masterdataMapper::toResponse);
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public List<FilmProcessResponse> getFilmProcessesByIds(Collection<Long> ids) {
+    if (ids.isEmpty()) {
+      return List.of();
+    }
+    return filmProcessRepository.findAllById(ids).stream()
+        .map(masterdataMapper::toResponse)
+        .toList();
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public List<FilmFormatResponse> getFilmFormatsByIds(Collection<Long> ids) {
+    if (ids.isEmpty()) {
+      return List.of();
+    }
+    return filmFormatRepository.findAllById(ids).stream()
+        .map(masterdataMapper::toResponse)
+        .toList();
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public List<FilmStockResponse> getFilmStocksByIds(Collection<Long> ids) {
+    if (ids.isEmpty()) {
+      return List.of();
+    }
+    return filmStockRepository.findByIdInFetchProcess(ids).stream()
+        .map(masterdataMapper::toResponse)
+        .toList();
   }
 }

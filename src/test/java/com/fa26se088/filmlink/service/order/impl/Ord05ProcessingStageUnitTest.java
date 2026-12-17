@@ -139,6 +139,7 @@ class Ord05ProcessingStageUnitTest {
   @Mock private PrintSizeService printSizeService;
   @Mock private PlatformTransactionManager transactionManager;
   @Mock private ServiceOrderService serviceOrderService;
+  @Mock private FilmRollContextLoader filmRollContextLoader;
 
   private final ServiceOrderMapper serviceOrderMapper = new ServiceOrderMapper();
   private final Clock clock = Clock.fixed(FIXED_NOW, ZoneOffset.UTC);
@@ -159,6 +160,7 @@ class Ord05ProcessingStageUnitTest {
             auditLogService,
             eventPublisher,
             serviceOrderMapper,
+            filmRollContextLoader,
             filmHandoverService,
             processingStageRecordRepository,
             capacitySchedulingService,
@@ -190,6 +192,7 @@ class Ord05ProcessingStageUnitTest {
             auditLogService,
             eventPublisher,
             serviceOrderMapper,
+            filmRollContextLoader,
             scheduleChangeService,
             processingStageRecordRepository,
             filmHandoverService,
@@ -475,7 +478,7 @@ class Ord05ProcessingStageUnitTest {
             null,
             List.of(
                 new FilmRollRequest(
-                    null, "Ilford HP5", 1L, (short) 36, null, 200L, null, (short) 0)),
+                    null, "Ilford HP5", 1L, (short) 36, null, 200L, null, (short) 0, null)),
             null,
             null);
 

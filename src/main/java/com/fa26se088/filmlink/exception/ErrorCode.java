@@ -133,6 +133,10 @@ public enum ErrorCode {
   ORDER_ROLL_NOT_FOUND(HttpStatus.NOT_FOUND, null),
   /** UC20, BR-63: khổ in không còn ACTIVE hoặc Film Lab không có giá in cho khổ đó. */
   ORDER_PRINT_SIZE_NOT_OFFERED(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** UC20 (N-05): cuộn cross-process (dòng phim khác quy trình của gói) chưa được khách xác nhận. */
+  ORDER_CROSS_PROCESS_UNCONFIRMED(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** UC20 (N-05): quy trình của gói làm hỏng phim hoặc hoá chất của lab; xác nhận cũng không gỡ. */
+  ORDER_FILM_PROCESS_INCOMPATIBLE(HttpStatus.UNPROCESSABLE_CONTENT, null),
 
   // --- archive ---
   /** UC26: link file gốc không truy cập được (không trả 2xx, quá thời gian, host nội bộ). */

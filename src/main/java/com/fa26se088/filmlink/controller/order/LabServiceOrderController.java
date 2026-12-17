@@ -75,7 +75,8 @@ public class LabServiceOrderController {
               + " kích thước, số lượng, cuộn (null = in cả đơn), giá đã chụp, billable (false khi"
               + " cuộn không nhận / hỏng, không tính vào finalTotalVnd); printSubtotalVnd = tổng"
               + " dòng billable. outstandingVnd (BR-18): số khách còn phải trả thêm (ONLINE, đã chốt"
-              + " giá, chưa huỷ), khác → null.")
+              + " giá, chưa huỷ), khác → null. rolls[].film (N-05): tên phim, khổ, quy trình, loại"
+              + " phim, ISO, pushPullLabel, crossProcess và warnings để tráng đúng thông số.")
   public LabServiceOrderResponse getMyOrder(
       @AuthenticationPrincipal AuthenticatedAccount account, @PathVariable Long id) {
     return labServiceOrderService.getMyOrder(account.id(), id);

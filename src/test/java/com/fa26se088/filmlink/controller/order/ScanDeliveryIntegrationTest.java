@@ -743,6 +743,48 @@ class ScanDeliveryIntegrationTest {
         .andExpect(status().isNotFound());
   }
 
+  @Test
+  @DisplayName("UC28 N-05 dòng phim, khổ đã DISCONTINUED vẫn có tên trong archive (danh sách và chi tiết)")
+  void archive_discontinuedCatalogStillNamed() throws Exception {
+    long orderId = createOrderAtQc(photographer, 2);
+    for (Long rollId : rollIds(orderId)) {
+      uploadScans(owner, orderId, rollId, List.of(jpeg(8, 8, 1))).andExpect(status().isOk());
+      setLink(owner, orderId, rollId, "https://drive.example.com/" + rollId)
+          .andExpect(status().isOk());
+    }
+    deliver(owner, orderId).andExpect(status().isOk());
+    long archiveRollId =
+        jdbcTemplate.queryForObject(
+            "SELECT id FROM archive_rolls WHERE film_roll_id = ?",
+            Long.class,
+            rollIds(orderId).get(0));
+    try {
+      setGold135Status("DISCONTINUED");
+
+      mockMvc
+          .perform(get(ARCHIVE_PATH).header(HttpHeaders.AUTHORIZATION, bearer(photographer)))
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.content", hasSize(2)))
+          .andExpect(jsonPath("$.content[0].filmStockName").value("Kodak Gold 200"))
+          .andExpect(jsonPath("$.content[0].filmFormatName").value("35mm"))
+          .andExpect(jsonPath("$.content[1].filmStockName").value("Kodak Gold 200"))
+          .andExpect(jsonPath("$.content[1].filmFormatName").value("35mm"));
+      getArchiveRoll(photographer, archiveRollId)
+          .andExpect(status().isOk())
+          .andExpect(jsonPath("$.filmStockName").value("Kodak Gold 200"))
+          .andExpect(jsonPath("$.filmFormatName").value("35mm"));
+    } finally {
+      setGold135Status("ACTIVE");
+    }
+  }
+
+  private void setGold135Status(String status) {
+    jdbcTemplate.update(
+        "UPDATE film_stocks SET status = ? WHERE manufacturer = 'Kodak' AND stock_name = 'Gold 200'",
+        status);
+    jdbcTemplate.update("UPDATE film_formats SET status = ? WHERE code = '135'", status);
+  }
+
   // --- helpers: dựng đơn ---
 
   /** Đơn {@code rollCount} cuộn đã ghi đủ công đoạn tới QC. */

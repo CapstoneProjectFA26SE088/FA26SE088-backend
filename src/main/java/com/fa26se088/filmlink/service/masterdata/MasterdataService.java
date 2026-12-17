@@ -4,6 +4,7 @@ import com.fa26se088.filmlink.dto.masterdata.response.FilmFormatResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.FilmProcessResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.FilmStockResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.ServiceTypeResponse;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -51,4 +52,16 @@ public interface MasterdataService {
    * có dùng được không). Không có thì rỗng.
    */
   Optional<FilmStockResponse> findFilmStock(Long id);
+
+  /**
+   * Các quy trình trong {@code ids}, <b>mọi trạng thái</b>: hiển thị đơn đã lưu khi quy trình đã
+   * ngừng dùng (N-05). Id không tồn tại thì không có. {@code ids} rỗng thì không truy vấn.
+   */
+  List<FilmProcessResponse> getFilmProcessesByIds(Collection<Long> ids);
+
+  /** Các khổ phim trong {@code ids}, mọi trạng thái; như {@link #getFilmProcessesByIds}. */
+  List<FilmFormatResponse> getFilmFormatsByIds(Collection<Long> ids);
+
+  /** Các dòng phim trong {@code ids}, mọi trạng thái; như {@link #getFilmProcessesByIds}. */
+  List<FilmStockResponse> getFilmStocksByIds(Collection<Long> ids);
 }

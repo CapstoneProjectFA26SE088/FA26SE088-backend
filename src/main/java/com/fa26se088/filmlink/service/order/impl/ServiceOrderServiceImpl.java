@@ -27,8 +27,10 @@ import com.fa26se088.filmlink.dto.order.request.FilmRollRequest;
 import com.fa26se088.filmlink.dto.order.request.PrintLineRequest;
 import com.fa26se088.filmlink.dto.order.request.SearchServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.response.CancellationQuoteResponse;
+import com.fa26se088.filmlink.dto.order.response.FilmRollContextResponse;
 import com.fa26se088.filmlink.dto.order.response.FilmRollDamagePhotoResponse;
 import com.fa26se088.filmlink.dto.order.response.FilmRollQuoteResponse;
+import com.fa26se088.filmlink.dto.order.response.FilmRollWarningCode;
 import com.fa26se088.filmlink.dto.order.response.OrderPrintLineResponse;
 import com.fa26se088.filmlink.dto.order.response.PrintLineQuoteResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderCreationResult;
@@ -222,6 +224,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
   private final AuditLogService auditLogService;
   private final ApplicationEventPublisher eventPublisher;
   private final ServiceOrderMapper serviceOrderMapper;
+  private final FilmRollContextLoader filmRollContextLoader;
   private final ScheduleChangeService scheduleChangeService;
   private final ProcessingStageRecordRepository processingStageRecordRepository;
   private final FilmHandoverService filmHandoverService;
@@ -238,13 +241,15 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
   /**
    * UC20: cùng các rule như khi tạo đơn (xem {@link #create}), không ghi DB. Giá theo Report 4
    * §3.5; {@code expectedReturnAt} tính từ thời điểm báo giá. BR-63: kèm các dòng in và {@code
-   * printSubtotalVnd}; {@code subtotalVnd} vẫn chỉ là tiền cuộn.
+   * printSubtotalVnd}; {@code subtotalVnd} vẫn chỉ là tiền cuộn. N-05: mỗi cuộn kèm {@code film};
+   * cross-process chỉ cảnh báo, không chặn.
    */
   @Override
   @Transactional(readOnly = true)
   public ServiceOrderQuoteResponse quote(
       Long photographerAccountId, CreateServiceOrderRequest request) {
     Pricing pricing = price(request, clock.instant());
+    List<FilmRollContextResponse> films = loadFilms(pricing.rolls());
     List<FilmRollQuoteResponse> rolls =
         pricing.rolls().stream()
             .map(
@@ -259,7 +264,8 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
                         roll.unitPriceVnd(),
                         roll.scanOptionPriceVnd(),
                         roll.pushPullSurchargeVnd(),
-                        roll.rollPriceVnd()))
+                        roll.rollPriceVnd(),
+                        films.get(roll.sequence() - 1)))
             .toList();
     return new ServiceOrderQuoteResponse(
         rolls,
@@ -295,6 +301,10 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
    *       FilmLabService#isReadyToAcceptOrders}), nếu không 422.
    *   <li>BR-16: gói của cuộn thuộc lab, {@code ON_SALE}, master data còn ACTIVE, cùng khổ phim với
    *       cuộn; mức scan thuộc gói; push/pull chỉ khi gói cho phép.
+   *   <li>N-05: tổ hợp phim và quy trình làm hỏng phim hoặc hoá chất → 422 {@code
+   *       ORDER_FILM_PROCESS_INCOMPATIBLE}. Cuộn cross-process khác phải có {@code
+   *       crossProcessConfirmed = true}, nếu không 422 {@code ORDER_CROSS_PROCESS_UNCONFIRMED}; các
+   *       cuộn đã xác nhận được ghi vào audit ({@code crossProcessConfirmedRolls}) làm bằng chứng.
    *   <li>BR-09: COD không đi với SELF_DROP_OFF; giai đoạn này COD, EXPRESS, PARCEL_SHIPPING đều bị
    *       từ chối 422 "chưa hỗ trợ". PICKUP bắt buộc địa chỉ, quận, tỉnh, số điện thoại và khung giờ
    *       lấy {@code start < end} (400); phí giao phim = 0.
@@ -336,6 +346,9 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
 
     Instant now = clock.instant();
     Pricing pricing = price(request, now);
+    List<FilmRollContextResponse> films = loadFilms(pricing.rolls());
+    requireCompatibleFilmProcess(films);
+    requireCrossProcessConfirmed(request.rolls(), films);
 
     ServiceOrder order = new ServiceOrder();
     order.setOrderCode(generateOrderCode(now));
@@ -403,6 +416,14 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     after.put("printLineCount", printLines.size());
     after.put("printSubtotalVnd", pricing.printSubtotalVnd());
     after.put("profileSource", profileSource == null ? null : profileSource.name());
+    List<Integer> crossProcessConfirmedRolls =
+        pricing.rolls().stream()
+            .map(PricedRoll::sequence)
+            .filter(sequence -> films.get(sequence - 1).crossProcess())
+            .toList();
+    if (!crossProcessConfirmedRolls.isEmpty()) {
+      after.put("crossProcessConfirmedRolls", crossProcessConfirmedRolls);
+    }
     auditLogService.recordSuccess(
         new AuditEntry(
             AuditAction.ORDER_CREATED,
@@ -425,7 +446,9 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
                 safeClientIp)
             : null;
     return new ServiceOrderCreationResult(
-        serviceOrderMapper.toResponse(order, rolls, payment), true);
+        serviceOrderMapper.toResponse(
+            order, rolls, FilmRollContextLoader.byRollId(rolls, films), payment),
+        true);
   }
 
   /** Kiểm toàn bộ rule của UC20 và tính giá; không ghi DB. Dùng chung cho báo giá và tạo đơn. */
@@ -741,6 +764,69 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
             .map(FilmFormatResponse::id)
             .collect(Collectors.toSet()),
         filmStockIds);
+  }
+
+  /** N-05: thông tin từng cuộn (cùng thứ tự với {@code rolls}); danh mục nạp một lần cho cả đơn. */
+  private List<FilmRollContextResponse> loadFilms(List<PricedRoll> rolls) {
+    return filmRollContextLoader.load(
+        rolls.stream()
+            .map(
+                roll ->
+                    new FilmRollContextLoader.RollSettings(
+                        roll.request().filmStockId(),
+                        blankToNull(roll.request().filmStockNameText()),
+                        roll.request().filmFormatId(),
+                        roll.servicePackage().filmProcessId(),
+                        roll.request().shootingIso(),
+                        roll.pushPullStops()))
+            .toList());
+  }
+
+  /**
+   * UC20 (N-05): chặn tổ hợp làm hỏng phim hoặc hoá chất của lab, kể cả khi khách đã xác nhận
+   * cross-process → 422 {@code ORDER_FILM_PROCESS_INCOMPATIBLE}; {@code errors} liệt kê mọi cuộn
+   * vi phạm.
+   */
+  private static void requireCompatibleFilmProcess(List<FilmRollContextResponse> films) {
+    List<FieldViolation> violations = new ArrayList<>();
+    for (int i = 0; i < films.size(); i++) {
+      String field = ROLLS + "[" + i + "].servicePackageId";
+      films.get(i).warnings().stream()
+          .filter(warning -> warning.code() == FilmRollWarningCode.INCOMPATIBLE_PROCESS)
+          .forEach(warning -> violations.add(new FieldViolation(field, warning.message())));
+    }
+    if (!violations.isEmpty()) {
+      throw new BusinessException(
+          ErrorCode.ORDER_FILM_PROCESS_INCOMPATIBLE,
+          "Đơn có cuộn phim không tráng được bằng quy trình của gói đã chọn.",
+          Map.of(ERRORS, violations));
+    }
+  }
+
+  /**
+   * UC20 (N-05): mọi cuộn cross-process phải được khách xác nhận, nếu không 422 {@code
+   * ORDER_CROSS_PROCESS_UNCONFIRMED}; {@code errors} liệt kê tất cả cuộn chưa xác nhận.
+   */
+  private static void requireCrossProcessConfirmed(
+      List<FilmRollRequest> rolls, List<FilmRollContextResponse> films) {
+    List<FieldViolation> violations = new ArrayList<>();
+    for (int i = 0; i < rolls.size(); i++) {
+      FilmRollContextResponse film = films.get(i);
+      if (film.crossProcess() && !Boolean.TRUE.equals(rolls.get(i).crossProcessConfirmed())) {
+        violations.add(
+            new FieldViolation(
+                ROLLS + "[" + i + "].crossProcessConfirmed",
+                ("Cuộn %d (%s) sẽ tráng %s, khác quy trình thường dùng của dòng phim"
+                        + " (cross-process). Hãy xác nhận trước khi đặt đơn.")
+                    .formatted(i + 1, film.displayName(), film.process().displayName())));
+      }
+    }
+    if (!violations.isEmpty()) {
+      throw new BusinessException(
+          ErrorCode.ORDER_CROSS_PROCESS_UNCONFIRMED,
+          "Đơn có cuộn phim tráng cross-process chưa được xác nhận.",
+          Map.of(ERRORS, violations));
+    }
   }
 
   private static FilmRoll toFilmRoll(Long serviceOrderId, PricedRoll priced) {
@@ -1567,6 +1653,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
         order,
         lab,
         rolls,
+        filmRollContextLoader.loadByRollId(rolls),
         processingStageRecordRepository.findByServiceOrderIdOrderByRecordedAtAscIdAsc(
             order.getId()),
         handovers,
@@ -1943,8 +2030,10 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
                 order.getEstimatedTotalVnd(),
                 clientIp)
             : paymentService.getOrderPaymentSummary(order.getId(), clientIp);
+    List<FilmRoll> rolls =
+        filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(order.getId());
     return serviceOrderMapper.toResponse(
-        order, filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(order.getId()), payment);
+        order, rolls, filmRollContextLoader.loadByRollId(rolls), payment);
   }
 
   private static String blankToNull(String value) {

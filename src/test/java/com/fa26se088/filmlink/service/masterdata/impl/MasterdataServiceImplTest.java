@@ -2,6 +2,7 @@ package com.fa26se088.filmlink.service.masterdata.impl;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.fa26se088.filmlink.dto.masterdata.response.FilmFormatResponse;
@@ -143,5 +144,38 @@ class MasterdataServiceImplTest {
 
     assertThat(result).isEmpty();
     verify(filmStockRepository).searchActiveFilmStocks(CatalogStatus.ACTIVE, null);
+  }
+
+  @Test
+  @DisplayName("UC22 N-05 đọc danh mục theo tập id trả cả DISCONTINUED; tập rỗng thì không truy vấn")
+  void getByIds_returnsEveryStatus() {
+    FilmProcess process = new FilmProcess();
+    process.setCode("BW_REVERSAL");
+    process.setStatus(CatalogStatus.DISCONTINUED);
+    FilmFormat format = new FilmFormat();
+    format.setCode("127");
+    format.setStatus(CatalogStatus.DISCONTINUED);
+    FilmStock stock = new FilmStock();
+    stock.setStockName("Gold 200");
+    stock.setDefaultFilmProcess(process);
+    stock.setStatus(CatalogStatus.DISCONTINUED);
+    when(filmProcessRepository.findAllById(List.of(5L))).thenReturn(List.of(process));
+    when(filmFormatRepository.findAllById(List.of(7L))).thenReturn(List.of(format));
+    when(filmStockRepository.findByIdInFetchProcess(List.of(9L))).thenReturn(List.of(stock));
+
+    assertThat(masterdataService.getFilmProcessesByIds(List.of(5L)))
+        .extracting(FilmProcessResponse::code)
+        .containsExactly("BW_REVERSAL");
+    assertThat(masterdataService.getFilmFormatsByIds(List.of(7L)))
+        .extracting(FilmFormatResponse::code)
+        .containsExactly("127");
+    assertThat(masterdataService.getFilmStocksByIds(List.of(9L)))
+        .extracting(FilmStockResponse::stockName)
+        .containsExactly("Gold 200");
+
+    assertThat(masterdataService.getFilmProcessesByIds(List.of())).isEmpty();
+    assertThat(masterdataService.getFilmFormatsByIds(List.of())).isEmpty();
+    assertThat(masterdataService.getFilmStocksByIds(List.of())).isEmpty();
+    verifyNoMoreInteractions(filmProcessRepository, filmFormatRepository, filmStockRepository);
   }
 }
