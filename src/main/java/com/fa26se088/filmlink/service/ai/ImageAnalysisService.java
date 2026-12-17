@@ -2,6 +2,7 @@ package com.fa26se088.filmlink.service.ai;
 
 import com.fa26se088.filmlink.dto.ai.request.ConfirmImageAnalysisRequest;
 import com.fa26se088.filmlink.dto.ai.response.ImageAnalysisResponse;
+import com.fa26se088.filmlink.dto.ai.response.SimilarImageResponse;
 import java.util.Collection;
 import java.util.List;
 
@@ -28,7 +29,8 @@ public interface ImageAnalysisService {
    * @return trạng thái hiện tại của các phân tích trong cuộn (thường còn {@code PENDING})
    * @throws com.fa26se088.filmlink.exception.BusinessException {@code ARCHIVE_ROLL_NOT_FOUND} (404)
    *     khi cuộn không nằm trong archive của Photographer; {@code AI_PROVIDER_UNAVAILABLE} (503)
-   *     khi tính năng đang tắt ({@code filmlink.ai.image-analysis.enabled})
+   *     khi tính năng đang tắt ({@code filmlink.ai.image-analysis.enabled}); {@code
+   *     AI_IMAGE_ANALYSIS_QUOTA_EXCEEDED} (429) khi vượt số ảnh mỗi ngày, không ảnh nào được gửi
    */
   List<ImageAnalysisResponse> requestAnalysis(Long photographerAccountId, Long archiveRollId);
 
@@ -50,11 +52,25 @@ public interface ImageAnalysisService {
       Long photographerAccountId, Long analysisId, ConfirmImageAnalysisRequest request);
 
   /**
-   * UH-08: xử lý lại tối đa {@value #RETRY_BATCH_SIZE} dòng {@code RETRYING} (và {@code PENDING}
-   * bị bỏ dở), cũ nhất trước. Mỗi dòng độc lập. Tính năng tắt thì không làm gì; chạy quá lâu thì dừng
-   * giữa chừng, phần còn lại để lần sau.
+   * UC40, BR-04: các ảnh giống ảnh này nhất trong archive của chính Photographer, giống nhất trước.
+   * Chỉ dùng embedding đã lưu, không gọi LLM.
    *
-   * @return số dòng đã xử lý
+   * @param limit số ảnh tối đa, 1–20 (controller kiểm)
+   * @throws com.fa26se088.filmlink.exception.BusinessException {@code AI_IMAGE_ANALYSIS_NOT_FOUND}
+   *     (404), {@code AI_IMAGE_ANALYSIS_NOT_READY} (409, ảnh nguồn chưa có embedding)
+   */
+  List<SimilarImageResponse> findSimilar(Long photographerAccountId, Long analysisId, int limit);
+
+  /** UC40: tạo lại embedding ở luồng nền, trả về ngay. Lỗi thì job bổ sung sau. */
+  void refreshEmbedding(Long analysisId);
+
+  /**
+   * UH-08: xử lý lại tối đa {@value #RETRY_BATCH_SIZE} dòng {@code RETRYING} (và {@code PENDING}
+   * bị bỏ dở), cũ nhất trước, rồi bổ sung embedding cho tối đa {@value #RETRY_BATCH_SIZE} dòng
+   * {@code COMPLETED} còn thiếu (UC40). Mỗi dòng độc lập. Tính năng tắt thì không làm gì; chạy quá
+   * lâu (tính chung cả hai phần) thì dừng giữa chừng, phần còn lại để lần sau.
+   *
+   * @return số dòng đã xử lý (phân tích lại + đã bổ sung embedding)
    */
   int retryQueued();
 }

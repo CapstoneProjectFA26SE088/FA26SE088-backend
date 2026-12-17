@@ -7,8 +7,12 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -19,6 +23,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fa26se088.filmlink.client.llm.LlmClient;
 import com.fa26se088.filmlink.client.llm.LlmClient.ChatResult;
+import com.fa26se088.filmlink.client.llm.LlmClient.EmbeddingResult;
 import com.fa26se088.filmlink.client.llm.LlmClientException;
 import com.fa26se088.filmlink.client.storage.FullResolutionLinkVerifier;
 import com.fa26se088.filmlink.client.storage.FullResolutionLinkVerifier.LinkVerification;
@@ -43,6 +48,8 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import javax.imageio.ImageIO;
@@ -87,6 +94,8 @@ class ImageAnalysisIntegrationTest {
   private static final List<String> NEXT_STAGES =
       List.of("DEVELOPING", "WASHING", "DRYING", "SCANNING", "QC");
   private static final Duration WAIT = Duration.ofSeconds(20);
+
+  private static final String EMBEDDING_MODEL = "text-embedding-3-small";
 
   private static final String PORTRA_JSON =
       "{\"filmStock\":\"Kodak Portra 400\",\"confidence\":0.92,"
@@ -141,6 +150,11 @@ class ImageAnalysisIntegrationTest {
       String rollIds = "SELECT id FROM film_rolls WHERE service_order_id IN (" + orderIds + ")";
       String scanIds = "SELECT id FROM scan_files WHERE film_roll_id IN (" + rollIds + ")";
       String analysisIds = "SELECT id FROM image_analyses WHERE scan_file_id IN (" + scanIds + ")";
+      // Dòng đếm hạn mức ngày của người yêu cầu phân tích (FK tới user_accounts).
+      jdbcTemplate.update(
+          "DELETE FROM ai_interactions WHERE user_account_id IN"
+              + " (SELECT photographer_account_id FROM service_orders WHERE film_lab_id = ?)",
+          id);
       jdbcTemplate.update(
           "DELETE FROM ai_interactions WHERE feature = 'IMAGE_ANALYSIS'"
               + " AND (request_payload ->> 'imageAnalysisId')::bigint IN ("
@@ -226,6 +240,7 @@ class ImageAnalysisIntegrationTest {
             .andExpect(jsonPath("$[0].status").value("COMPLETED"))
             .andExpect(jsonPath("$[0].attemptCount").value(1))
             .andExpect(jsonPath("$[0].suggestedFilmStock.name").value("Kodak Portra 400"))
+            .andExpect(jsonPath("$[0].lowConfidence").value(false))
             .andExpect(jsonPath("$[0].styleTags", hasSize(3)))
             .andExpect(jsonPath("$[0].description").value("Chân dung ngoài trời, tông ấm."))
             .andExpect(jsonPath("$[0].confirmed").value(false))
@@ -397,8 +412,8 @@ class ImageAnalysisIntegrationTest {
   }
 
   @Test
-  @DisplayName("B1-11 confidence dưới ngưỡng → không có suggestedFilmStock, vẫn có style tag")
-  void belowThreshold_noFilmStockSuggestion() throws Exception {
+  @DisplayName("UC40, BR-67: confidence 0,5 dưới ngưỡng → vẫn có suggestedFilmStock, lowConfidence = true")
+  void belowThreshold_stillSuggests() throws Exception {
     llmReturns(
         "{\"filmStock\":\"Kodak Portra 400\",\"confidence\":0.5,"
             + "\"styleTags\":[\"street\",\"night\"],\"description\":\"Phố đêm.\"}");
@@ -407,8 +422,9 @@ class ImageAnalysisIntegrationTest {
 
     getAnalyses(photographer, roll.archiveRollId())
         .andExpect(status().isOk())
-        .andExpect(jsonPath("$[0].suggestedFilmStock").value(nullValue()))
+        .andExpect(jsonPath("$[0].suggestedFilmStock.name").value("Kodak Portra 400"))
         .andExpect(jsonPath("$[0].confidence").value(0.5))
+        .andExpect(jsonPath("$[0].lowConfidence").value(true))
         .andExpect(jsonPath("$[0].styleTags[0]").value("street"))
         .andExpect(jsonPath("$[0].styleTags[1]").value("night"));
   }
@@ -504,6 +520,241 @@ class ImageAnalysisIntegrationTest {
         .isEqualTo(1);
   }
 
+  // --- B4b: embedding, ảnh tương tự, hạn mức ---
+
+  @Test
+  @DisplayName("UC40, BR-67: COMPLETED → có embedding; sửa dòng phim → embed lại theo bản sửa")
+  void embedding_createdThenRefreshedAfterCorrection() throws Exception {
+    llmReturns(PORTRA_JSON);
+    // Vector khác nhau theo dòng phim trong chuỗi đem embed.
+    embedReturns(text -> text.contains("Ektar 100") ? 90 : 0);
+    Roll roll = deliveredRoll(1);
+    long analysisId = awaitEmbedded(roll).get(0);
+    assertThat(embeddingStart(analysisId)).startsWith("[1,0,");
+    verify(llmClient)
+        .embed(
+            List.of("Chân dung ngoài trời, tông ấm.\nportrait, warm-tone, grainy\nKodak Portra 400"),
+            EMBEDDING_MODEL);
+
+    confirm(
+            photographer,
+            analysisId,
+            "{\"styleTags\":[\"portrait\"],\"filmStockId\":" + stockId("Ektar 100") + "}")
+        .andExpect(status().isOk());
+
+    awaitEmbedded(roll);
+    assertThat(embeddingStart(analysisId)).startsWith("[0,1,");
+    verify(llmClient)
+        .embed(
+            List.of("Chân dung ngoài trời, tông ấm.\nportrait\nKodak Ektar 100"), EMBEDDING_MODEL);
+  }
+
+  @Test
+  @DisplayName("UC40, UH-08: embed lỗi → vẫn COMPLETED, embedding null, /similar 409; job bổ sung sau")
+  void embedding_failureIsFilledByJob() throws Exception {
+    llmReturns(PORTRA_JSON);
+    doThrow(new LlmClientException("HTTP 429")).when(llmClient).embed(anyList(), anyString());
+    Roll roll = deliveredRoll(1);
+    awaitAnalyses(roll, row -> "COMPLETED".equals(row.get("status")));
+    long analysisId = analysisIdOf(roll.scanFileIds().get(0));
+    similar(photographer, analysisId, null)
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.errorCode").value("AI_IMAGE_ANALYSIS_NOT_READY"));
+
+    retryJob.run();
+    assertThat(embeddedIds(roll)).isEmpty();
+    assertThat(statuses(roll)).containsOnly("COMPLETED");
+
+    embedReturns(text -> 0);
+    retryJob.run();
+    assertThat(embeddedIds(roll)).containsExactly(analysisId);
+    similar(photographer, analysisId, null)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$", hasSize(0)));
+  }
+
+  @Test
+  @DisplayName(
+      "UC40, BR-04: ảnh tương tự đúng thứ tự cosine, không có ảnh nguồn, không có ảnh người khác")
+  void similar_orderAndOwnership() throws Exception {
+    // Mỗi ảnh một mô tả "Ảnh n"; vector giả quay góc 0°, 60°, 20°, 90°; ảnh của người khác cũng 0°.
+    AtomicInteger counter = new AtomicInteger();
+    doAnswer(
+            inv ->
+                new ChatResult(
+                    "{\"filmStock\":\"Kodak Portra 400\",\"confidence\":0.92,\"styleTags\":[],"
+                        + "\"description\":\"Ảnh "
+                        + counter.incrementAndGet()
+                        + "\"}",
+                    "gpt-4o-mini",
+                    950,
+                    80))
+        .when(llmClient)
+        .chatWithImage(anyList(), any(), any());
+    embedReturns(
+        text ->
+            Map.of("Ảnh 2", 60, "Ảnh 3", 20, "Ảnh 4", 90)
+                .getOrDefault(text.lines().findFirst().orElse(""), 0));
+    Roll roll = deliveredRoll(4);
+    awaitEmbedded(roll);
+    UserAccount stranger = fixture.createAccount(UserAccountRole.PHOTOGRAPHER);
+    Roll strangerRoll = deliveredRoll(stranger, 1);
+    awaitEmbedded(strangerRoll);
+    long source = analysisIdByDescription(roll, "Ảnh 1");
+    long at20 = analysisIdByDescription(roll, "Ảnh 3");
+    long at60 = analysisIdByDescription(roll, "Ảnh 2");
+    long at90 = analysisIdByDescription(roll, "Ảnh 4");
+    confirm(
+            photographer,
+            at60,
+            "{\"styleTags\":[],\"filmStockId\":" + stockId("Ektar 100") + "}")
+        .andExpect(status().isOk());
+    awaitEmbedded(roll);
+    clearInvocations(llmClient);
+
+    similar(photographer, source, null)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$", hasSize(3)))
+        .andExpect(jsonPath("$[0].analysisId").value(at20))
+        .andExpect(jsonPath("$[0].similarity").value(0.940))
+        .andExpect(jsonPath("$[0].filmStock.name").value("Kodak Portra 400"))
+        .andExpect(jsonPath("$[0].scanFileId").value(scanIdOf(at20)))
+        .andExpect(jsonPath("$[0].archiveRollId").value(roll.archiveRollId()))
+        .andExpect(jsonPath("$[0].previewUrl", notNullValue()))
+        .andExpect(jsonPath("$[1].analysisId").value(at60))
+        .andExpect(jsonPath("$[1].similarity").value(0.5))
+        .andExpect(jsonPath("$[1].filmStock.name").value("Kodak Ektar 100"))
+        .andExpect(jsonPath("$[2].analysisId").value(at90))
+        .andExpect(jsonPath("$[2].similarity").value(0.0));
+    similar(photographer, source, "1")
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$", hasSize(1)))
+        .andExpect(jsonPath("$[0].analysisId").value(at20));
+    verify(llmClient, never()).embed(anyList(), anyString());
+    verify(llmClient, never()).chatWithImage(anyList(), any(), any());
+
+    similar(photographer, source, "0")
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"));
+    similar(photographer, source, "21").andExpect(status().isBadRequest());
+    similar(photographer, source, "20").andExpect(status().isOk());
+    similar(stranger, source, null)
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.errorCode").value("AI_IMAGE_ANALYSIS_NOT_FOUND"));
+    similar(owner, source, null).andExpect(status().isForbidden());
+    mockMvc.perform(get(PATH + "/" + source + "/similar")).andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  @DisplayName("UC40: hết hạn mức 200 ảnh trong ngày → 429, ảnh giữ FAILED; hôm sau gọi lại được")
+  void dailyQuota_blocksThenResets() throws Exception {
+    when(llmClient.chatWithImage(anyList(), any(), any()))
+        .thenThrow(new LlmClientException("HTTP 500"));
+    Roll roll = deliveredRoll(1);
+    awaitAnalyses(roll, row -> ((Number) row.get("attempt_count")).intValue() == 1);
+    retryJob.run();
+    retryJob.run();
+    assertThat(statuses(roll)).containsOnly("FAILED");
+    jdbcTemplate.update(
+        "INSERT INTO ai_interactions (user_account_id, feature, status, request_payload)"
+            + " VALUES (?, 'IMAGE_ANALYSIS', 'SUCCEEDED', '{\"requestedImages\": 200}')",
+        photographer.getId());
+
+    requestAnalysis(roll)
+        .andExpect(status().isTooManyRequests())
+        .andExpect(jsonPath("$.errorCode").value("AI_IMAGE_ANALYSIS_QUOTA_EXCEEDED"));
+    assertThat(statuses(roll)).containsOnly("FAILED");
+
+    jdbcTemplate.update(
+        "UPDATE ai_interactions SET created_at = created_at - interval '1 day'"
+            + " WHERE user_account_id = ?",
+        photographer.getId());
+    llmReturns(PORTRA_JSON);
+    requestAnalysis(roll).andExpect(status().isAccepted());
+    awaitAnalyses(roll, row -> "COMPLETED".equals(row.get("status")));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT request_payload ->> 'requestedImages' FROM ai_interactions"
+                    + " WHERE user_account_id = ? ORDER BY id DESC LIMIT 1",
+                String.class,
+                photographer.getId()))
+        .isEqualTo("1");
+  }
+
+  // --- helpers: embedding ---
+
+  /** Vector giả 1536 chiều: quay {@code degrees} độ trong mặt phẳng hai chiều đầu. */
+  private void embedReturns(Function<String, Integer> degreesOfText) {
+    doAnswer(
+            inv -> {
+              List<String> texts = inv.getArgument(0);
+              double radians = Math.toRadians(degreesOfText.apply(texts.get(0)));
+              float[] vector = new float[1_536];
+              vector[0] = Math.round(Math.cos(radians) * 1e6) / 1e6f;
+              vector[1] = Math.round(Math.sin(radians) * 1e6) / 1e6f;
+              return new EmbeddingResult(List.of(vector), EMBEDDING_MODEL, 20);
+            })
+        .when(llmClient)
+        .embed(anyList(), anyString());
+  }
+
+  /** Chờ mọi ảnh của cuộn có embedding; trả id phân tích. */
+  private List<Long> awaitEmbedded(Roll roll) throws InterruptedException {
+    long deadline = System.nanoTime() + WAIT.toNanos();
+    while (System.nanoTime() < deadline) {
+      List<Long> ids = embeddedIds(roll);
+      if (ids.size() == roll.scanFileIds().size()) {
+        return ids;
+      }
+      Thread.sleep(50);
+    }
+    throw new AssertionError("Image analyses were not embedded: " + embeddedIds(roll));
+  }
+
+  private List<Long> embeddedIds(Roll roll) {
+    return jdbcTemplate.queryForList(
+        "SELECT id FROM image_analyses WHERE scan_file_id = ANY (?)"
+            + " AND embedding IS NOT NULL AND embedding_model = 'text-embedding-3-small'",
+        Long.class,
+        (Object) roll.scanFileIds().toArray(Long[]::new));
+  }
+
+  private String embeddingStart(long analysisId) {
+    return jdbcTemplate
+        .queryForObject(
+            "SELECT embedding::text FROM image_analyses WHERE id = ?", String.class, analysisId)
+        .substring(0, 10);
+  }
+
+  private long analysisIdByDescription(Roll roll, String description) {
+    return jdbcTemplate.queryForObject(
+        "SELECT id FROM image_analyses WHERE scan_file_id = ANY (?) AND description = ?",
+        Long.class,
+        roll.scanFileIds().toArray(Long[]::new),
+        description);
+  }
+
+  private long scanIdOf(long analysisId) {
+    return jdbcTemplate.queryForObject(
+        "SELECT scan_file_id FROM image_analyses WHERE id = ?", Long.class, analysisId);
+  }
+
+  private ResultActions similar(UserAccount account, long analysisId, String limit)
+      throws Exception {
+    var request =
+        get(PATH + "/" + analysisId + "/similar")
+            .header(HttpHeaders.AUTHORIZATION, bearer(account));
+    return mockMvc.perform(limit == null ? request : request.param("limit", limit));
+  }
+
+  private ResultActions requestAnalysis(Roll roll) throws Exception {
+    return mockMvc.perform(
+        post(PATH)
+            .header(HttpHeaders.AUTHORIZATION, bearer(photographer))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"archiveRollId\":" + roll.archiveRollId() + "}"));
+  }
+
   // --- helpers: phân tích ---
 
   private record Roll(long archiveRollId, List<Long> scanFileIds) {}
@@ -577,7 +828,11 @@ class ImageAnalysisIntegrationTest {
 
   /** Đơn 1 cuộn tới QC, lab upload {@code previewCount} ảnh + link, giao scan. */
   private Roll deliveredRoll(int previewCount) throws Exception {
-    long orderId = createOrderAtQc(photographer);
+    return deliveredRoll(photographer, previewCount);
+  }
+
+  private Roll deliveredRoll(UserAccount account, int previewCount) throws Exception {
+    long orderId = createOrderAtQc(account);
     long rollId = rollIds(orderId).get(0);
     uploadScans(orderId, rollId, previewCount).andExpect(status().isOk());
     mockMvc

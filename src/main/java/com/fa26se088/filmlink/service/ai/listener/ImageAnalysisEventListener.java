@@ -1,6 +1,7 @@
 package com.fa26se088.filmlink.service.ai.listener;
 
 import com.fa26se088.filmlink.service.ai.ImageAnalysisService;
+import com.fa26se088.filmlink.service.ai.event.ImageAnalysisConfirmedEvent;
 import com.fa26se088.filmlink.service.ai.impl.ImageAnalysisProperties;
 import com.fa26se088.filmlink.service.archive.event.PreviewScansAddedEvent;
 import lombok.RequiredArgsConstructor;
@@ -36,6 +37,14 @@ public class ImageAnalysisEventListener {
           "Could not queue image analysis for {} preview scans; upload is unaffected",
           event.scanFileIds().size(),
           ex);
+    }
+  }
+
+  /** UC40, BR-67: nội dung ảnh theo lựa chọn của Photographer → tạo lại embedding sau commit. */
+  @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+  public void onAnalysisConfirmed(ImageAnalysisConfirmedEvent event) {
+    if (properties.enabled()) {
+      imageAnalysisService.refreshEmbedding(event.analysisId());
     }
   }
 }

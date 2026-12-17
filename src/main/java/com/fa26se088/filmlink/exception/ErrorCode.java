@@ -296,8 +296,16 @@ public enum ErrorCode {
   AI_NEGATIVE_CONVERSION_EXPIRED(HttpStatus.GONE, null),
   /** UC40, BR-04: phân tích ảnh không tồn tại hoặc ảnh không nằm trong archive của mình. */
   AI_IMAGE_ANALYSIS_NOT_FOUND(HttpStatus.NOT_FOUND, null),
-  /** UC40, BR-67: chỉ xác nhận / sửa được gợi ý khi phân tích đã {@code COMPLETED}. */
-  AI_IMAGE_ANALYSIS_NOT_READY(HttpStatus.CONFLICT, null);
+  /**
+   * UC40, BR-67: chỉ xác nhận / sửa được gợi ý khi phân tích đã {@code COMPLETED}; chỉ tìm được ảnh
+   * tương tự khi ảnh nguồn đã có embedding.
+   */
+  AI_IMAGE_ANALYSIS_NOT_READY(HttpStatus.CONFLICT, null),
+  /**
+   * UC40: tài khoản đã yêu cầu phân tích quá số ảnh cho phép trong ngày (giờ Việt Nam), cấu hình
+   * {@code filmlink.ai.image-analysis.daily-image-quota}.
+   */
+  AI_IMAGE_ANALYSIS_QUOTA_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, null);
 
   private final HttpStatus httpStatus;
   private final String messageCode;

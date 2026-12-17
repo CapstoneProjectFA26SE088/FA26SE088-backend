@@ -13,17 +13,14 @@ import com.fa26se088.filmlink.entity.ai.ImageAnalysis;
 import com.fa26se088.filmlink.entity.ai.enums.AiFeature;
 import com.fa26se088.filmlink.entity.ai.enums.AiInteractionStatus;
 import com.fa26se088.filmlink.entity.ai.enums.ImageAnalysisStatus;
-import com.fa26se088.filmlink.entity.masterdata.enums.SystemParameterKey;
 import com.fa26se088.filmlink.repository.ai.AiInteractionRepository;
 import com.fa26se088.filmlink.repository.ai.ImageAnalysisRepository;
 import com.fa26se088.filmlink.service.ai.image.ImageCodec;
 import com.fa26se088.filmlink.service.ai.impl.ImageAnalysisResultParser.ParsedResult;
 import com.fa26se088.filmlink.service.archive.ArchiveService;
 import com.fa26se088.filmlink.service.masterdata.MasterdataService;
-import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import jakarta.annotation.PreDestroy;
 import java.awt.image.BufferedImage;
-import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -111,7 +108,6 @@ public class ImageAnalysisProcessor {
   private final StorageClient storageClient;
   private final LlmClient llmClient;
   private final MasterdataService masterdataService;
-  private final SystemParameterService systemParameterService;
   private final ImageAnalysisProperties properties;
   private final TransactionTemplate readTx;
   private final TransactionTemplate writeTx;
@@ -124,7 +120,6 @@ public class ImageAnalysisProcessor {
       StorageClient storageClient,
       LlmClient llmClient,
       MasterdataService masterdataService,
-      SystemParameterService systemParameterService,
       ImageAnalysisProperties properties,
       PlatformTransactionManager transactionManager) {
     this.imageAnalysisRepository = imageAnalysisRepository;
@@ -133,7 +128,6 @@ public class ImageAnalysisProcessor {
     this.storageClient = storageClient;
     this.llmClient = llmClient;
     this.masterdataService = masterdataService;
-    this.systemParameterService = systemParameterService;
     this.properties = properties;
     this.readTx = new TransactionTemplate(transactionManager);
     this.readTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -155,9 +149,10 @@ public class ImageAnalysisProcessor {
    *   <li>Tải ảnh ({@link StorageClient#download}), thu về cạnh dài 512 px, JPEG.
    *   <li>Gọi LLM vision kèm danh sách tên dòng phim ACTIVE (≤ {@value #MAX_FILM_STOCK_NAMES}) và
    *       bộ style tag cố định; chờ tối đa {@code filmlink.ai.image-analysis.timeout}.
-   *   <li>Kiểm kết quả ({@link ImageAnalysisResultParser}). Dòng phim chỉ được gợi ý ({@code
-   *       predicted_film_stock_id}) khi {@code confidence ≥ IMAGE_ANALYSIS_CONFIDENCE_THRESHOLD};
-   *       thấp hơn vẫn lưu {@code film_stock_confidence} và style tag → {@code COMPLETED}.
+   *   <li>Kiểm kết quả ({@link ImageAnalysisResultParser}). Dòng phim AI chọn trong danh mục luôn
+   *       được lưu ({@code predicted_film_stock_id}) kèm {@code film_stock_confidence} → {@code
+   *       COMPLETED}. Dưới ngưỡng {@code IMAGE_ANALYSIS_CONFIDENCE_THRESHOLD} vẫn là gợi ý; API đánh
+   *       dấu {@code lowConfidence}.
    *   <li>Lỗi (không có file, LLM chưa cấu hình / lỗi / hết giờ, JSON hỏng) → {@code attempt_count
    *       + 1}, {@code last_error}; còn lượt → {@code RETRYING}, hết lượt ({@code maxAttempts}) →
    *       {@code FAILED}. AI không bao giờ tự gắn tag ({@code is_confirmed} giữ nguyên).
@@ -268,14 +263,6 @@ public class ImageAnalysisProcessor {
       ParsedResult result,
       ChatResult chat,
       long startNanos) {
-    BigDecimal threshold =
-        systemParameterService.getDecimal(SystemParameterKey.IMAGE_ANALYSIS_CONFIDENCE_THRESHOLD);
-    Long predicted =
-        result.filmStockId() != null
-                && result.confidence() != null
-                && result.confidence().compareTo(threshold) >= 0
-            ? result.filmStockId()
-            : null;
     int latencyMs = elapsedMs(startNanos);
     Outcome outcome =
         writeTx.execute(
@@ -287,7 +274,7 @@ public class ImageAnalysisProcessor {
               analysis.setAttemptCount((short) (analysis.getAttemptCount() + 1));
               analysis.setStatus(ImageAnalysisStatus.COMPLETED);
               analysis.setLastError(null);
-              analysis.setPredictedFilmStockId(predicted);
+              analysis.setPredictedFilmStockId(result.filmStockId());
               analysis.setFilmStockConfidence(result.confidence());
               analysis.setStyleTags(result.styleTags());
               analysis.setDescription(result.description());
@@ -304,7 +291,7 @@ public class ImageAnalysisProcessor {
               Map<String, Object> response = new LinkedHashMap<>();
               response.put("filmStockId", result.filmStockId());
               response.put("confidence", result.confidence());
-              response.put("suggestedFilmStockId", predicted);
+              response.put("suggestedFilmStockId", result.filmStockId());
               response.put("styleTags", result.styleTags());
               response.put("description", result.description());
               interaction.setResponsePayload(response);
@@ -316,7 +303,7 @@ public class ImageAnalysisProcessor {
             + " {} ms",
         analysisId,
         outcome,
-        predicted,
+        result.filmStockId(),
         result.confidence(),
         result.styleTags().size(),
         chat.model(),

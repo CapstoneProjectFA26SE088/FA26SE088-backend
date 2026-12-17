@@ -15,6 +15,10 @@ public interface ScanFileRepository extends JpaRepository<ScanFile, Long> {
           + " order by s.frameNumber asc, s.id asc")
   List<ScanFile> findCurrentByFilmRollId(@Param("filmRollId") Long filmRollId);
 
+  /** UC40: ảnh xem trước hiện hành của nhiều cuộn trong một query. */
+  @Query("select s from ScanFile s where s.filmRollId in :filmRollIds and s.current = true")
+  List<ScanFile> findCurrentByFilmRollIds(@Param("filmRollIds") Collection<Long> filmRollIds);
+
   /** Số ảnh hiện hành của một cuộn (giới hạn 100 ảnh mỗi cuộn). */
   @Query("select count(s) from ScanFile s where s.filmRollId = :filmRollId and s.current = true")
   long countCurrentByFilmRollId(@Param("filmRollId") Long filmRollId);

@@ -22,18 +22,15 @@ import com.fa26se088.filmlink.entity.ai.enums.AiFeature;
 import com.fa26se088.filmlink.entity.ai.enums.AiInteractionStatus;
 import com.fa26se088.filmlink.entity.ai.enums.ImageAnalysisStatus;
 import com.fa26se088.filmlink.entity.masterdata.enums.CatalogStatus;
-import com.fa26se088.filmlink.entity.masterdata.enums.SystemParameterKey;
 import com.fa26se088.filmlink.repository.ai.AiInteractionRepository;
 import com.fa26se088.filmlink.repository.ai.ImageAnalysisRepository;
 import com.fa26se088.filmlink.service.ai.impl.ImageAnalysisProcessor.Outcome;
 import com.fa26se088.filmlink.service.archive.ArchiveService;
 import com.fa26se088.filmlink.service.masterdata.MasterdataService;
-import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
@@ -65,7 +62,6 @@ class ImageAnalysisProcessorTest {
   @Mock private StorageClient storageClient;
   @Mock private LlmClient llmClient;
   @Mock private MasterdataService masterdataService;
-  @Mock private SystemParameterService systemParameterService;
   @Mock private PlatformTransactionManager transactionManager;
 
   private ImageAnalysisProcessor processor;
@@ -81,8 +77,7 @@ class ImageAnalysisProcessorTest {
             storageClient,
             llmClient,
             masterdataService,
-            systemParameterService,
-            new ImageAnalysisProperties(Duration.ofSeconds(2), 3, true),
+            new ImageAnalysisProperties(Duration.ofSeconds(2), 3, true, 200),
             transactionManager);
     when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
     analysis = new ImageAnalysis();
@@ -100,8 +95,6 @@ class ImageAnalysisProcessorTest {
                     PORTRA_ID, "Portra 400", "Kodak", (short) 400, 1L, "C-41", CatalogStatus.ACTIVE),
                 new FilmStockResponse(
                     2L, "Ektar 100", "Kodak", (short) 100, 1L, "C-41", CatalogStatus.ACTIVE)));
-    when(systemParameterService.getDecimal(SystemParameterKey.IMAGE_ANALYSIS_CONFIDENCE_THRESHOLD))
-        .thenReturn(new BigDecimal("0.80"));
   }
 
   @Test
@@ -144,14 +137,14 @@ class ImageAnalysisProcessorTest {
   }
 
   @Test
-  @DisplayName("B1-11 confidence dưới ngưỡng → không có dòng phim gợi ý, vẫn lưu confidence và style tag")
+  @DisplayName("UC40, BR-67: confidence dưới ngưỡng → vẫn lưu dòng phim AI chọn, confidence và style tag")
   void process_belowThreshold() {
     llmReturns(
         "{\"filmStock\":\"Kodak Portra 400\",\"confidence\":0.5,\"styleTags\":[\"street\"]}");
 
     assertThat(processor.process(ANALYSIS_ID)).isEqualTo(Outcome.COMPLETED);
 
-    assertThat(analysis.getPredictedFilmStockId()).isNull();
+    assertThat(analysis.getPredictedFilmStockId()).isEqualTo(PORTRA_ID);
     assertThat(analysis.getFilmStockConfidence()).isEqualByComparingTo("0.500");
     assertThat(analysis.getStyleTags()).containsExactly("street");
   }
@@ -214,8 +207,7 @@ class ImageAnalysisProcessorTest {
             storageClient,
             llmClient,
             masterdataService,
-            systemParameterService,
-            new ImageAnalysisProperties(Duration.ofMillis(100), 3, true),
+            new ImageAnalysisProperties(Duration.ofMillis(100), 3, true, 200),
             transactionManager);
     when(llmClient.chatWithImage(anyList(), any(), any()))
         .thenAnswer(

@@ -354,6 +354,27 @@ public class ArchiveServiceImpl implements ArchiveService {
         .toList();
   }
 
+  @Override
+  @Transactional(readOnly = true)
+  public List<ScanFileRefResponse> getCurrentScanFileRefs(Collection<Long> filmRollIds) {
+    if (filmRollIds.isEmpty()) {
+      return List.of();
+    }
+    return scanFileRepository.findCurrentByFilmRollIds(filmRollIds).stream()
+        .map(ArchiveServiceImpl::toRef)
+        .toList();
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public Map<Long, Long> getArchiveRollIds(Collection<Long> filmRollIds) {
+    if (filmRollIds.isEmpty()) {
+      return Map.of();
+    }
+    return archiveRollRepository.findByFilmRollIdIn(filmRollIds).stream()
+        .collect(Collectors.toMap(ArchiveRoll::getFilmRollId, ArchiveRoll::getId));
+  }
+
   private static ScanFileRefResponse toRef(ScanFile scan) {
     return new ScanFileRefResponse(
         scan.getId(),
