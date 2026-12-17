@@ -6,13 +6,14 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 /**
- * DEL-GEO-01: Kết quả geocoding / reverse-geocoding từ Google Maps Geocoding API.
+ * DEL-GEO-01: Kết quả geocoding / reverse-geocoding từ dịch vụ bản đồ (mặc định Goong).
  *
- * <p>Ánh xạ từ {@code GeocodingResult[0]} trả về bởi API:
+ * <p>Ánh xạ từ kết quả đầu tiên của nhà cung cấp:
  * <ul>
- *   <li>{@code formattedAddress} — địa chỉ chuẩn hóa do Google cung cấp.
+ *   <li>{@code formattedAddress} — địa chỉ chuẩn hóa do dịch vụ bản đồ cung cấp.
  *   <li>{@code latitude} / {@code longitude} — tọa độ trung tâm (geometry.location).
- *   <li>{@code placeId} — Google Place ID, dùng để tra cứu chi tiết địa điểm sau này.
+ *   <li>{@code placeId} — mã địa điểm của nhà cung cấp, dùng để tra cứu chi tiết sau này.
+ *   <li>{@code province} / {@code district} / {@code ward} — có thể {@code null}.
  * </ul>
  */
 @Data
@@ -21,7 +22,7 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 public class GeocodeResponseDTO {
 
-  /** Địa chỉ đã được Google chuẩn hóa, ví dụ: "170 Trần Duy Hưng, Cầu Giấy, Hà Nội". */
+  /** Địa chỉ đã được chuẩn hóa, ví dụ: "170 Trần Duy Hưng, Cầu Giấy, Hà Nội". */
   private String formattedAddress;
 
   /** Vĩ độ (latitude), ví dụ: 21.0083. */
@@ -30,10 +31,16 @@ public class GeocodeResponseDTO {
   /** Kinh độ (longitude), ví dụ: 105.8411. */
   private double longitude;
 
-  /**
-   * Google Place ID — mã định danh duy nhất của địa điểm trong Google Maps.
-   * Dùng để gọi Places API hoặc lấy đường link Google Maps.
-   */
+  /** Mã địa điểm của nhà cung cấp bản đồ đang dùng; mã của Goong và Google không dùng lẫn được. */
   private String placeId;
+
+  /** Tỉnh / thành phố, {@code null} khi nhà cung cấp không trả. */
+  private String province;
+
+  /** Quận / huyện. Sau sáp nhập hành chính 2025 thường là {@code null}. */
+  private String district;
+
+  /** Phường / xã, {@code null} khi nhà cung cấp không trả. */
+  private String ward;
 }
 

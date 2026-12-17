@@ -3,13 +3,15 @@ package com.fa26se088.filmlink.config;
 import com.google.maps.GeoApiContext;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import java.util.concurrent.TimeUnit;
 
 /**
- * Cấu hình Google Maps Platform — Geocoding API.
+ * Cấu hình Google Maps Platform — Geocoding API. Chỉ nạp khi {@code
+ * filmlink.maps.provider=google}; mặc định hệ thống dùng Goong.
  *
  * <p>Bean {@link GeoApiContext} là thread-safe, singleton; mọi request geocoding đi qua một
  * instance duy nhất (giống cách {@code RestClient} được sử dụng trong GHN delivery provider).
@@ -20,6 +22,7 @@ import java.util.concurrent.TimeUnit;
  */
 @Slf4j
 @Configuration
+@ConditionalOnProperty(name = "filmlink.maps.provider", havingValue = "google")
 public class GoogleMapsConfig {
 
   @Value("${google.maps.api-key:}")
