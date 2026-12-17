@@ -18,6 +18,7 @@ import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import java.util.Collection;
 import java.util.Map;
 import java.util.Optional;
+import org.springframework.web.multipart.MultipartFile;
 
 /** Vòng đời tài khoản: đăng ký Photographer, xác thực email, hồ sơ của chính mình (UC06), đổi mật khẩu (UC02), quên mật khẩu (SCR-03), tạo tài khoản Admin. */
 public interface UserAccountService {
@@ -163,6 +164,18 @@ public interface UserAccountService {
    */
   UserAccountResponse updateAccount(
       Long id, UpdateAccountRequest request, AuthenticatedAccount currentAccount);
+
+  /**
+   * ACC-09, SCR-05: tải lên hoặc thay ảnh đại diện của chính mình (JPG/PNG, tối đa 5 MB).
+   *
+   * @param accountId tài khoản đang đăng nhập
+   * @param file ảnh đại diện
+   * @return thông tin tài khoản kèm link ảnh mới
+   */
+  UserAccountResponse updateAvatar(Long accountId, MultipartFile file);
+
+  /** ACC-09: gỡ ảnh đại diện của chính mình. Không lỗi nếu chưa có ảnh. */
+  void deleteAvatar(Long accountId);
 
   /**
    * ACC-09: Vô hiệu hoá tài khoản / xóa mềm (Soft Delete).
