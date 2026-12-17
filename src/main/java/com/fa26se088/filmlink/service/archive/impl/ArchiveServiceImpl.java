@@ -7,6 +7,7 @@ import com.fa26se088.filmlink.client.storage.StoragePurpose;
 import com.fa26se088.filmlink.dto.archive.response.ArchiveRollResponse;
 import com.fa26se088.filmlink.dto.archive.response.ArchiveRollSummaryResponse;
 import com.fa26se088.filmlink.dto.archive.response.RollScanStatusResponse;
+import com.fa26se088.filmlink.dto.archive.response.ScanFileRefResponse;
 import com.fa26se088.filmlink.dto.archive.response.ScanFileResponse;
 import com.fa26se088.filmlink.dto.archive.response.StampedImageResponse;
 import com.fa26se088.filmlink.entity.archive.ArchiveRoll;
@@ -18,6 +19,7 @@ import com.fa26se088.filmlink.repository.archive.ArchiveRollRepository;
 import com.fa26se088.filmlink.repository.archive.ScanFileRepository;
 import com.fa26se088.filmlink.repository.archive.ScanFileRepository.PreviewCountRow;
 import com.fa26se088.filmlink.service.archive.ArchiveService;
+import com.fa26se088.filmlink.service.archive.event.PreviewScansAddedEvent;
 import com.fa26se088.filmlink.service.archive.impl.CopyrightStamper.StampedImage;
 import com.fa26se088.filmlink.service.archive.impl.CopyrightStamper.UnstampableImageException;
 import java.io.ByteArrayInputStream;
@@ -43,6 +45,7 @@ import javax.imageio.stream.ImageInputStream;
 import javax.imageio.stream.MemoryCacheImageInputStream;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
@@ -83,6 +86,7 @@ public class ArchiveServiceImpl implements ArchiveService {
   private final ArchiveMapper archiveMapper;
   private final CopyrightStamper copyrightStamper;
   private final Clock clock;
+  private final ApplicationEventPublisher eventPublisher;
 
   /**
    * UC26, BR-08, BR-69: thêm ảnh xem trước, đóng bằng chứng bản quyền trước khi lưu.
@@ -181,6 +185,9 @@ public class ArchiveServiceImpl implements ArchiveService {
       rows.add(scan);
     }
     scanFileRepository.saveAll(rows);
+    // UC40: domain ai phân tích ảnh sau khi commit (bất đồng bộ, upload không chờ AI).
+    eventPublisher.publishEvent(
+        new PreviewScansAddedEvent(rows.stream().map(ScanFile::getId).toList()));
     return currentPreviews(filmRollId);
   }
 
@@ -331,6 +338,29 @@ public class ArchiveServiceImpl implements ArchiveService {
     Year year = Year.now(clock.withZone(COPYRIGHT_ZONE));
     StampedImage image = stamp(jpeg, holder, year, "Ảnh", 1);
     return new StampedImageResponse(image.bytes(), image.width(), image.height(), image.sha256Hex());
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public Optional<ScanFileRefResponse> findScanFileRef(Long scanFileId) {
+    return scanFileRepository.findById(scanFileId).map(ArchiveServiceImpl::toRef);
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public List<ScanFileRefResponse> getCurrentScanFileRefs(Long filmRollId) {
+    return scanFileRepository.findCurrentByFilmRollId(filmRollId).stream()
+        .map(ArchiveServiceImpl::toRef)
+        .toList();
+  }
+
+  private static ScanFileRefResponse toRef(ScanFile scan) {
+    return new ScanFileRefResponse(
+        scan.getId(),
+        scan.getFilmRollId(),
+        scan.getFrameNumber(),
+        scan.getBlobKey(),
+        scan.isCurrent());
   }
 
   private List<ScanFileResponse> currentPreviews(Long filmRollId) {

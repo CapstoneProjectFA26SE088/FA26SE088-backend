@@ -23,6 +23,7 @@ import com.fa26se088.filmlink.exception.ErrorCode;
 import com.fa26se088.filmlink.mapper.archive.ArchiveMapper;
 import com.fa26se088.filmlink.repository.archive.ArchiveRollRepository;
 import com.fa26se088.filmlink.repository.archive.ScanFileRepository;
+import com.fa26se088.filmlink.service.archive.event.PreviewScansAddedEvent;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -48,6 +49,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -65,6 +67,7 @@ class ArchiveServiceImplTest {
   @Mock private ScanFileRepository scanFileRepository;
   @Mock private StorageClient storageClient;
   @Mock private FullResolutionLinkVerifier verifier;
+  @Mock private ApplicationEventPublisher eventPublisher;
 
   private ArchiveServiceImpl service;
 
@@ -78,7 +81,8 @@ class ArchiveServiceImplTest {
             verifier,
             new ArchiveMapper(),
             new CopyrightStamper(),
-            Clock.fixed(NOW, ZoneOffset.UTC));
+            Clock.fixed(NOW, ZoneOffset.UTC),
+            eventPublisher);
   }
 
   @AfterEach
@@ -132,6 +136,11 @@ class ArchiveServiceImplTest {
     assertThat(rows.get(0).getChecksumSha256()).isEqualTo(sha256(uploaded.get(0))).hasSize(64);
     assertThat(rows.get(1).getChecksumSha256()).isEqualTo(sha256(uploaded.get(1)));
     assertThat(rows).allSatisfy(row -> assertThat(row.isCurrent()).isTrue());
+    // B1-11 (UC40): báo domain ai một event cho cả lần upload, mỗi ảnh một id.
+    ArgumentCaptor<PreviewScansAddedEvent> event =
+        ArgumentCaptor.forClass(PreviewScansAddedEvent.class);
+    verify(eventPublisher).publishEvent(event.capture());
+    assertThat(event.getValue().scanFileIds()).hasSize(2);
   }
 
   /** BR-69: tên Photographer toàn khoảng trắng → metadata ghi tên mặc định. */
