@@ -9,6 +9,7 @@ import com.fa26se088.filmlink.dto.machine.response.OrderScheduleChangeResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.PrintSizeResponse;
 import com.fa26se088.filmlink.dto.order.response.FilmArchiveRollResponse;
 import com.fa26se088.filmlink.dto.order.response.FilmArchiveRollSummaryResponse;
+import com.fa26se088.filmlink.dto.order.response.FilmRollContextResponse;
 import com.fa26se088.filmlink.dto.order.response.FilmRollDamagePhotoResponse;
 import com.fa26se088.filmlink.dto.order.response.FilmRollResponse;
 import com.fa26se088.filmlink.dto.order.response.LabServiceOrderResponse;
@@ -38,8 +39,13 @@ public class ServiceOrderMapper {
   /**
    * @param payment link thanh toán do service dựng (hiện luôn {@code null}); mapper không gọi
    *     service
+   * @param films {@code filmRollId →} thông tin cuộn phim (N-05), do service nạp theo lô
    */
-  public ServiceOrderResponse toResponse(ServiceOrder order, List<FilmRoll> rolls, Object payment) {
+  public ServiceOrderResponse toResponse(
+      ServiceOrder order,
+      List<FilmRoll> rolls,
+      Map<Long, FilmRollContextResponse> films,
+      Object payment) {
     return new ServiceOrderResponse(
         order.getId(),
         order.getOrderCode(),
@@ -58,7 +64,11 @@ public class ServiceOrderMapper {
         order.getEstimatedTotalVnd(),
         order.getExpectedReturnAt(),
         order.getLabResponseDueAt(),
-        rolls.stream().map(this::toRollResponse).toList(),
+        rolls.stream()
+            .map(
+                roll ->
+                    toRollResponse(roll, List.of(), null, null, null, films.get(roll.getId())))
+            .toList(),
         payment,
         order.getCreatedAt());
   }
@@ -70,6 +80,7 @@ public class ServiceOrderMapper {
   public LabServiceOrderResponse toLabResponse(
       ServiceOrder order,
       List<FilmRoll> rolls,
+      Map<Long, FilmRollContextResponse> films,
       OrderPhotographerResponse photographer,
       List<FilmHandoverResponse> handovers,
       List<ProcessingStageRecord> stages,
@@ -78,6 +89,7 @@ public class ServiceOrderMapper {
     return toLabResponse(
         order,
         rolls,
+        films,
         photographer,
         handovers,
         stages,
@@ -96,6 +108,7 @@ public class ServiceOrderMapper {
   public LabServiceOrderResponse toLabResponse(
       ServiceOrder order,
       List<FilmRoll> rolls,
+      Map<Long, FilmRollContextResponse> films,
       OrderPhotographerResponse photographer,
       List<FilmHandoverResponse> handovers,
       List<ProcessingStageRecord> stages,
@@ -108,6 +121,7 @@ public class ServiceOrderMapper {
     return toLabResponse(
         order,
         rolls,
+        films,
         photographer,
         handovers,
         stages,
@@ -123,7 +137,8 @@ public class ServiceOrderMapper {
   /**
    * UC22, UC23, UC69, UC24, UC26, TC022: chi tiết đơn cho chủ lab; {@code photographer} do service
    * đọc qua domain account, {@code handovers} đọc qua domain delivery, {@code stages} theo thứ tự
-   * thời gian, {@code scanStatuses} ({@code filmRollId →} tình trạng scan) đọc qua domain archive,
+   * thời gian, {@code films} ({@code filmRollId →} thông tin cuộn phim, N-05) do service nạp theo
+   * lô, {@code scanStatuses} ({@code filmRollId →} tình trạng scan) đọc qua domain archive,
    * {@code damagePhotosByRollId} đọc gộp từ {@code film_roll_damage_photos}, {@code
    * scheduleChanges} đọc từ domain machine (mới nhất trước), {@code filmReturnPending} do service
    * tính (BR-25), {@code outstandingVnd} do service tính (BR-18).
@@ -131,6 +146,7 @@ public class ServiceOrderMapper {
   public LabServiceOrderResponse toLabResponse(
       ServiceOrder order,
       List<FilmRoll> rolls,
+      Map<Long, FilmRollContextResponse> films,
       OrderPhotographerResponse photographer,
       List<FilmHandoverResponse> handovers,
       List<ProcessingStageRecord> stages,
@@ -176,7 +192,8 @@ public class ServiceOrderMapper {
                     toLabRollResponse(
                         roll,
                         scanStatuses.get(roll.getId()),
-                        damagePhotosByRollId.getOrDefault(roll.getId(), List.of())))
+                        damagePhotosByRollId.getOrDefault(roll.getId(), List.of()),
+                        films.get(roll.getId())))
             .toList(),
         handovers,
         stages.stream().map(this::toStageResponse).toList(),
@@ -241,6 +258,7 @@ public class ServiceOrderMapper {
       ServiceOrder order,
       FilmLabBriefResponse lab,
       List<FilmRoll> rolls,
+      Map<Long, FilmRollContextResponse> films,
       List<ProcessingStageRecord> stages,
       List<FilmHandoverResponse> handovers,
       Map<Long, List<FilmRollDamagePhotoResponse>> damagePhotosByRollId,
@@ -250,6 +268,7 @@ public class ServiceOrderMapper {
         order,
         lab,
         rolls,
+        films,
         stages,
         handovers,
         damagePhotosByRollId,
@@ -269,6 +288,7 @@ public class ServiceOrderMapper {
       ServiceOrder order,
       FilmLabBriefResponse lab,
       List<FilmRoll> rolls,
+      Map<Long, FilmRollContextResponse> films,
       List<ProcessingStageRecord> stages,
       List<FilmHandoverResponse> handovers,
       Map<Long, List<FilmRollDamagePhotoResponse>> damagePhotosByRollId,
@@ -282,6 +302,7 @@ public class ServiceOrderMapper {
         order,
         lab,
         rolls,
+        films,
         stages,
         handovers,
         damagePhotosByRollId,
@@ -299,6 +320,7 @@ public class ServiceOrderMapper {
    * qua domain delivery (bỏ người thực hiện phía lab), {@code stages} theo thứ tự thời gian (bỏ
    * người ghi), {@code scheduleChanges} đọc từ domain machine (mới nhất trước).
    *
+   * @param films {@code filmRollId →} thông tin cuộn phim (N-05), do service nạp theo lô
    * @param damagePhotosByRollId {@code filmRollId →} danh sách ảnh bằng chứng cuộn hỏng (BR-26)
    * @param archiveRollIds {@code filmRollId → archiveRollId} của các cuộn đã giao scan (UC28);
    *     rỗng khi đơn chưa giao scan
@@ -313,6 +335,7 @@ public class ServiceOrderMapper {
       ServiceOrder order,
       FilmLabBriefResponse lab,
       List<FilmRoll> rolls,
+      Map<Long, FilmRollContextResponse> films,
       List<ProcessingStageRecord> stages,
       List<FilmHandoverResponse> handovers,
       Map<Long, List<FilmRollDamagePhotoResponse>> damagePhotosByRollId,
@@ -358,7 +381,8 @@ public class ServiceOrderMapper {
                         damagePhotosByRollId.getOrDefault(roll.getId(), List.of()),
                         archiveRollIds.get(roll.getId()),
                         null,
-                        null))
+                        null,
+                        films.get(roll.getId())))
             .toList(),
         stages.stream().map(this::toStageResponse).toList(),
         handovers.stream().map(this::toOrderHandoverResponse).toList(),
@@ -418,18 +442,21 @@ public class ServiceOrderMapper {
   }
 
   /** UC26: cuộn kèm số ảnh xem trước và link file gốc cho chủ lab ({@code scan} có thể null). */
-  public FilmRollResponse toLabRollResponse(FilmRoll roll, RollScanStatusResponse scan) {
-    return toLabRollResponse(roll, scan, List.of());
+  public FilmRollResponse toLabRollResponse(
+      FilmRoll roll, RollScanStatusResponse scan, FilmRollContextResponse film) {
+    return toLabRollResponse(roll, scan, List.of(), film);
   }
 
   /** UC24, UC26: cuộn cho chủ lab kèm trạng thái scan và ảnh bằng chứng cuộn hỏng (nếu có). */
   public FilmRollResponse toLabRollResponse(
       FilmRoll roll,
       RollScanStatusResponse scan,
-      List<FilmRollDamagePhotoResponse> damagePhotos) {
+      List<FilmRollDamagePhotoResponse> damagePhotos,
+      FilmRollContextResponse film) {
     return scan == null
-        ? toRollResponse(roll, damagePhotos, null, 0L, null)
-        : toRollResponse(roll, damagePhotos, null, scan.previewCount(), scan.fullResolutionLink());
+        ? toRollResponse(roll, damagePhotos, null, 0L, null, film)
+        : toRollResponse(
+            roll, damagePhotos, null, scan.previewCount(), scan.fullResolutionLink(), film);
   }
 
   /**
@@ -499,16 +526,13 @@ public class ServiceOrderMapper {
         archive.previews());
   }
 
-  public FilmRollResponse toRollResponse(FilmRoll roll) {
-    return toRollResponse(roll, List.of(), null, null, null);
-  }
-
   private FilmRollResponse toRollResponse(
       FilmRoll roll,
       List<FilmRollDamagePhotoResponse> damagePhotos,
       Long archiveRollId,
       Long previewScanCount,
-      String fullResolutionLink) {
+      String fullResolutionLink,
+      FilmRollContextResponse film) {
     return new FilmRollResponse(
         roll.getId(),
         roll.getRollSequence(),
@@ -532,6 +556,7 @@ public class ServiceOrderMapper {
         previewScanCount,
         fullResolutionLink,
         roll.getScanProfile(),
-        roll.getScanProfileSource());
+        roll.getScanProfileSource(),
+        film);
   }
 }

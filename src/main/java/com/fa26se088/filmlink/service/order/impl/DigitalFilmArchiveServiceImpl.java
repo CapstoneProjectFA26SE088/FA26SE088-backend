@@ -24,6 +24,7 @@ import com.fa26se088.filmlink.service.order.DigitalFilmArchiveService;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -80,8 +81,8 @@ public class DigitalFilmArchiveServiceImpl implements DigitalFilmArchiveService 
                 rolls.values().stream().map(FilmRoll::getServiceOrderId).distinct().toList()),
             ServiceOrder::getId);
     Map<Long, String> labNames = labNames(orders.values());
-    Map<Long, String> stockNames = filmStockNames();
-    Map<Long, String> formatNames = filmFormatNames();
+    Map<Long, String> stockNames = filmStockNames(rolls.values());
+    Map<Long, String> formatNames = filmFormatNames(rolls.values());
     return PageResponse.from(
         archives,
         archive -> {
@@ -126,8 +127,8 @@ public class DigitalFilmArchiveServiceImpl implements DigitalFilmArchiveService 
         roll,
         order,
         labNames(List.of(order)).get(order.getFilmLabId()),
-        stockName(roll, filmStockNames()),
-        filmFormatNames().get(roll.getFilmFormatId()));
+        stockName(roll, filmStockNames(List.of(roll))),
+        filmFormatNames(List.of(roll)).get(roll.getFilmFormatId()));
   }
 
   private Map<Long, String> labNames(Collection<ServiceOrder> orders) {
@@ -137,24 +138,26 @@ public class DigitalFilmArchiveServiceImpl implements DigitalFilmArchiveService 
         .collect(Collectors.toMap(FilmLabBriefResponse::id, FilmLabBriefResponse::labName));
   }
 
-  /**
-   * Tên dòng phim trong danh mục (hãng + tên). {@link MasterdataService} chỉ trả dòng phim ACTIVE,
-   * nên dòng phim đã ngừng dùng không có tên (trả {@code null}, FE hiện theo {@code filmStockId}).
-   */
-  private Map<Long, String> filmStockNames() {
-    return masterdataService.getFilmStocks(null).stream()
+  /** Tên dòng phim trong danh mục (hãng + tên) của {@code rolls}, kể cả khi đã ngừng dùng. */
+  private Map<Long, String> filmStockNames(Collection<FilmRoll> rolls) {
+    return masterdataService
+        .getFilmStocksByIds(
+            rolls.stream()
+                .map(FilmRoll::getFilmStockId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet()))
+        .stream()
         .collect(
             Collectors.toMap(
-                FilmStockResponse::id,
-                stock ->
-                    stock.manufacturer() == null
-                        ? stock.stockName()
-                        : stock.manufacturer() + " " + stock.stockName()));
+                FilmStockResponse::id, stock -> stock.manufacturer() + " " + stock.stockName()));
   }
 
-  /** Tên khổ phim ACTIVE (xem {@link #filmStockNames()} về danh mục đã ngừng dùng). */
-  private Map<Long, String> filmFormatNames() {
-    return masterdataService.getFilmFormats().stream()
+  /** Tên khổ phim của {@code rolls}, kể cả khi đã ngừng dùng. */
+  private Map<Long, String> filmFormatNames(Collection<FilmRoll> rolls) {
+    return masterdataService
+        .getFilmFormatsByIds(
+            rolls.stream().map(FilmRoll::getFilmFormatId).collect(Collectors.toSet()))
+        .stream()
         .collect(Collectors.toMap(FilmFormatResponse::id, FilmFormatResponse::displayName));
   }
 

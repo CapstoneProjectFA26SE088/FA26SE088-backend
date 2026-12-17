@@ -6,7 +6,8 @@ import com.fa26se088.filmlink.entity.order.enums.FilmRollStatus;
 import java.util.List;
 
 /**
- * Một cuộn của Service Order, kèm giá đã chụp lúc tạo đơn. Master data trả dạng id.
+ * Một cuộn của Service Order, kèm giá đã chụp lúc tạo đơn. Tên dòng phim, khổ, quy trình và cảnh
+ * báo nằm trong {@code film} (N-05); các trường id giữ lại cho client cũ.
  *
  * <p>{@code damageNote} và {@code damagePhotos} có giá trị khi cuộn ở trạng thái {@code DAMAGED}
  * (BR-26). Ba trường scan cuối (UC26, UC28) chỉ có giá trị theo người xem, còn lại {@code null}.
@@ -18,6 +19,7 @@ import java.util.List;
  * @param fullResolutionLink Film Lab Owner: link file gốc đã kiểm (nếu đã gửi)
  * @param scanProfile UC77, BR-71: giá trị scan đã xác nhận lúc tạo đơn; {@code null} nếu không dùng
  * @param scanProfileSource nguồn của {@code scanProfile}; {@code null} nếu không dùng
+ * @param film UC20, UC22 (N-05): thông tin đầy đủ của cuộn phim để hiển thị
  */
 public record FilmRollResponse(
     Long id,
@@ -42,4 +44,5 @@ public record FilmRollResponse(
     Long previewScanCount,
     String fullResolutionLink,
     ScanProfile scanProfile,
-    ProfileSource scanProfileSource) {}
+    ProfileSource scanProfileSource,
+    FilmRollContextResponse film) {}

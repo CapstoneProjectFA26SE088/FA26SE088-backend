@@ -149,6 +149,7 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
   private final AuditLogService auditLogService;
   private final ApplicationEventPublisher eventPublisher;
   private final ServiceOrderMapper serviceOrderMapper;
+  private final FilmRollContextLoader filmRollContextLoader;
   private final FilmHandoverService filmHandoverService;
   private final ProcessingStageRecordRepository processingStageRecordRepository;
   private final CapacitySchedulingService capacitySchedulingService;
@@ -1533,6 +1534,7 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     return serviceOrderMapper.toLabResponse(
         order,
         rolls,
+        filmRollContextLoader.loadByRollId(rolls),
         new OrderPhotographerResponse(account.id(), account.fullName(), account.phoneNumber()),
         handovers,
         processingStageRecordRepository.findByServiceOrderIdOrderByRecordedAtAscIdAsc(
@@ -1622,7 +1624,8 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     FilmRoll roll = requireReceivedRoll(order, rollId);
     RollScanStatusResponse status =
         archiveService.setFullResolutionLink(roll.getId(), request.url());
-    return serviceOrderMapper.toLabRollResponse(roll, status);
+    return serviceOrderMapper.toLabRollResponse(
+        roll, status, filmRollContextLoader.loadByRollId(List.of(roll)).get(roll.getId()));
   }
 
   /**

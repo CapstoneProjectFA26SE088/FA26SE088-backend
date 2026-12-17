@@ -16,6 +16,9 @@ import jakarta.validation.constraints.Size;
  * @param filmStockNameText tên dòng phim nhập tự do khi không tìm thấy trong danh mục
  * @param servicePackageScanOptionId mức scan của gói, tuỳ chọn
  * @param pushPullStops số stop push (dương) / pull (âm), -3..3; {@code null} = 0
+ * @param crossProcessConfirmed N-05: khách đã hiểu cuộn này tráng cross-process; {@code null} =
+ *     {@code false}. Bắt buộc {@code true} khi tạo đơn có cuộn cross-process; báo giá bỏ qua.
+ *     Không gỡ được tổ hợp bị chặn ({@code INCOMPATIBLE_PROCESS})
  */
 public record FilmRollRequest(
     Long filmStockId,
@@ -25,4 +28,5 @@ public record FilmRollRequest(
     @Min(1) @Max(12_800) Short shootingIso,
     @NotNull Long servicePackageId,
     Long servicePackageScanOptionId,
-    @Min(-3) @Max(3) Short pushPullStops) {}
+    @Min(-3) @Max(3) Short pushPullStops,
+    Boolean crossProcessConfirmed) {}
