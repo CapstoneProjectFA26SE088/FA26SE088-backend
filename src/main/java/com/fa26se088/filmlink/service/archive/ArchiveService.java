@@ -3,6 +3,7 @@ package com.fa26se088.filmlink.service.archive;
 import com.fa26se088.filmlink.dto.archive.response.ArchiveRollResponse;
 import com.fa26se088.filmlink.dto.archive.response.ArchiveRollSummaryResponse;
 import com.fa26se088.filmlink.dto.archive.response.RollScanStatusResponse;
+import com.fa26se088.filmlink.dto.archive.response.ScanFileRefResponse;
 import com.fa26se088.filmlink.dto.archive.response.ScanFileResponse;
 import com.fa26se088.filmlink.dto.archive.response.StampedImageResponse;
 import java.util.Collection;
@@ -106,4 +107,13 @@ public interface ArchiveService {
    *     (không decode được), {@code VALIDATION_ERROR} (vẫn &gt; 5 MB sau khi giảm chất lượng)
    */
   StampedImageResponse stampCopyright(byte[] jpeg, String holderName);
+
+  /**
+   * UC40: tham chiếu nội bộ của một ảnh xem trước (kể cả ảnh không còn hiện hành), để domain ai tải
+   * ảnh phân tích và domain order kiểm quyền theo {@code filmRollId}. Không có thì rỗng.
+   */
+  Optional<ScanFileRefResponse> findScanFileRef(Long scanFileId);
+
+  /** UC40: ảnh xem trước hiện hành của một cuộn theo số khung (tham chiếu nội bộ, không ký link). */
+  List<ScanFileRefResponse> getCurrentScanFileRefs(Long filmRollId);
 }

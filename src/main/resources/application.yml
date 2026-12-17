@@ -72,6 +72,12 @@ filmlink:
     # UC18 / B1-01: thời gian chờ LLM viết lý do gợi ý lab (quá thì dùng câu rule-based, NFR-REL-04 ≤ 2 s).
     recommendation:
       timeout: 1500ms
+    # UC40 / B1-11: phân tích ảnh xem trước chạy nền (không ai chờ); lỗi quá max-attempts lần → FAILED.
+    # Mặc định TẮT (không gọi OpenAI, không tốn tiền); môi trường nào cần thì đặt IMAGE_ANALYSIS_ENABLED=true.
+    image-analysis:
+      enabled: ${IMAGE_ANALYSIS_ENABLED:false}
+      timeout: 8s
+      max-attempts: 3
   # Dịch vụ bản đồ (client/maps, N-01, N-02). Key trống thì API geocoding trả 503, app vẫn khởi động.
   maps:
     # goong | google. Chọn google thì dùng khối google.maps ở cuối file, không có gợi ý địa chỉ.
