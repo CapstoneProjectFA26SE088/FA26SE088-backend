@@ -199,7 +199,8 @@ public final class LabRecommendationScorer {
     return Math.max(0, Math.min(1, value));
   }
 
-  private static String decimal(Number value, String pattern) {
+  /** Số kiểu Việt Nam (dấu phẩy thập phân); {@code null} → "?". */
+  static String decimal(Number value, String pattern) {
     if (value == null) {
       return "?";
     }

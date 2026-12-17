@@ -1,6 +1,7 @@
 package com.fa26se088.filmlink.controller.ai;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -21,6 +22,7 @@ import com.fa26se088.filmlink.entity.account.UserAccount;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
 import com.fa26se088.filmlink.repository.account.UserAccountRepository;
 import com.fa26se088.filmlink.security.JwtTokenProvider;
+import com.fa26se088.filmlink.service.ai.impl.LabRecommendationScorer;
 import com.fa26se088.filmlink.service.lab.impl.FilmLabFixture;
 import com.jayway.jsonpath.JsonPath;
 import java.math.BigDecimal;
@@ -30,6 +32,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterEach;
@@ -65,6 +68,9 @@ class LabRecommendationIntegrationTest {
   private static final String PATH = "/api/v1/ai/lab-recommendations";
   private static final String ORIGIN_LAT = "12.238800";
   private static final String ORIGIN_LNG = "109.196700";
+
+  private static final List<String> CRITERION_CODES =
+      List.of("PROFILE_MATCH", "DISTANCE", "RATING", "ON_TIME", "ORDER_HISTORY");
 
   /** NFR-REL-04: mọi response gợi ý ≤ 2 giây. */
   private static final long MAX_RESPONSE_MS = 2_000;
@@ -221,7 +227,7 @@ class LabRecommendationIntegrationTest {
   }
 
   @Test
-  @DisplayName("B1-01 LLM trả muộn (sau 1,5 s, trước 10 s) → lần này dự phòng, lần sau trong cache có câu của AI")
+  @DisplayName("B1-01 LLM trả muộn (sau 1,5 s, trước 10 s) → lần này dự phòng, lần sau trong cache có câu của AI, criteria[] giữ nguyên (UC18 N-04)")
   void lateLlmReasons_upgradeCache() throws Exception {
     long lab = labAt("Gợi Ý Muộn", 1, "C41", "135", 60_000);
     when(llmClient.chat(anyList(), any(ChatOptions.class)))
@@ -236,18 +242,24 @@ class LabRecommendationIntegrationTest {
                   40);
             });
 
-    recommend()
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.fallback").value(true))
-        .andExpect(jsonPath("$.cached").value(false));
+    String first =
+        bodyOf(
+            recommend()
+                .andExpect(jsonPath("$.fallback").value(true))
+                .andExpect(jsonPath("$.cached").value(false)));
     Thread.sleep(1_500);
 
-    recommend()
-        .andExpect(status().isOk())
-        .andExpect(jsonPath("$.cached").value(true))
-        .andExpect(jsonPath("$.fallback").value(false))
-        .andExpect(jsonPath("$.messageCode", nullValue()))
-        .andExpect(jsonPath("$.items[0].reason").value("AI: câu viết muộn."));
+    String second =
+        bodyOf(
+            recommend()
+                .andExpect(jsonPath("$.cached").value(true))
+                .andExpect(jsonPath("$.fallback").value(false))
+                .andExpect(jsonPath("$.messageCode", nullValue()))
+                .andExpect(jsonPath("$.items[0].reason").value("AI: câu viết muộn.")));
+    // UC18 N-04: câu lý do được thay trong cache, criteria[] giữ nguyên.
+    assertCompleteCriteria(second);
+    assertThat(JsonPath.<Object>read(second, "$.items[*].criteria"))
+        .isEqualTo(JsonPath.<Object>read(first, "$.items[*].criteria"));
     verify(llmClient, times(1)).chat(anyList(), any(ChatOptions.class));
   }
 
@@ -332,7 +344,7 @@ class LabRecommendationIntegrationTest {
   void orderHistory_boostsLabOrderedBefore() throws Exception {
     long usual = labAt("Gợi Ý Quen", 3, "C41", "135", 60_000);
     long other = labAt("Gợi Ý Lạ", 3, "C41", "135", 60_000);
-    closedOrderWithRoll(usual);
+    closedOrderWithRoll(photographer, usual);
     llmUnavailable();
 
     String body =
@@ -433,7 +445,162 @@ class LabRecommendationIntegrationTest {
     mockMvc.perform(get(PATH)).andExpect(status().isUnauthorized());
   }
 
+  @Test
+  @DisplayName("UC18 N-04 criteria[]: đủ 5 tiêu chí cho mọi lab, review HIDDEN không tính, cache giữ nguyên")
+  void criteria_realReviews_andCache() throws Exception {
+    long rated = labAt("Tiêu Chí Có Review", 2, "E6", "120", 150_000);
+    long unrated = labAt("Tiêu Chí Chưa Review", 4, "E6", "120", 120_000);
+    UserAccount reviewer = fixture.createAccount(UserAccountRole.PHOTOGRAPHER);
+    review(reviewer, rated, 5, "VISIBLE");
+    review(reviewer, rated, 4, "VISIBLE");
+    review(reviewer, rated, 1, "HIDDEN");
+    llmReturns(
+        "{\"reasons\":[{\"labId\":%d,\"reason\":\"AI: gần nhà.\"},{\"labId\":%d,\"reason\":\"AI: rẻ.\"}]}"
+            .formatted(rated, unrated));
+    String[] filter = {
+      "filmFormatId", id("film_formats", "120"), "filmProcessId", id("film_processes", "E6")
+    };
+
+    String first =
+        bodyOf(
+            recommend(filter)
+                .andExpect(jsonPath("$.cached").value(false))
+                .andExpect(jsonPath("$.fallback").value(false)));
+
+    assertThat(labIdsOf(first)).containsExactly(rated, unrated);
+    assertCompleteCriteria(first);
+    assertThat(JsonPath.<List<String>>read(first, "$.items[0].criteria[*].evidence"))
+        .containsExactly(
+            "Bán khổ 120 và quy trình E-6 bạn đang tìm",
+            "Cách bạn 2,0 km trong bán kính 10 km",
+            "4,5/5 từ 2 đánh giá",
+            "Chưa đủ đơn để tính: dùng mức trung tính",
+            "Bạn chưa có đơn hoàn tất ở lab này");
+    assertThat(JsonPath.<List<Boolean>>read(first, "$.items[*].criteria[2].neutral"))
+        .containsExactly(false, true);
+
+    String second = bodyOf(recommend(filter).andExpect(jsonPath("$.cached").value(true)));
+    assertThat(JsonPath.<Object>read(second, "$.items[*].criteria"))
+        .isEqualTo(JsonPath.<Object>read(first, "$.items[*].criteria"));
+  }
+
+  @Test
+  @DisplayName("UC18 N-04 LLM lỗi: fallback = true, criteria[] vẫn đủ; sở thích lấy từ lịch sử đơn")
+  void criteria_whenLlmFails() throws Exception {
+    long usual = labAt("Tiêu Chí Quen", 1, "C41", "135", 60_000);
+    closedOrderWithRoll(photographer, usual);
+    when(llmClient.chat(anyList(), any(ChatOptions.class)))
+        .thenThrow(new IllegalStateException("LLM down"));
+
+    String body = bodyOf(recommend().andExpect(jsonPath("$.fallback").value(true)));
+
+    assertCompleteCriteria(body);
+    assertThat(JsonPath.<String>read(body, "$.items[0].criteria[0].evidence"))
+        .endsWith("bạn hay đặt");
+    assertThat(JsonPath.<String>read(body, "$.items[0].criteria[4].evidence"))
+        .isEqualTo("Bạn từng hoàn tất đơn ở lab này");
+  }
+
+  @Test
+  @DisplayName("UC18 N-04 không gửi toạ độ: DISTANCE included = false, các số là null")
+  void criteria_withoutCoordinates() throws Exception {
+    labAt("Tiêu Chí Không Vị Trí", 1, "E6", "120", 60_000);
+    llmUnavailable();
+
+    String body =
+        bodyOf(
+            mockMvc.perform(
+                get(PATH)
+                    .header(HttpHeaders.AUTHORIZATION, bearer(photographer))
+                    .param("filmFormatId", id("film_formats", "120"))
+                    .param("filmProcessId", id("film_processes", "E6"))));
+
+    assertCompleteCriteria(body);
+    Map<String, Object> distance = JsonPath.read(body, "$.items[0].criteria[1]");
+    assertThat(distance)
+        .containsEntry("included", false)
+        .containsEntry("effectiveWeight", null)
+        .containsEntry("value", null)
+        .containsEntry("points", null);
+    assertThat(JsonPath.<Double>read(body, "$.items[0].criteria[0].effectiveWeight"))
+        .isEqualTo(46.7);
+  }
+
+  @Test
+  @DisplayName("UC18 N-04 GET /criteria: 200, weight khớp scorer, không gọi LLM, không ghi ai_interactions")
+  void criteriaDescription() throws Exception {
+    String body =
+        bodyOf(
+            mockMvc.perform(
+                get(PATH + "/criteria").header(HttpHeaders.AUTHORIZATION, bearer(photographer))));
+
+    assertThat(JsonPath.<List<String>>read(body, "$.criteria[*].code"))
+        .containsExactlyElementsOf(CRITERION_CODES);
+    assertThat(JsonPath.<List<Double>>read(body, "$.criteria[*].weight"))
+        .containsExactly(
+            LabRecommendationScorer.WEIGHT_PROFILE,
+            LabRecommendationScorer.WEIGHT_DISTANCE,
+            LabRecommendationScorer.WEIGHT_RATING,
+            LabRecommendationScorer.WEIGHT_ON_TIME,
+            LabRecommendationScorer.WEIGHT_HISTORY);
+    assertThat(JsonPath.<Double>read(body, "$.neutralValue"))
+        .isEqualTo(LabRecommendationScorer.NEUTRAL);
+    verify(llmClient, never()).chat(anyList(), any(ChatOptions.class));
+    assertThat(interactionCount()).isZero();
+  }
+
+  @Test
+  @DisplayName("UC18 N-04 GET /criteria: không token → 401, Film Lab Owner → 403")
+  void criteriaDescription_onlyPhotographer() throws Exception {
+    UserAccount owner = fixture.createAccount(UserAccountRole.FILM_LAB_OWNER);
+    mockMvc.perform(get(PATH + "/criteria")).andExpect(status().isUnauthorized());
+    mockMvc
+        .perform(get(PATH + "/criteria").header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(status().isForbidden());
+  }
+
   // --- helpers ---
+
+  private static String bodyOf(ResultActions actions) throws Exception {
+    return actions
+        .andExpect(status().isOk())
+        .andReturn()
+        .getResponse()
+        .getContentAsString(StandardCharsets.UTF_8);
+  }
+
+  /** Mọi lab có đủ năm tiêu chí đúng thứ tự, có evidence, tổng points lệch score tối đa 0,2. */
+  private static void assertCompleteCriteria(String body) {
+    List<Map<String, Object>> items = JsonPath.read(body, "$.items[*]");
+    assertThat(items).isNotEmpty();
+    for (int i = 0; i < items.size(); i++) {
+      String criteria = "$.items[" + i + "].criteria[*]";
+      assertThat(JsonPath.<List<String>>read(body, criteria + ".code"))
+          .containsExactlyElementsOf(CRITERION_CODES);
+      assertThat(JsonPath.<List<String>>read(body, criteria + ".evidence"))
+          .hasSize(CRITERION_CODES.size())
+          .noneMatch(String::isBlank);
+      double points =
+          JsonPath.<List<Number>>read(body, criteria + ".points").stream()
+              .filter(Objects::nonNull)
+              .mapToDouble(Number::doubleValue)
+              .sum();
+      assertThat(points)
+          .isCloseTo(((Number) items.get(i).get("score")).doubleValue(), within(0.2 + 1e-6));
+    }
+  }
+
+  /** Review của {@code author} cho một đơn CLOSED mới ở lab, đặt thẳng trạng thái trong DB. */
+  private void review(UserAccount author, long labId, int rating, String status) {
+    jdbcTemplate.update(
+        "INSERT INTO lab_reviews (service_order_id, film_lab_id, author_account_id, rating,"
+            + " content, status) VALUES (?, ?, ?, ?, 'Lab tráng phim đẹp, sẽ quay lại.', ?)",
+        closedOrderWithRoll(author, labId),
+        labId,
+        author.getId(),
+        rating,
+        status);
+  }
 
   /** Lab hiển thị công khai cách điểm gốc {@code km} về phía bắc, có một gói đang bán. */
   private long labAt(String name, int km, String processCode, String formatCode, long priceVnd) {
@@ -490,8 +657,8 @@ class LabRecommendationIntegrationTest {
         photographer.getId());
   }
 
-  /** Đơn CLOSED của Photographer ở lab, kèm một cuộn C-41 135. */
-  private void closedOrderWithRoll(long labId) {
+  /** Đơn CLOSED của {@code account} ở lab, kèm một cuộn C-41 135; trả id đơn. */
+  private long closedOrderWithRoll(UserAccount account, long labId) {
     Long orderId =
         jdbcTemplate.queryForObject(
             """
@@ -507,7 +674,7 @@ class LabRecommendationIntegrationTest {
             Long.class,
             "IT" + UUID.randomUUID().toString().substring(0, 12),
             UUID.randomUUID(),
-            photographer.getId(),
+            account.getId(),
             labId);
     Long packageId =
         jdbcTemplate.queryForObject(
@@ -523,6 +690,7 @@ class LabRecommendationIntegrationTest {
         fixture.catalogId("film_formats", "135"),
         fixture.catalogId("film_processes", "C41"),
         packageId);
+    return orderId;
   }
 
   private void llmSleeps(long millis) {

@@ -1,5 +1,7 @@
 package com.fa26se088.filmlink.dto.ai.response;
 
+import java.util.List;
+
 /**
  * Một lab được gợi ý (UC18).
  *
@@ -13,6 +15,8 @@ package com.fa26se088.filmlink.dto.ai.response;
  * @param averageRating điểm Lab Review trung bình (1–5); {@code null} khi chưa có review
  * @param onTimeRate tỉ lệ trả đúng hạn 90 ngày (0..1, BR-43); {@code null} khi chưa đủ dữ liệu
  * @param minPriceVnd giá thấp nhất trong các gói khớp bộ lọc
+ * @param criteria điểm từng tiêu chí tạo nên {@code score}: luôn đủ năm phần tử, đúng thứ tự {@link
+ *     RecommendationCriterionCode}
  */
 public record LabRecommendationItemResponse(
     Long labId,
@@ -24,4 +28,5 @@ public record LabRecommendationItemResponse(
     boolean sponsored,
     Double averageRating,
     Double onTimeRate,
-    Long minPriceVnd) {}
+    Long minPriceVnd,
+    List<RecommendationCriterionResponse> criteria) {}
