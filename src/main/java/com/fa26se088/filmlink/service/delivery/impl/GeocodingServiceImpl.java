@@ -1,51 +1,47 @@
 package com.fa26se088.filmlink.service.delivery.impl;
 
+import com.fa26se088.filmlink.client.maps.MapsClient;
+import com.fa26se088.filmlink.client.maps.MapsClient.AutocompleteQuery;
+import com.fa26se088.filmlink.client.maps.MapsClient.MapsPlace;
+import com.fa26se088.filmlink.client.maps.MapsClientException;
+import com.fa26se088.filmlink.dto.delivery.response.AddressSuggestionResponse;
 import com.fa26se088.filmlink.dto.delivery.response.GeocodeResponseDTO;
 import com.fa26se088.filmlink.exception.BusinessException;
 import com.fa26se088.filmlink.exception.ErrorCode;
 import com.fa26se088.filmlink.service.delivery.GeocodingService;
-import com.google.maps.GeoApiContext;
-import com.google.maps.GeocodingApi;
-import com.google.maps.model.GeocodingResult;
-import com.google.maps.model.LatLng;
+import java.util.List;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 /**
- * DEL-GEO-01: Triển khai {@link GeocodingService} sử dụng Google Maps Geocoding API.
+ * DEL-GEO-01, N-01, N-02: Triển khai {@link GeocodingService} qua {@link MapsClient}.
  *
  * <p>Quy tắc xử lý lỗi (bám kiến trúc R5 — validation / business rule tại service layer):
  * <ul>
- *   <li>API key rỗng → {@link ErrorCode#GEOCODING_SERVICE_UNAVAILABLE} (503).
- *   <li>Google trả danh sách rỗng → {@link ErrorCode#GEOCODING_NO_RESULT} (404).
+ *   <li>API key rỗng, key bị từ chối, nhà cung cấp không hỗ trợ → {@link
+ *       ErrorCode#GEOCODING_SERVICE_UNAVAILABLE} (503).
+ *   <li>Không có kết quả → {@link ErrorCode#GEOCODING_NO_RESULT} (404), riêng gợi ý địa chỉ trả
+ *       danh sách rỗng.
  *   <li>Lỗi mạng / timeout / quota → {@link ErrorCode#GEOCODING_API_ERROR} (502).
  * </ul>
- *
- * <p>Luôn lấy phần tử đầu tiên [{@code results[0]}] — đây là kết quả khớp nhất theo tài liệu
- * Google Maps Geocoding API.
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class GeocodingServiceImpl implements GeocodingService {
 
-  private final GeoApiContext geoApiContext;
+  private static final int MIN_INPUT_LENGTH = 3;
+  private static final int MAX_INPUT_LENGTH = 200;
+  private static final int MAX_SUGGESTIONS = 10;
+  private static final int MAX_PLACE_ID_LENGTH = 300;
+  private static final Pattern SESSION_TOKEN = Pattern.compile("[A-Za-z0-9-]{1,100}");
 
-  @Value("${google.maps.api-key:}")
-  private String apiKey;
+  private final MapsClient mapsClient;
 
-  // -------------------------------------------------------------------------
-  // Forward Geocoding: address → coordinates
-  // -------------------------------------------------------------------------
-
-  /**
-   * {@inheritDoc}
-   *
-   * <p>Triển khai: gọi {@code GeocodingApi.geocode(context, address).await()}, lấy
-   * {@code results[0]}, map sang {@link GeocodeResponseDTO}.
-   */
+  /** {@inheritDoc} */
   @Override
   public GeocodeResponseDTO geocodeAddress(String address) {
     guardApiKey();
@@ -57,49 +53,25 @@ public class GeocodingServiceImpl implements GeocodingService {
 
     log.debug("[Geocoding] Forward geocode: address='{}'", address);
 
-    GeocodingResult[] results;
-    try {
-      results = GeocodingApi.geocode(geoApiContext, address.strip()).await();
-    } catch (Exception ex) {
-      log.error("[Geocoding] Lỗi khi gọi Google Geocoding API (forward): {}", ex.getMessage(), ex);
-      throw new BusinessException(
-          ErrorCode.GEOCODING_API_ERROR,
-          "Không thể kết nối đến dịch vụ Geocoding. Vui lòng thử lại sau.");
-    }
-
-    if (results == null || results.length == 0) {
-      log.warn("[Geocoding] Không tìm thấy kết quả cho địa chỉ: '{}'", address);
-      throw new BusinessException(
-          ErrorCode.GEOCODING_NO_RESULT,
-          "Không tìm thấy tọa độ cho địa chỉ: " + address);
-    }
-
-    GeocodingResult best = results[0];
+    MapsPlace best =
+        call("forward", () -> mapsClient.geocode(address.strip()))
+            .orElseThrow(
+                () -> {
+                  log.warn("[Geocoding] Không tìm thấy kết quả cho địa chỉ: '{}'", address);
+                  return new BusinessException(
+                      ErrorCode.GEOCODING_NO_RESULT,
+                      "Không tìm thấy tọa độ cho địa chỉ: " + address);
+                });
     log.info(
         "[Geocoding] Forward geocode OK: '{}' → ({}, {}), placeId={}",
         address,
-        best.geometry.location.lat,
-        best.geometry.location.lng,
-        best.placeId);
-
-    return GeocodeResponseDTO.builder()
-        .formattedAddress(best.formattedAddress)
-        .latitude(best.geometry.location.lat)
-        .longitude(best.geometry.location.lng)
-        .placeId(best.placeId)
-        .build();
+        best.latitude(),
+        best.longitude(),
+        best.placeId());
+    return toResponse(best);
   }
 
-  // -------------------------------------------------------------------------
-  // Reverse Geocoding: coordinates → address
-  // -------------------------------------------------------------------------
-
-  /**
-   * {@inheritDoc}
-   *
-   * <p>Triển khai: gọi {@code GeocodingApi.reverseGeocode(context, latlng).await()}, lấy
-   * {@code results[0]}, map sang {@link GeocodeResponseDTO}.
-   */
+  /** {@inheritDoc} */
   @Override
   public GeocodeResponseDTO reverseGeocode(double lat, double lng) {
     guardApiKey();
@@ -107,45 +79,147 @@ public class GeocodingServiceImpl implements GeocodingService {
 
     log.debug("[Geocoding] Reverse geocode: lat={}, lng={}", lat, lng);
 
-    GeocodingResult[] results;
-    try {
-      results = GeocodingApi.reverseGeocode(geoApiContext, new LatLng(lat, lng)).await();
-    } catch (Exception ex) {
-      log.error(
-          "[Geocoding] Lỗi khi gọi Google Geocoding API (reverse) lat={} lng={}: {}",
-          lat, lng, ex.getMessage(), ex);
-      throw new BusinessException(
-          ErrorCode.GEOCODING_API_ERROR,
-          "Không thể kết nối đến dịch vụ Geocoding. Vui lòng thử lại sau.");
-    }
-
-    if (results == null || results.length == 0) {
-      log.warn("[Geocoding] Không tìm thấy địa chỉ cho tọa độ ({}, {})", lat, lng);
-      throw new BusinessException(
-          ErrorCode.GEOCODING_NO_RESULT,
-          String.format("Không tìm thấy địa chỉ cho tọa độ (%.6f, %.6f).", lat, lng));
-    }
-
-    GeocodingResult best = results[0];
+    MapsPlace best =
+        call("reverse", () -> mapsClient.reverse(lat, lng))
+            .orElseThrow(
+                () -> {
+                  log.warn("[Geocoding] Không tìm thấy địa chỉ cho tọa độ ({}, {})", lat, lng);
+                  return new BusinessException(
+                      ErrorCode.GEOCODING_NO_RESULT,
+                      String.format("Không tìm thấy địa chỉ cho tọa độ (%.6f, %.6f).", lat, lng));
+                });
     log.info(
         "[Geocoding] Reverse geocode OK: ({}, {}) → '{}', placeId={}",
-        lat, lng, best.formattedAddress, best.placeId);
+        lat,
+        lng,
+        best.formattedAddress(),
+        best.placeId());
+    return toResponse(best);
+  }
 
+  /** {@inheritDoc} */
+  @Override
+  public List<AddressSuggestionResponse> autocomplete(
+      String input, String sessionToken, Double lat, Double lng, int limit) {
+    guardApiKey();
+
+    String keyword = input == null ? "" : input.strip();
+    if (keyword.length() < MIN_INPUT_LENGTH || keyword.length() > MAX_INPUT_LENGTH) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR,
+          "Nội dung tìm địa chỉ phải từ "
+              + MIN_INPUT_LENGTH
+              + " đến "
+              + MAX_INPUT_LENGTH
+              + " ký tự.");
+    }
+    String token = normalizeSessionToken(sessionToken);
+    if ((lat == null) != (lng == null)) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR, "Vĩ độ (lat) và kinh độ (lng) phải đi cùng nhau.");
+    }
+    if (lat != null) {
+      if (lat.isNaN() || lng.isNaN()) {
+        throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Tọa độ không hợp lệ.");
+      }
+      guardLatLng(lat, lng);
+    }
+    if (limit < 1 || limit > MAX_SUGGESTIONS) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR, "Số gợi ý (limit) phải từ 1 đến " + MAX_SUGGESTIONS + ".");
+    }
+
+    AutocompleteQuery query = new AutocompleteQuery(keyword, token, lat, lng);
+    return call("autocomplete", () -> mapsClient.autocomplete(query)).stream()
+        .limit(limit)
+        .map(
+            item ->
+                new AddressSuggestionResponse(
+                    item.placeId(), item.description(), item.mainText(), item.secondaryText()))
+        .toList();
+  }
+
+  /** {@inheritDoc} */
+  @Override
+  public GeocodeResponseDTO placeDetail(String placeId, String sessionToken) {
+    guardApiKey();
+
+    String id = placeId == null ? "" : placeId.strip();
+    if (id.isEmpty() || id.length() > MAX_PLACE_ID_LENGTH) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR,
+          "placeId không được để trống và tối đa " + MAX_PLACE_ID_LENGTH + " ký tự.");
+    }
+    String token = normalizeSessionToken(sessionToken);
+
+    return call("place detail", () -> mapsClient.placeDetail(id, token))
+        .map(GeocodingServiceImpl::toResponse)
+        .orElseThrow(
+            () ->
+                new BusinessException(
+                    ErrorCode.GEOCODING_NO_RESULT, "Không tìm thấy địa điểm đã chọn."));
+  }
+
+  /** Gọi nhà cung cấp, ánh xạ {@link MapsClientException} (message đã che key) sang mã lỗi. */
+  private static <T> T call(String operation, Supplier<T> action) {
+    try {
+      return action.get();
+    } catch (MapsClientException ex) {
+      throw toBusinessException(operation, ex);
+    }
+  }
+
+  private static BusinessException toBusinessException(String operation, MapsClientException ex) {
+    return switch (ex.getReason()) {
+      case ACCESS_DENIED -> {
+        log.warn("[Geocoding] Dịch vụ bản đồ từ chối API key ({}): {}", operation, ex.getMessage());
+        yield new BusinessException(
+            ErrorCode.GEOCODING_SERVICE_UNAVAILABLE,
+            "Dịch vụ Geocoding tạm thời không khả dụng. Liên hệ quản trị viên.");
+      }
+      case UNSUPPORTED -> {
+        log.warn("[Geocoding] Chức năng không được hỗ trợ ({}): {}", operation, ex.getMessage());
+        yield new BusinessException(
+            ErrorCode.GEOCODING_SERVICE_UNAVAILABLE,
+            "Nhà cung cấp bản đồ hiện tại không hỗ trợ chức năng này");
+      }
+      case UPSTREAM_ERROR -> {
+        log.error("[Geocoding] Lỗi khi gọi dịch vụ bản đồ ({}): {}", operation, ex.getMessage());
+        yield new BusinessException(
+            ErrorCode.GEOCODING_API_ERROR,
+            "Không thể kết nối đến dịch vụ Geocoding. Vui lòng thử lại sau.");
+      }
+    };
+  }
+
+  private static GeocodeResponseDTO toResponse(MapsPlace place) {
     return GeocodeResponseDTO.builder()
-        .formattedAddress(best.formattedAddress)
-        .latitude(best.geometry.location.lat)
-        .longitude(best.geometry.location.lng)
-        .placeId(best.placeId)
+        .formattedAddress(place.formattedAddress())
+        .latitude(place.latitude())
+        .longitude(place.longitude())
+        .placeId(place.placeId())
+        .province(place.province())
+        .district(place.district())
+        .ward(place.ward())
         .build();
   }
 
-  // -------------------------------------------------------------------------
-  // Guard methods (private)
-  // -------------------------------------------------------------------------
+  /** Để trống coi như không gửi; sai định dạng thì 400. */
+  private static String normalizeSessionToken(String sessionToken) {
+    if (sessionToken == null || sessionToken.isBlank()) {
+      return null;
+    }
+    if (!SESSION_TOKEN.matcher(sessionToken).matches()) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR,
+          "sessionToken tối đa 100 ký tự, chỉ gồm chữ, số và dấu gạch ngang.");
+    }
+    return sessionToken;
+  }
 
-  /** Kiểm tra API key đã được cấu hình; nếu chưa thì ném 503 ngay, không gọi Google. */
+  /** Kiểm tra API key đã được cấu hình; nếu chưa thì ném 503 ngay, không gọi nhà cung cấp. */
   private void guardApiKey() {
-    if (apiKey == null || apiKey.isBlank()) {
+    if (!mapsClient.isConfigured()) {
       throw new BusinessException(
           ErrorCode.GEOCODING_SERVICE_UNAVAILABLE,
           "Dịch vụ Geocoding chưa được cấu hình. Liên hệ quản trị viên.");
@@ -166,4 +240,3 @@ public class GeocodingServiceImpl implements GeocodingService {
     }
   }
 }
-

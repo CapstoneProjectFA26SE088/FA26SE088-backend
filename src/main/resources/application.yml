@@ -72,6 +72,15 @@ filmlink:
     # UC18 / B1-01: thời gian chờ LLM viết lý do gợi ý lab (quá thì dùng câu rule-based, NFR-REL-04 ≤ 2 s).
     recommendation:
       timeout: 1500ms
+  # Dịch vụ bản đồ (client/maps, N-01, N-02). Key trống thì API geocoding trả 503, app vẫn khởi động.
+  maps:
+    # goong | google. Chọn google thì dùng khối google.maps ở cuối file, không có gợi ý địa chỉ.
+    provider: ${MAPS_PROVIDER:goong}
+    goong:
+      api-key: ${GOONG_API_KEY:}
+      base-url: ${GOONG_BASE_URL:https://rsapi.goong.io}
+      connect-timeout: ${GOONG_CONNECT_TIMEOUT:3s}
+      read-timeout: ${GOONG_READ_TIMEOUT:5s}
   # Bật @Scheduled (config/SchedulingConfig). Test đặt false.
   scheduling:
     enabled: true
