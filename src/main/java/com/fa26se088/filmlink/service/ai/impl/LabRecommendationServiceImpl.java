@@ -6,8 +6,11 @@ import com.fa26se088.filmlink.client.llm.LlmClient.ChatOptions;
 import com.fa26se088.filmlink.client.llm.LlmClient.ChatResult;
 import com.fa26se088.filmlink.client.llm.LlmClient.ChatRole;
 import com.fa26se088.filmlink.dto.ai.request.LabRecommendationRequest;
+import com.fa26se088.filmlink.dto.ai.response.LabRecommendationCriteriaResponse;
 import com.fa26se088.filmlink.dto.ai.response.LabRecommendationItemResponse;
 import com.fa26se088.filmlink.dto.ai.response.LabRecommendationResponse;
+import com.fa26se088.filmlink.dto.ai.response.RecommendationCriterionResponse;
+import com.fa26se088.filmlink.dto.lab.response.CatalogRefResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabCandidateResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabOfferResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.FilmFormatResponse;
@@ -21,6 +24,8 @@ import com.fa26se088.filmlink.exception.ErrorCode;
 import com.fa26se088.filmlink.exception.GlobalExceptionHandler.FieldViolation;
 import com.fa26se088.filmlink.repository.ai.AiInteractionRepository;
 import com.fa26se088.filmlink.service.ai.LabRecommendationService;
+import com.fa26se088.filmlink.service.ai.impl.LabRecommendationCriteria.PreferenceSource;
+import com.fa26se088.filmlink.service.ai.impl.LabRecommendationCriteria.ProfileContext;
 import com.fa26se088.filmlink.service.ai.impl.LabRecommendationScorer.Breakdown;
 import com.fa26se088.filmlink.service.ai.impl.LabRecommendationScorer.LabInput;
 import com.fa26se088.filmlink.service.ai.impl.LabRecommendationScorer.Preferences;
@@ -50,6 +55,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -202,12 +208,13 @@ public class LabRecommendationServiceImpl implements LabRecommendationService {
       }
     }
     Double effectiveRadius = radiusExpandedTo != null ? radiusExpandedTo : radiusKm;
+    ProfileContext profileContext = profileContext(request, candidates);
 
     int maxResults =
         Math.max(1, systemParameterService.getInteger(SystemParameterKey.RECOMMENDATION_MAX_RESULTS));
     List<Ranked> ranked =
         candidates.stream()
-            .map(candidate -> rank(candidate, preferences, history, effectiveRadius))
+            .map(candidate -> rank(candidate, preferences, profileContext, history, effectiveRadius))
             .sorted(
                 LabRecommendationScorer.ranking(
                     Ranked::score, Ranked::distanceKm, Ranked::labId))
@@ -254,6 +261,11 @@ public class LabRecommendationServiceImpl implements LabRecommendationService {
     return response;
   }
 
+  @Override
+  public LabRecommendationCriteriaResponse getCriteria() {
+    return LabRecommendationCriteria.describe();
+  }
+
   /** BR-34, BR-11: ứng viên hiển thị công khai, trừ lab nợ quá hạn / đang bị chế tài. */
   private List<FilmLabCandidateResponse> eligibleCandidates(
       LabRecommendationRequest request, Double radiusKm) {
@@ -272,6 +284,7 @@ public class LabRecommendationServiceImpl implements LabRecommendationService {
   private Ranked rank(
       FilmLabCandidateResponse candidate,
       Preferences preferences,
+      ProfileContext profileContext,
       UserOrderHistory history,
       Double radiusKm) {
     Double distanceKm =
@@ -298,7 +311,36 @@ public class LabRecommendationServiceImpl implements LabRecommendationService {
             candidate.minPriceVnd());
     Breakdown breakdown = LabRecommendationScorer.score(input, preferences, radiusKm);
     return new Ranked(
-        candidate, input, breakdown, LabRecommendationScorer.ruleReason(input, breakdown));
+        candidate,
+        input,
+        breakdown,
+        LabRecommendationScorer.ruleReason(input, breakdown),
+        LabRecommendationCriteria.explain(
+            input, breakdown, preferences, profileContext, radiusKm));
+  }
+
+  /**
+   * Nguồn sở thích và tên khổ / quy trình cho câu {@code evidence}. Tên gom từ gói của mọi lab ứng
+   * viên đã nạp, không truy vấn thêm; loại không lab nào trong danh sách bán thì không có tên.
+   */
+  private static ProfileContext profileContext(
+      LabRecommendationRequest request, List<FilmLabCandidateResponse> candidates) {
+    return new ProfileContext(
+        request.filmFormatId() != null ? PreferenceSource.FILTER : PreferenceSource.HISTORY,
+        request.filmProcessId() != null ? PreferenceSource.FILTER : PreferenceSource.HISTORY,
+        offerNames(candidates, FilmLabOfferResponse::filmFormat),
+        offerNames(candidates, FilmLabOfferResponse::filmProcess));
+  }
+
+  private static Map<Long, String> offerNames(
+      List<FilmLabCandidateResponse> candidates,
+      Function<FilmLabOfferResponse, CatalogRefResponse> catalogRef) {
+    return candidates.stream()
+        .flatMap(candidate -> candidate.offers().stream())
+        .map(catalogRef)
+        .collect(
+            Collectors.toMap(
+                CatalogRefResponse::id, CatalogRefResponse::displayName, (first, second) -> first));
   }
 
   /**
@@ -594,7 +636,8 @@ public class LabRecommendationServiceImpl implements LabRecommendationService {
                         item.sponsored(),
                         item.averageRating(),
                         item.onTimeRate(),
-                        item.minPriceVnd()))
+                        item.minPriceVnd(),
+                        item.criteria()))
             .toList();
     return new LabRecommendationResponse(
         items,
@@ -614,7 +657,11 @@ public class LabRecommendationServiceImpl implements LabRecommendationService {
 
   /** Một lab đã chấm điểm. */
   private record Ranked(
-      FilmLabCandidateResponse candidate, LabInput input, Breakdown breakdown, String ruleReason) {
+      FilmLabCandidateResponse candidate,
+      LabInput input,
+      Breakdown breakdown,
+      String ruleReason,
+      List<RecommendationCriterionResponse> criteria) {
 
     long labId() {
       return candidate.id();
@@ -640,7 +687,8 @@ public class LabRecommendationServiceImpl implements LabRecommendationService {
           false,
           candidate.averageRating(),
           candidate.onTimeRate(),
-          candidate.minPriceVnd());
+          candidate.minPriceVnd(),
+          criteria);
     }
   }
 
