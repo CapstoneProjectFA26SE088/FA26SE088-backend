@@ -116,4 +116,13 @@ public interface ArchiveService {
 
   /** UC40: ảnh xem trước hiện hành của một cuộn theo số khung (tham chiếu nội bộ, không ký link). */
   List<ScanFileRefResponse> getCurrentScanFileRefs(Long filmRollId);
+
+  /**
+   * UC40: ảnh xem trước hiện hành của nhiều cuộn trong một query. Người gọi đã lọc {@code
+   * filmRollIds} theo quyền. Rỗng thì không truy vấn.
+   */
+  List<ScanFileRefResponse> getCurrentScanFileRefs(Collection<Long> filmRollIds);
+
+  /** UC40: {@code film_roll_id} → id dòng archive; cuộn chưa có dòng archive thì không có. */
+  Map<Long, Long> getArchiveRollIds(Collection<Long> filmRollIds);
 }

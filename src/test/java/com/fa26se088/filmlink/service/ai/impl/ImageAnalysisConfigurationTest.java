@@ -41,16 +41,19 @@ class ImageAnalysisConfigurationTest {
   }
 
   @Test
-  @DisplayName("UC40: application.yml có filmlink.ai.image-analysis.timeout = 8s, max-attempts = 3")
+  @DisplayName("UC40: application.yml có image-analysis.timeout = 8s, max-attempts = 3, daily-image-quota = 200")
   void imageAnalysis_isUnderAi() {
     // Đọc thẳng property: record có giá trị mặc định 8s / 3 nên chỉ bind thì không phát hiện được.
     assertThat(resolver.getProperty("filmlink.ai.image-analysis.timeout")).isEqualTo("8s");
     assertThat(resolver.getProperty("filmlink.ai.image-analysis.max-attempts")).isEqualTo("3");
+    assertThat(resolver.getProperty("filmlink.ai.image-analysis.daily-image-quota"))
+        .isEqualTo("200");
     assertThat(resolver.getProperty("filmlink.jobs.image-analysis-retry.cron")).isNotBlank();
 
     ImageAnalysisProperties properties = bindImageAnalysis();
     assertThat(properties.timeout()).isEqualTo(Duration.ofSeconds(8));
     assertThat(properties.maxAttempts()).isEqualTo(3);
+    assertThat(properties.dailyImageQuota()).isEqualTo(200);
   }
 
   @Test
@@ -72,7 +75,7 @@ class ImageAnalysisConfigurationTest {
   @DisplayName("UC40: mặc định TẮT; chỉ bật khi IMAGE_ANALYSIS_ENABLED=true")
   void enabled_onlyByEnvironmentVariable() {
     assertThat(bindImageAnalysis().enabled()).isFalse();
-    assertThat(new ImageAnalysisProperties(null, null, null).enabled()).isFalse();
+    assertThat(new ImageAnalysisProperties(null, null, null, null).enabled()).isFalse();
 
     sources.addFirst(new MapPropertySource("env", Map.of("IMAGE_ANALYSIS_ENABLED", "true")));
     assertThat(bindImageAnalysis().enabled()).isTrue();

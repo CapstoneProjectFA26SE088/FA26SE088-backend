@@ -26,8 +26,8 @@ import org.hibernate.type.SqlTypes;
  * ck_image_analyses_correction} (ba cột {@code corrected_*} cùng null hoặc cùng có), {@code
  * uq_image_analyses_scan}.
  *
- * <p>Không map {@code photo_feed_post_image_id} (Photo Feed chưa làm) và cột embedding (chưa có
- * migration pgvector).
+ * <p>Không map {@code photo_feed_post_image_id} (Photo Feed chưa làm) và {@code embedding}, {@code
+ * embedding_model}: hai cột này ghi và tìm bằng native query trong {@code ImageAnalysisRepository}.
  */
 @Getter
 @Setter
@@ -48,7 +48,10 @@ public class ImageAnalysis extends BaseEntity {
   @Column(name = "last_error", length = 1000)
   private String lastError;
 
-  /** Chỉ có khi {@link #filmStockConfidence} ≥ {@code IMAGE_ANALYSIS_CONFIDENCE_THRESHOLD}. */
+  /**
+   * Dòng phim AI chọn trong danh mục, kể cả khi {@link #filmStockConfidence} dưới {@code
+   * IMAGE_ANALYSIS_CONFIDENCE_THRESHOLD} (API đánh dấu {@code lowConfidence}).
+   */
   @Column(name = "predicted_film_stock_id")
   private Long predictedFilmStockId;
 

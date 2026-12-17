@@ -1,22 +1,36 @@
 package com.fa26se088.filmlink.service.ai.impl;
 
+import com.fa26se088.filmlink.client.storage.StorageClient;
 import com.fa26se088.filmlink.dto.ai.request.ConfirmImageAnalysisRequest;
 import com.fa26se088.filmlink.dto.ai.response.ImageAnalysisResponse;
+import com.fa26se088.filmlink.dto.ai.response.SimilarImageResponse;
 import com.fa26se088.filmlink.dto.archive.response.ScanFileRefResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.FilmStockResponse;
+import com.fa26se088.filmlink.entity.ai.AiInteraction;
 import com.fa26se088.filmlink.entity.ai.ImageAnalysis;
+import com.fa26se088.filmlink.entity.ai.enums.AiFeature;
+import com.fa26se088.filmlink.entity.ai.enums.AiInteractionStatus;
 import com.fa26se088.filmlink.entity.ai.enums.ImageAnalysisStatus;
+import com.fa26se088.filmlink.entity.masterdata.enums.SystemParameterKey;
 import com.fa26se088.filmlink.exception.BusinessException;
 import com.fa26se088.filmlink.exception.ErrorCode;
 import com.fa26se088.filmlink.mapper.ai.ImageAnalysisMapper;
+import com.fa26se088.filmlink.repository.ai.AiInteractionRepository;
 import com.fa26se088.filmlink.repository.ai.ImageAnalysisRepository;
+import com.fa26se088.filmlink.repository.ai.ImageAnalysisRepository.SimilarRow;
 import com.fa26se088.filmlink.service.ai.ImageAnalysisService;
+import com.fa26se088.filmlink.service.ai.event.ImageAnalysisConfirmedEvent;
 import com.fa26se088.filmlink.service.archive.ArchiveService;
 import com.fa26se088.filmlink.service.masterdata.MasterdataService;
+import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import com.fa26se088.filmlink.service.order.DigitalFilmArchiveService;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -29,6 +43,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -60,36 +75,54 @@ public class ImageAnalysisServiceImpl implements ImageAnalysisService {
    */
   static final Duration RETRY_TIME_BUDGET = Duration.ofSeconds(30);
 
+  /** Hạn mức ảnh mỗi ngày đếm theo giờ Việt Nam, như hạn mức chatbot. */
+  static final ZoneId VIETNAM_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
   static final String NOT_FOUND_MESSAGE = "Không tìm thấy phân tích ảnh.";
 
   private final ImageAnalysisRepository imageAnalysisRepository;
+  private final AiInteractionRepository aiInteractionRepository;
   private final ArchiveService archiveService;
   private final DigitalFilmArchiveService digitalFilmArchiveService;
   private final MasterdataService masterdataService;
+  private final SystemParameterService systemParameterService;
+  private final StorageClient storageClient;
   private final ImageAnalysisDispatcher dispatcher;
+  private final ImageAnalysisEmbedder embedder;
   private final ImageAnalysisMapper mapper;
   private final ImageAnalysisProperties properties;
+  private final ApplicationEventPublisher eventPublisher;
   private final Clock clock;
   private final TransactionTemplate writeTx;
   private final TransactionTemplate readTx;
 
   public ImageAnalysisServiceImpl(
       ImageAnalysisRepository imageAnalysisRepository,
+      AiInteractionRepository aiInteractionRepository,
       ArchiveService archiveService,
       DigitalFilmArchiveService digitalFilmArchiveService,
       MasterdataService masterdataService,
+      SystemParameterService systemParameterService,
+      StorageClient storageClient,
       ImageAnalysisDispatcher dispatcher,
+      ImageAnalysisEmbedder embedder,
       ImageAnalysisMapper mapper,
       ImageAnalysisProperties properties,
+      ApplicationEventPublisher eventPublisher,
       Clock clock,
       PlatformTransactionManager transactionManager) {
     this.imageAnalysisRepository = imageAnalysisRepository;
+    this.aiInteractionRepository = aiInteractionRepository;
     this.archiveService = archiveService;
     this.digitalFilmArchiveService = digitalFilmArchiveService;
     this.masterdataService = masterdataService;
+    this.systemParameterService = systemParameterService;
+    this.storageClient = storageClient;
     this.dispatcher = dispatcher;
+    this.embedder = embedder;
     this.mapper = mapper;
     this.properties = properties;
+    this.eventPublisher = eventPublisher;
     this.clock = clock;
     this.writeTx = new TransactionTemplate(transactionManager);
     this.writeTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -123,10 +156,14 @@ public class ImageAnalysisServiceImpl implements ImageAnalysisService {
     List<Long> toDispatch =
         writeTx.execute(
             tx -> {
-              createMissing(scanFileIds);
+              int requestedImages = createMissing(scanFileIds).size();
               List<Long> open = new ArrayList<>();
               for (ImageAnalysis analysis : imageAnalysisRepository.findByScanFileIdIn(scanFileIds)) {
+                if (analysis.getStatus() == ImageAnalysisStatus.RETRYING) {
+                  requestedImages++;
+                }
                 if (analysis.getStatus() == ImageAnalysisStatus.FAILED) {
+                  requestedImages++;
                   analysis.setStatus(ImageAnalysisStatus.PENDING);
                   analysis.setAttemptCount((short) 0);
                   analysis.setLastError(null);
@@ -136,6 +173,7 @@ public class ImageAnalysisServiceImpl implements ImageAnalysisService {
                   open.add(analysis.getId());
                 }
               }
+              useDailyQuota(photographerAccountId, archiveRollId, requestedImages);
               return open;
             });
     if (toDispatch != null && !toDispatch.isEmpty()) {
@@ -147,6 +185,43 @@ public class ImageAnalysisServiceImpl implements ImageAnalysisService {
         scanFileIds.size(),
         toDispatch == null ? 0 : toDispatch.size());
     return readTx.execute(tx -> responses(scanFileIds));
+  }
+
+  /**
+   * UC40: mỗi người yêu cầu phân tích tối đa {@code dailyImageQuota} ảnh mỗi ngày theo giờ Việt Nam.
+   * Tính ảnh chưa từng phân tích, ảnh {@code FAILED} gửi lại và ảnh {@code RETRYING} được thử lại
+   * ngay; ảnh {@code PENDING} đang chờ sẵn không tính lại, nên bấm hai lần không mất hạn mức.
+   *
+   * <p>Vượt thì ném 429 và transaction rollback: không ảnh nào được gửi. Không vượt thì ghi một dòng
+   * {@code ai_interactions} có {@code user_account_id} để lần sau đếm.
+   */
+  private void useDailyQuota(Long accountId, Long archiveRollId, int requestedImages) {
+    if (requestedImages == 0) {
+      return;
+    }
+    int quota = properties.dailyImageQuota();
+    Instant startOfDay =
+        LocalDate.ofInstant(clock.instant(), VIETNAM_ZONE).atStartOfDay(VIETNAM_ZONE).toInstant();
+    long used = aiInteractionRepository.sumRequestedImages(accountId, startOfDay);
+    if (used + requestedImages > quota) {
+      throw new BusinessException(
+          ErrorCode.AI_IMAGE_ANALYSIS_QUOTA_EXCEEDED,
+          "Mỗi ngày được yêu cầu phân tích tối đa "
+              + quota
+              + " ảnh, hôm nay còn "
+              + Math.max(0, quota - used)
+              + " ảnh; cuộn này cần "
+              + requestedImages
+              + " ảnh. Vui lòng quay lại vào ngày mai.");
+    }
+    AiInteraction request = new AiInteraction();
+    request.setUserAccountId(accountId);
+    request.setFeature(AiFeature.IMAGE_ANALYSIS);
+    request.setStatus(AiInteractionStatus.SUCCEEDED);
+    request.setFallback(false);
+    request.setRequestPayload(
+        Map.of("archiveRollId", archiveRollId, "requestedImages", requestedImages));
+    aiInteractionRepository.save(request);
   }
 
   /** UC40, BR-04, CR-14. */
@@ -171,6 +246,8 @@ public class ImageAnalysisServiceImpl implements ImageAnalysisService {
    *       {@code corrected_by_account_id}; {@code null} hoặc bằng gợi ý → xoá ba cột này (xác nhận
    *       lại là ghi đè). Dòng phim không tồn tại → 400 {@code VALIDATION_ERROR} ({@code field =
    *       filmStockId}).
+   *   <li>Tag hoặc dòng phim đang có hiệu lực thay đổi → xoá embedding cũ ngay trong transaction; sau
+   *       commit luôn tạo lại embedding ở luồng nền.
    * </ul>
    */
   @Override
@@ -192,6 +269,8 @@ public class ImageAnalysisServiceImpl implements ImageAnalysisService {
           Map.of("field", "filmStockId"));
     }
 
+    List<String> oldTags = ImageAnalysisEmbeddingText.effectiveStyleTags(analysis);
+    Long oldFilmStockId = ImageAnalysisEmbeddingText.effectiveFilmStockId(analysis);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
     analysis.setConfirmed(true);
     analysis.setConfirmedAt(now);
@@ -207,7 +286,80 @@ public class ImageAnalysisServiceImpl implements ImageAnalysisService {
       analysis.setCorrectedByAccountId(null);
     }
     ImageAnalysis saved = imageAnalysisRepository.save(analysis);
-    return mapper.toResponse(saved, filmStockNames(List.of(saved)));
+    if (!oldTags.equals(ImageAnalysisEmbeddingText.effectiveStyleTags(saved))
+        || !Objects.equals(oldFilmStockId, ImageAnalysisEmbeddingText.effectiveFilmStockId(saved))) {
+      imageAnalysisRepository.clearEmbedding(analysisId);
+    }
+    eventPublisher.publishEvent(new ImageAnalysisConfirmedEvent(analysisId));
+    return mapper.toResponse(saved, filmStockNames(List.of(saved)), confidenceThreshold());
+  }
+
+  /**
+   * UC40, BR-04, CR-14: domain order trả các cuộn trong archive của người gọi, domain archive trả
+   * ảnh hiện hành của các cuộn đó; query vector chỉ tìm trong tập ảnh này.
+   */
+  @Override
+  @Transactional(readOnly = true)
+  public List<SimilarImageResponse> findSimilar(
+      Long photographerAccountId, Long analysisId, int limit) {
+    findOwn(photographerAccountId, analysisId);
+    boolean currentModelSupported =
+        ImageAnalysisRepository.SUPPORTED_EMBEDDING_MODEL.equals(
+            systemParameterService.getString(SystemParameterKey.EMBEDDING_MODEL));
+    if (!currentModelSupported || !imageAnalysisRepository.hasEmbedding(analysisId)) {
+      throw new BusinessException(
+          ErrorCode.AI_IMAGE_ANALYSIS_NOT_READY,
+          "Ảnh chưa sẵn sàng để tìm ảnh tương tự. Vui lòng thử lại sau.");
+    }
+    List<Long> filmRollIds =
+        digitalFilmArchiveService.getFilmRollIdsInArchiveOf(photographerAccountId);
+    Map<Long, ScanFileRefResponse> scans =
+        archiveService.getCurrentScanFileRefs(filmRollIds).stream()
+            .collect(Collectors.toMap(ScanFileRefResponse::id, Function.identity()));
+    if (scans.isEmpty()) {
+      return List.of();
+    }
+    imageAnalysisRepository.enableIterativeScan();
+    List<SimilarRow> rows =
+        imageAnalysisRepository.findSimilar(
+            analysisId, scans.keySet().toArray(Long[]::new), limit);
+    Map<Long, ImageAnalysis> analyses =
+        imageAnalysisRepository
+            .findAllById(rows.stream().map(SimilarRow::getAnalysisId).toList())
+            .stream()
+            .collect(Collectors.toMap(ImageAnalysis::getId, Function.identity()));
+    Map<Long, String> names = filmStockNames(analyses.values());
+    Map<Long, Long> archiveRollIds =
+        archiveService.getArchiveRollIds(
+            analyses.values().stream()
+                .map(analysis -> scans.get(analysis.getScanFileId()).filmRollId())
+                .collect(Collectors.toSet()));
+    return rows.stream()
+        .map(
+            row -> {
+              ImageAnalysis analysis = analyses.get(row.getAnalysisId());
+              ScanFileRefResponse scan = scans.get(analysis.getScanFileId());
+              return new SimilarImageResponse(
+                  analysis.getId(),
+                  scan.id(),
+                  archiveRollIds.get(scan.filmRollId()),
+                  storageClient.signedUrl(scan.blobKey()).toString(),
+                  similarity(row.getDistance()),
+                  mapper.filmStock(
+                      ImageAnalysisEmbeddingText.effectiveFilmStockId(analysis), names));
+            })
+        .toList();
+  }
+
+  /** Khoảng cách cosine 0..2 → độ giống 0..1, 3 chữ số thập phân. */
+  static BigDecimal similarity(double distance) {
+    return BigDecimal.valueOf(Math.clamp(1.0 - distance, 0.0, 1.0))
+        .setScale(3, RoundingMode.HALF_UP);
+  }
+
+  @Override
+  public void refreshEmbedding(Long analysisId) {
+    dispatcher.dispatchEmbedding(analysisId);
   }
 
   /** UH-08; xem Javadoc ở interface. Một dòng lỗi không chặn dòng khác. */
@@ -240,7 +392,27 @@ public class ImageAnalysisServiceImpl implements ImageAnalysisService {
         log.error("Image analysis {} failed in retry job", id, ex);
       }
     }
-    return processed;
+    return processed + addMissingEmbeddings(deadline);
+  }
+
+  /** UC40: bổ sung embedding còn thiếu, dùng phần thời gian còn lại của lượt job. */
+  private int addMissingEmbeddings(Instant deadline) {
+    if (!clock.instant().isBefore(deadline) || !embedder.isReady()) {
+      return 0;
+    }
+    List<Long> ids =
+        readTx.execute(tx -> imageAnalysisRepository.findMissingEmbedding(RETRY_BATCH_SIZE));
+    int embedded = 0;
+    for (Long id : ids == null ? List.<Long>of() : ids) {
+      if (!clock.instant().isBefore(deadline)) {
+        log.info("Image embedding stopped after {}; the rest waits", RETRY_TIME_BUDGET);
+        break;
+      }
+      if (dispatcher.embedNow(id)) {
+        embedded++;
+      }
+    }
+    return embedded;
   }
 
   /** Tạo dòng PENDING cho ảnh chưa có ({@code uq_image_analyses_scan}); trả id các dòng mới. */
@@ -308,11 +480,19 @@ public class ImageAnalysisServiceImpl implements ImageAnalysisService {
     List<ImageAnalysis> ordered =
         scanFileIds.stream().map(byScan::get).filter(Objects::nonNull).toList();
     Map<Long, String> names = filmStockNames(ordered);
-    return ordered.stream().map(analysis -> mapper.toResponse(analysis, names)).toList();
+    BigDecimal threshold = confidenceThreshold();
+    return ordered.stream()
+        .map(analysis -> mapper.toResponse(analysis, names, threshold))
+        .toList();
+  }
+
+  private BigDecimal confidenceThreshold() {
+    return systemParameterService.getDecimal(
+        SystemParameterKey.IMAGE_ANALYSIS_CONFIDENCE_THRESHOLD);
   }
 
   /** Tên dòng phim (mọi trạng thái) của gợi ý và bản sửa, nạp một lần cho cả danh sách. */
-  private Map<Long, String> filmStockNames(List<ImageAnalysis> analyses) {
+  private Map<Long, String> filmStockNames(Collection<ImageAnalysis> analyses) {
     Set<Long> ids =
         analyses.stream()
             .flatMap(
