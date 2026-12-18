@@ -2,6 +2,8 @@ package com.fa26se088.filmlink.service.machine.impl;
 
 import com.fa26se088.filmlink.dto.machine.CapacityProposal;
 import com.fa26se088.filmlink.dto.machine.CapacityRequest;
+import com.fa26se088.filmlink.dto.machine.ExpressAvailability;
+import com.fa26se088.filmlink.dto.machine.RollGroup;
 import com.fa26se088.filmlink.service.machine.CapacitySchedulingService;
 import java.time.Duration;
 import java.time.Instant;
@@ -62,6 +64,12 @@ public class StubCapacitySchedulingService implements CapacitySchedulingService 
         List.of(),
         finalPromisedAt,
         finalPromisedAt);
+  }
+
+  @Override
+  public ExpressAvailability checkExpressAvailability(
+      Long filmLabId, Instant from, List<RollGroup> groups) {
+    return new ExpressAvailability(true, from.plus(DEFAULT_TURNAROUND), null);
   }
 
   @Override
