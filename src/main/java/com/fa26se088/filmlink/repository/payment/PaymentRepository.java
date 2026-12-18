@@ -1,33 +1,42 @@
 package com.fa26se088.filmlink.repository.payment;
 
+import com.fa26se088.filmlink.dto.payment.request.AdminPaymentFilter;
 import com.fa26se088.filmlink.entity.payment.Payment;
+import com.fa26se088.filmlink.entity.payment.enums.PaymentDirection;
 import com.fa26se088.filmlink.entity.payment.enums.PaymentPurpose;
 import com.fa26se088.filmlink.entity.payment.enums.PaymentStatus;
-import com.fa26se088.filmlink.entity.payment.enums.PaymentDirection;
 import jakarta.persistence.LockModeType;
+import jakarta.persistence.criteria.Predicate;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
-/**
- * Repository cho {@link Payment}.
- */
+/** Repository cho {@link Payment}. */
 @Repository
-public interface PaymentRepository extends JpaRepository<Payment, Long> {
+public interface PaymentRepository
+    extends JpaRepository<Payment, Long>, JpaSpecificationExecutor<Payment> {
 
   Optional<Payment> findByTransactionCode(String transactionCode);
 
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("SELECT p FROM Payment p WHERE p.id = :id")
+  Optional<Payment> findByIdForUpdate(@Param("id") Long id);
+
   /**
-   * BR-IPN: tìm giao dịch kèm khoá bi quan (PESSIMISTIC_WRITE) để xử lý IPN chính xác khi
-   * VNPay gọi đồng thời nhiều lần.
+   * BR-IPN: tìm giao dịch kèm khoá bi quan (PESSIMISTIC_WRITE) để xử lý IPN chính xác khi VNPay gọi
+   * đồng thời nhiều lần.
    */
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT p FROM Payment p WHERE p.transactionCode = :transactionCode")
@@ -38,6 +47,11 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
   List<Payment> findByServiceOrderId(Long serviceOrderId);
 
   List<Payment> findByConsignmentSaleId(Long consignmentSaleId);
+
+  List<Payment> findByCommissionDebtIdOrderByCreatedAtDesc(Long commissionDebtId);
+
+  List<Payment> findByCommissionDebtIdInAndStatus(
+      Collection<Long> commissionDebtIds, PaymentStatus status);
 
   /** Giao dịch PENDING còn hạn cùng đơn, mục đích và số tiền — để trả lại link cũ (UC30). */
   @Query(
@@ -101,5 +115,48 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
   List<Payment> findByCommissionDebtIdAndStatus(Long commissionDebtId, PaymentStatus status);
 
   boolean existsByTransactionCode(String transactionCode);
-}
 
+  static Specification<Payment> byFilter(AdminPaymentFilter filter) {
+    return (root, query, cb) -> {
+      if (filter == null) {
+        return cb.conjunction();
+      }
+      List<Predicate> predicates = new ArrayList<>();
+      if (filter.transactionCode() != null && !filter.transactionCode().isBlank()) {
+        String pattern = "%" + filter.transactionCode().trim().toUpperCase(Locale.ROOT) + "%";
+        predicates.add(cb.like(cb.upper(root.get("transactionCode")), pattern));
+      }
+      if (filter.serviceOrderId() != null) {
+        predicates.add(cb.equal(root.get("serviceOrderId"), filter.serviceOrderId()));
+      }
+      if (filter.consignmentSaleId() != null) {
+        predicates.add(cb.equal(root.get("consignmentSaleId"), filter.consignmentSaleId()));
+      }
+      if (filter.commissionDebtId() != null) {
+        predicates.add(cb.equal(root.get("commissionDebtId"), filter.commissionDebtId()));
+      }
+      if (filter.counterpartyAccountId() != null) {
+        predicates.add(cb.equal(root.get("counterpartyAccountId"), filter.counterpartyAccountId()));
+      }
+      if (filter.purpose() != null) {
+        predicates.add(cb.equal(root.get("purpose"), filter.purpose()));
+      }
+      if (filter.direction() != null) {
+        predicates.add(cb.equal(root.get("direction"), filter.direction()));
+      }
+      if (filter.method() != null) {
+        predicates.add(cb.equal(root.get("method"), filter.method()));
+      }
+      if (filter.status() != null) {
+        predicates.add(cb.equal(root.get("status"), filter.status()));
+      }
+      if (filter.from() != null) {
+        predicates.add(cb.greaterThanOrEqualTo(root.get("createdAt"), filter.from()));
+      }
+      if (filter.to() != null) {
+        predicates.add(cb.lessThanOrEqualTo(root.get("createdAt"), filter.to()));
+      }
+      return cb.and(predicates.toArray(Predicate[]::new));
+    };
+  }
+}

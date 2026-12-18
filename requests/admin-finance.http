@@ -1,0 +1,131 @@
+### Variables
+@baseUrl = http://localhost:8080
+@adminToken = REPLACE_WITH_ADMIN_JWT
+
+### ============================================================
+### 1. Financial & Cash-Flow Dashboard (UC56)
+### ============================================================
+
+### 1.1 KPI Summary (GMV, Commissions, Escrow, Net Realized Profit)
+GET {{baseUrl}}/api/v1/admin/dashboard/finance/summary?from=2026-12-01T00:00:00Z&to=2026-12-31T23:59:59Z
+Authorization: Bearer {{adminToken}}
+
+### 1.2 Cash-Flow & Profit Trends (DAY | MONTH)
+GET {{baseUrl}}/api/v1/admin/dashboard/finance/trends?from=2026-10-01T00:00:00Z&to=2026-12-31T23:59:59Z&granularity=MONTH
+Authorization: Bearer {{adminToken}}
+
+### 1.3 Top Film Labs Financial Breakdown
+GET {{baseUrl}}/api/v1/admin/dashboard/finance/top-labs?limit=10
+Authorization: Bearer {{adminToken}}
+
+### 1.4 Urgent Operational Alerts
+GET {{baseUrl}}/api/v1/admin/dashboard/finance/alerts
+Authorization: Bearer {{adminToken}}
+
+### ============================================================
+### 2. Payout Management (UC35, UC36, UC64, UH-24)
+### ============================================================
+
+### 2.1 List Payouts with Extended Filters
+GET {{baseUrl}}/api/v1/admin/payouts?status=PENDING&recipientType=FILM_LAB&page=0&size=20
+Authorization: Bearer {{adminToken}}
+
+### 2.2 Payout Detail (with per-item gross & commission breakdown)
+GET {{baseUrl}}/api/v1/admin/payouts/1
+Authorization: Bearer {{adminToken}}
+
+### 2.3 Mark Payout FAILED (PENDING -> FAILED)
+POST {{baseUrl}}/api/v1/admin/payouts/1/failed
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "failureReason": "Sai thông tin số tài khoản thụ hưởng"
+}
+
+### 2.4 Retry Failed Payout (FAILED -> PENDING)
+POST {{baseUrl}}/api/v1/admin/payouts/1/retry
+Authorization: Bearer {{adminToken}}
+
+### ============================================================
+### 3. Commission Debts & Lab Sanctions (UC32, UC33, UC34)
+### ============================================================
+
+### 3.1 Cross-Lab Commission Debt Queue
+GET {{baseUrl}}/api/v1/admin/commission-debts?overdueOnly=true&page=0&size=20
+Authorization: Bearer {{adminToken}}
+
+### 3.2 Full Commission Debt Dossier (items, signed receiptUrl, reminders, sanction)
+GET {{baseUrl}}/api/v1/admin/commission-debts/1
+Authorization: Bearer {{adminToken}}
+
+### 3.3 Record Manual Debt Reminder (BR-22)
+POST {{baseUrl}}/api/v1/admin/commission-debts/1/reminders
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "contactOutcome": "Đã liên hệ chủ Lab qua điện thoại, xác nhận chuyển khoản trong 24h"
+}
+
+### 3.4 Confirm Debt Settlement (auto-lifts active LabSanction)
+POST {{baseUrl}}/api/v1/commission-debts/1/confirmation
+Authorization: Bearer {{adminToken}}
+
+### 3.5 Active Lab Sanctions Queue
+GET {{baseUrl}}/api/v1/admin/lab-sanctions?activeOnly=true
+Authorization: Bearer {{adminToken}}
+
+### ============================================================
+### 4. Payments Ledger & Manual Refunds (SCR-58, UH-24)
+### ============================================================
+
+### 4.1 Manual Refund Queue (status=AWAITING_MANUAL)
+GET {{baseUrl}}/api/v1/admin/payments?status=AWAITING_MANUAL&direction=OUT
+Authorization: Bearer {{adminToken}}
+
+### 4.2 Raw Gateway Events for Payment
+GET {{baseUrl}}/api/v1/admin/payments/1/gateway-events
+Authorization: Bearer {{adminToken}}
+
+### ============================================================
+### 5. Commissions & Custom Rate Rules (UC54, BR-10)
+### ============================================================
+
+### 5.1 Global Commission Ledger
+GET {{baseUrl}}/api/v1/admin/commissions?kind=ORDER&collectionMode=DEDUCTED
+Authorization: Bearer {{adminToken}}
+
+### 5.2 List Custom Commission Rate Rules
+GET {{baseUrl}}/api/v1/admin/commission-rate-rules?targetType=LAB
+Authorization: Bearer {{adminToken}}
+
+### 5.3 Create Custom Commission Rate Rule (0-30%)
+POST {{baseUrl}}/api/v1/admin/commission-rate-rules
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "filmLabId": 1,
+  "ratePercent": 8.50,
+  "note": "Mức hoa hồng ưu đãi đối tác"
+}
+
+### ============================================================
+### 6. System Parameters & Extended Audit Logs + Cross-Links
+### ============================================================
+
+### 6.1 List All System Parameters (with category)
+GET {{baseUrl}}/api/v1/admin/system-parameters
+Authorization: Bearer {{adminToken}}
+
+### 6.2 Search Financial Audit Logs (multi-targetType + outcome)
+GET {{baseUrl}}/api/v1/admin/audit-logs?targetTypes=PAYMENT,COMMISSION,COMMISSION_DEBT,PAYOUT,SYSTEM_PARAMETER&outcome=SUCCESS
+Authorization: Bearer {{adminToken}}
+
+### 6.3 Admin Read-Only Service Order & Consignment Sale Details
+GET {{baseUrl}}/api/v1/admin/orders/1
+Authorization: Bearer {{adminToken}}
+
+GET {{baseUrl}}/api/v1/admin/consignment-sales/1
+Authorization: Bearer {{adminToken}}

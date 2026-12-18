@@ -59,6 +59,9 @@ public interface ServiceOrderService {
    */
   ServiceOrderDetailResponse getMyOrder(Long photographerAccountId, Long orderId);
 
+  /** Admin xem chi tiết bất kỳ đơn dịch vụ nào (không giới hạn chủ đơn). */
+  ServiceOrderDetailResponse getOrderDetailForAdmin(Long orderId);
+
   /**
    * UC28: Photographer xác nhận đã nhận phim (hoặc đồng ý lab giữ âm bản) của đơn {@code
    * DELIVERED} → {@code CLOSED}.

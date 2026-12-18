@@ -25,11 +25,6 @@ public class PayoutMapper {
     if (entity == null) {
       return null;
     }
-    String receiptUrl = null;
-    if (entity.getReceiptBlobKey() != null && !entity.getReceiptBlobKey().isBlank()) {
-      URI signed = storageClient.signedUrl(entity.getReceiptBlobKey());
-      receiptUrl = signed != null ? signed.toString() : null;
-    }
     List<PayoutItemResponse> mappedItems =
         items == null
             ? List.of()
@@ -42,12 +37,34 @@ public class PayoutMapper {
                             item.getConsignmentSaleId(),
                             item.getAmountVnd()))
                 .toList();
+    return toEnrichedResponse(
+        entity,
+        null,
+        entity.getBankAccountNumber() != null && !entity.getBankAccountNumber().isBlank(),
+        mappedItems);
+  }
+
+  public PayoutResponse toEnrichedResponse(
+      Payout entity,
+      String recipientDisplayName,
+      boolean hasConfiguredPayoutAccount,
+      List<PayoutItemResponse> mappedItems) {
+    if (entity == null) {
+      return null;
+    }
+    String receiptUrl = null;
+    if (entity.getReceiptBlobKey() != null && !entity.getReceiptBlobKey().isBlank()) {
+      URI signed = storageClient.signedUrl(entity.getReceiptBlobKey());
+      receiptUrl = signed != null ? signed.toString() : null;
+    }
     return new PayoutResponse(
         entity.getId(),
         entity.getPayoutCode(),
         entity.getRecipientType(),
         entity.getFilmLabId(),
         entity.getRecipientAccountId(),
+        recipientDisplayName,
+        hasConfiguredPayoutAccount,
         entity.getAmountVnd(),
         entity.getStatus(),
         entity.getBankName(),
@@ -61,6 +78,6 @@ public class PayoutMapper {
         entity.getVersion(),
         entity.getCreatedAt(),
         entity.getUpdatedAt(),
-        mappedItems);
+        mappedItems == null ? List.of() : mappedItems);
   }
 }

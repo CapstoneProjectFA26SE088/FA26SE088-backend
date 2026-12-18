@@ -3,6 +3,7 @@ package com.fa26se088.filmlink.service.marketplace;
 import com.fa26se088.filmlink.dto.marketplace.response.BuyerSaleResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemDetailResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemOverviewResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentSaleResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.LabBookingSummaryResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.LabSaleSummaryResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.SellerBookingSummaryResponse;
@@ -48,4 +49,7 @@ public interface ConsignmentQueryService {
   BuyerSaleResponse getBuyerSale(AuthenticatedAccount buyer, Long saleId);
 
   Page<BuyerSaleResponse> listBuyerSales(AuthenticatedAccount buyer, Pageable pageable);
+
+  /** Admin xem chi tiết giao dịch ký gửi kèm phân chia phí/hoa hồng và bằng chứng bàn giao. */
+  ConsignmentSaleResponse getAdminSaleDetail(Long saleId);
 }

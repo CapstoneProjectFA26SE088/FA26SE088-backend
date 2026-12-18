@@ -41,7 +41,9 @@ public enum AuditTargetType {
   // --- payment ---
   PAYMENT,
   COMMISSION,
+  COMMISSION_RATE_RULE,
   COMMISSION_DEBT,
+  LAB_SANCTION,
   PAYOUT,
   PAYOUT_ACCOUNT,
 
