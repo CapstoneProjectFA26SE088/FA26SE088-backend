@@ -2,23 +2,24 @@ package com.fa26se088.filmlink.controller.order;
 
 import com.fa26se088.filmlink.dto.order.request.RevertProcessingStageRequest;
 import com.fa26se088.filmlink.dto.order.response.AdminOrderStageRevertResponse;
+import com.fa26se088.filmlink.dto.order.response.ServiceOrderDetailResponse;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.service.order.AdminServiceOrderService;
+import com.fa26se088.filmlink.service.order.ServiceOrderService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/**
- * UC24, BR-07: Controller dành cho Admin can thiệp lùi công đoạn xử lý của Service Order.
- */
+/** UC24, BR-07: Controller dành cho Admin tra cứu chi tiết và quản trị Service Order. */
 @RestController
 @RequestMapping("/api/v1/admin/orders")
 @RequiredArgsConstructor
@@ -27,6 +28,14 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminServiceOrderController {
 
   private final AdminServiceOrderService adminServiceOrderService;
+  private final ServiceOrderService serviceOrderService;
+
+  @GetMapping("/{id}")
+  @Operation(
+      summary = "[Admin] Xem chi tiết một đơn dịch vụ bất kỳ (phục vụ đối soát dòng tiền / khiếu nại)")
+  public ServiceOrderDetailResponse getOrderDetail(@PathVariable Long id) {
+    return serviceOrderService.getOrderDetailForAdmin(id);
+  }
 
   @PostMapping("/{id}/stages/revert")
   @Operation(

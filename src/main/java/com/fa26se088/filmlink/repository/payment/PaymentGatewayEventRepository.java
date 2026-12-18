@@ -2,14 +2,13 @@ package com.fa26se088.filmlink.repository.payment;
 
 import com.fa26se088.filmlink.entity.payment.PaymentGatewayEvent;
 import com.fa26se088.filmlink.entity.payment.enums.PaymentGatewayEventType;
+import java.util.List;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
-/**
- * Repository cho {@link PaymentGatewayEvent}.
- */
+/** Repository cho {@link PaymentGatewayEvent}. */
 @Repository
 public interface PaymentGatewayEventRepository extends JpaRepository<PaymentGatewayEvent, Long> {
 
@@ -31,5 +30,6 @@ public interface PaymentGatewayEventRepository extends JpaRepository<PaymentGate
       @Param("transactionCode") String transactionCode,
       @Param("gatewayTransactionNo") String gatewayTransactionNo,
       @Param("responseCode") String responseCode);
-}
 
+  List<PaymentGatewayEvent> findByPaymentIdOrderByReceivedAtDesc(Long paymentId);
+}

@@ -5,8 +5,10 @@ import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.BuyerSaleListingBrief;
 import com.fa26se088.filmlink.dto.marketplace.response.BuyerSaleResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConditionReportResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentHandoverResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemDetailResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemOverviewResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentSaleResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.LabBookingSummaryResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.LabSaleSummaryResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ListingBriefResponse;
@@ -34,6 +36,8 @@ import com.fa26se088.filmlink.mapper.marketplace.ConsignmentMapper;
 import com.fa26se088.filmlink.repository.marketplace.ConditionReportCheckRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConditionReportRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentBookingRepository;
+import com.fa26se088.filmlink.repository.marketplace.ConsignmentHandoverPhotoRepository;
+import com.fa26se088.filmlink.repository.marketplace.ConsignmentHandoverRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentItemPhotoRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentItemRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentListingRepository;
@@ -81,6 +85,8 @@ public class ConsignmentQueryServiceImpl implements ConsignmentQueryService {
   private final ConsignmentItemRepository itemRepository;
   private final ConsignmentListingRepository listingRepository;
   private final ConsignmentSaleRepository saleRepository;
+  private final ConsignmentHandoverRepository handoverRepository;
+  private final ConsignmentHandoverPhotoRepository handoverPhotoRepository;
   private final PriceOfferRepository offerRepository;
   private final ConditionReportRepository reportRepository;
   private final ConditionReportCheckRepository checkRepository;
@@ -271,6 +277,44 @@ public class ConsignmentQueryServiceImpl implements ConsignmentQueryService {
         saleRepository.findByBuyerAccountId(buyer.id(), newestFirst(pageable));
     List<BuyerSaleResponse> content = toBuyerSales(page.getContent());
     return new PageImpl<>(content, page.getPageable(), page.getTotalElements());
+  }
+
+  @Override
+  public ConsignmentSaleResponse getAdminSaleDetail(Long saleId) {
+    ConsignmentSale sale =
+        saleRepository
+            .findById(saleId)
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.CONSIGNMENT_SALE_NOT_FOUND,
+                        "Không tìm thấy giao dịch mua ký gửi."));
+    ConsignmentListing listing =
+        listingRepository
+            .findById(sale.getConsignmentListingId())
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.CONSIGNMENT_LISTING_NOT_FOUND,
+                        "Không tìm thấy tin đăng ký gửi."));
+    ConsignmentItem item =
+        itemRepository
+            .findByIdWithBooking(listing.getConsignmentItemId())
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.CONSIGNMENT_ITEM_NOT_FOUND, "Không tìm thấy thiết bị ký gửi."));
+    ConsignmentHandoverResponse handoverDto =
+        handoverRepository
+            .findByConsignmentSaleId(sale.getId())
+            .map(
+                h ->
+                    consignmentMapper.toHandoverResponse(
+                        h,
+                        handoverPhotoRepository.findByConsignmentHandoverIdOrderByDisplayOrderAsc(
+                            h.getId())))
+            .orElse(null);
+    return consignmentMapper.toSaleResponse(sale, listing, item, null, handoverDto);
   }
 
   private List<BuyerSaleResponse> toBuyerSales(List<ConsignmentSale> sales) {
