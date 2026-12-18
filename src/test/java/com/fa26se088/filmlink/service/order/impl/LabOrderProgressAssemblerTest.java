@@ -19,6 +19,8 @@ import com.fa26se088.filmlink.dto.order.response.OrderProgressStageResponse;
 import com.fa26se088.filmlink.dto.order.response.OrderProgressState;
 import com.fa26se088.filmlink.dto.order.response.OrderProgressStepCode;
 import com.fa26se088.filmlink.dto.order.response.OrderProgressStepResponse;
+import com.fa26se088.filmlink.dto.order.response.PhotographerOrderProgressResponse;
+import com.fa26se088.filmlink.dto.order.response.PhotographerOrderProgressRollResponse;
 import com.fa26se088.filmlink.dto.payment.response.OrderPaymentSummaryResponse;
 import com.fa26se088.filmlink.entity.order.FilmRoll;
 import com.fa26se088.filmlink.entity.order.ProcessingStageRecord;
@@ -38,6 +40,8 @@ import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
 /** N-10: cây tiến trình đơn cho Film Lab Owner, từng trạng thái, không DB. */
@@ -545,21 +549,107 @@ class LabOrderProgressAssemblerTest {
     assertThat(result.get(1).displayName()).isEqualTo("Kodak Portra 400 · 120 · C-41");
   }
 
+  // --- Admin và Photographer ---
+
+  @ParameterizedTest
+  @EnumSource(ProcessingStage.class)
+  @DisplayName("N-11 UC24 Admin: REVERT_STAGE chỉ khi IN_PROCESSING và công đoạn khác RECEIVED")
+  void adminRevertAction(ProcessingStage current) {
+    givenOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.PAY_AT_LAB);
+    stagesUpTo(current);
+
+    List<LabOrderActionResponse> actions = assembleForAdmin().actions();
+
+    if (current == ProcessingStage.RECEIVED) {
+      assertThat(actions).isEmpty();
+    } else {
+      assertThat(actions)
+          .containsExactly(
+              new LabOrderActionResponse(
+                  LabOrderActionCode.REVERT_STAGE,
+                  "Lùi công đoạn",
+                  "POST",
+                  "/api/v1/admin/orders/112/stages/revert",
+                  null,
+                  true,
+                  null));
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = ServiceOrderStatus.class,
+      mode = EnumSource.Mode.EXCLUDE,
+      names = {"IN_PROCESSING", "CANCELLED", "SUSPENDED"})
+  @DisplayName("N-11 UC24 Admin: trạng thái khác IN_PROCESSING không có hành động")
+  void adminHasNoActionOutsideProcessing(ServiceOrderStatus status) {
+    givenOrder(status, PaymentMethod.PAY_AT_LAB);
+    stagesUpTo(ProcessingStage.QC);
+
+    assertThat(assembleForAdmin().actions()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("N-11 N-10 UC24 BR-36 SUSPENDED: Admin không lùi được, khách thấy lý do viết cho khách")
+  void suspendedForOtherAudiences() {
+    givenOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.PAY_AT_LAB);
+    stagesUpTo(ProcessingStage.DRYING);
+    order.setStatusBeforeSuspension(ServiceOrderStatus.IN_PROCESSING);
+    order.setStatus(ServiceOrderStatus.SUSPENDED);
+
+    assertThat(assembleForAdmin().actions()).isEmpty();
+    assertThat(assembleForAdmin().blocked()).isEqualTo(assemble().blocked());
+    assertThat(assembleForPhotographer().blocked().reason())
+        .isEqualTo("Đơn đang tạm dừng vì tài khoản liên quan bị khoá. Quản trị viên sẽ xử lý.");
+  }
+
+  @Test
+  @DisplayName("N-10 UC25 Photographer: ghi chú theo góc nhìn khách, không có hành động")
+  void photographerNotes() {
+    givenDelivered(ServiceOrderStatus.DELIVERED);
+    PhotographerOrderProgressResponse delivered = assembleForPhotographer();
+    assertThat(delivered.actions()).isEmpty();
+    assertThat(delivered.steps().getLast().note()).isEqualTo("Đang chờ bạn xác nhận đã nhận");
+    assertThat(delivered.rolls())
+        .containsExactly(
+            new PhotographerOrderProgressRollResponse(
+                "Kodak Portra 400 · 120 · C-41 · Push +1", FilmRollStatus.RECEIVED, 12));
+
+    order.setDeliveredAt(null);
+    filmReturnPending = true;
+    cancel("Tôi đổi ý.");
+    assertThat(assembleForPhotographer().steps())
+        .filteredOn(step -> step.code() == OrderProgressStepCode.FILM_RETURN)
+        .extracting(OrderProgressStepResponse::note)
+        .containsExactly("Đơn đã huỷ sau khi lab nhận phim: lab sẽ trả lại phim cho bạn");
+  }
+
   // --- helpers ---
 
   private LabOrderProgressResponse assemble() {
-    return LabOrderProgressAssembler.assemble(
-        new OrderProgressData(
-            order,
-            rolls,
-            films,
-            timeline,
-            scans,
-            archiveDeliveredAt,
-            payment,
-            receiptHandoverAt,
-            filmReturnPending,
-            NOW));
+    return LabOrderProgressAssembler.assemble(data());
+  }
+
+  private LabOrderProgressResponse assembleForAdmin() {
+    return LabOrderProgressAssembler.assemble(data(), ProgressAudience.ADMIN);
+  }
+
+  private PhotographerOrderProgressResponse assembleForPhotographer() {
+    return LabOrderProgressAssembler.assembleForPhotographer(data());
+  }
+
+  private OrderProgressData data() {
+    return new OrderProgressData(
+        order,
+        rolls,
+        films,
+        timeline,
+        scans,
+        archiveDeliveredAt,
+        payment,
+        receiptHandoverAt,
+        filmReturnPending,
+        NOW);
   }
 
   /** Đơn 1 cuộn với đúng các mốc mà luồng thật đã ghi khi tới {@code status}. */

@@ -1,6 +1,6 @@
 package com.fa26se088.filmlink.dto.order.response;
 
-/** UC22 (N-10): hành động Film Lab Owner làm được trên đơn. */
+/** UC22 (N-10): hành động Film Lab Owner hoặc Admin làm được trên đơn. */
 public enum LabOrderActionCode {
   ACCEPT,
   REJECT,
@@ -12,5 +12,7 @@ public enum LabOrderActionCode {
   SET_FULL_RESOLUTION_LINK,
   RECORD_DAMAGE,
   DELIVER_SCANS,
-  RETURN_FILM
+  RETURN_FILM,
+  /** UC24 (N-11): chỉ có trong cây tiến trình của Admin. */
+  REVERT_STAGE
 }
