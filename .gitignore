@@ -54,3 +54,5 @@ docs/
 .agents/
 AGENTS.md
 lombok.config
+# File do LocalStorageClient luu khi chay local
+uploads/

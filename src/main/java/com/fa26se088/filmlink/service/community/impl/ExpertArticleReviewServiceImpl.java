@@ -20,12 +20,12 @@ import com.fa26se088.filmlink.service.community.ExpertArticleReviewService;
 import com.fa26se088.filmlink.service.community.event.ExpertArticleKnowledgeBaseChangedEvent;
 import com.fa26se088.filmlink.service.community.event.ExpertArticleKnowledgeBaseChangedEvent.Action;
 import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
+import com.fa26se088.filmlink.utils.PageableUtils;
 import java.time.Clock;
 import java.util.HashMap;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -52,7 +52,7 @@ public class ExpertArticleReviewServiceImpl implements ExpertArticleReviewServic
         articleRepository.findKnowledgeBaseQueue(
             ExpertArticleStatus.PUBLISHED,
             kbStatus,
-            PageRequest.of(pageable.getPageNumber(), pageable.getPageSize())),
+            PageableUtils.unsorted(pageable)),
         moderator);
   }
 

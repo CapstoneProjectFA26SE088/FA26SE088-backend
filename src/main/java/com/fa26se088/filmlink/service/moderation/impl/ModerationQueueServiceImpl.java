@@ -26,6 +26,7 @@ import com.fa26se088.filmlink.service.moderation.ModerationQueueService;
 import com.fa26se088.filmlink.service.moderation.impl.ModeratableContentRegistry.ContentKey;
 import com.fa26se088.filmlink.service.moderation.impl.ReporterWeightReader.QueueRow;
 import com.fa26se088.filmlink.service.moderation.impl.ReporterWeightReader.ReporterWeight;
+import com.fa26se088.filmlink.utils.PageableUtils;
 import com.fa26se088.filmlink.utils.TextUtils;
 import java.time.Clock;
 import java.util.List;
@@ -34,7 +35,6 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -76,7 +76,7 @@ public class ModerationQueueServiceImpl implements ModerationQueueService {
             violationType,
             minReports == null ? 1 : minReports,
             sanctionPolicy.windowStart(),
-            unsorted(pageable));
+            PageableUtils.unsorted(pageable));
     List<ContentKey> keys = page.getContent().stream().map(QueueRow::key).toList();
     Map<ContentKey, ContentSnapshot> contents = contentRegistry.findAll(keys);
     Map<ContentKey, Map<ViolationType, Long>> violations = weightReader.countViolations(keys);
@@ -122,7 +122,8 @@ public class ModerationQueueServiceImpl implements ModerationQueueService {
   public PageResponse<ReporterReportResponse> getReporterReports(
       Long reporterAccountId, ContentReportStatus status, Pageable pageable) {
     Page<ContentReport> page =
-        reportRepository.findByReporter(reporterAccountId, status, unsorted(pageable));
+        reportRepository.findByReporter(
+            reporterAccountId, status, PageableUtils.unsorted(pageable));
     Map<ContentKey, ContentSnapshot> contents =
         contentRegistry.findAll(
             page.getContent().stream().map(ModerationQueueServiceImpl::keyOf).toList());
@@ -177,9 +178,5 @@ public class ModerationQueueServiceImpl implements ModerationQueueService {
 
   private static String excerptOf(ContentSnapshot content) {
     return content.text() == null ? null : TextUtils.excerpt(content.text(), EXCERPT_LENGTH);
-  }
-
-  private static Pageable unsorted(Pageable pageable) {
-    return PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
   }
 }

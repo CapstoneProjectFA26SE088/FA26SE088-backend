@@ -35,6 +35,7 @@ import com.fa26se088.filmlink.service.community.impl.CommunityProfileReader.LabP
 import com.fa26se088.filmlink.service.lab.FilmLabService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.masterdata.MasterdataService;
+import com.fa26se088.filmlink.utils.PageableUtils;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,7 +44,6 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -136,7 +136,7 @@ public class PhotoFeedServiceImpl implements PhotoFeedService {
             type == null ? null : type == FeedPostType.LAB,
             filmStockId,
             filmLabId,
-            unsorted(pageable)),
+            PageableUtils.unsorted(pageable)),
         viewerId);
   }
 
@@ -160,7 +160,8 @@ public class PhotoFeedServiceImpl implements PhotoFeedService {
   @Override
   @Transactional(readOnly = true)
   public PageResponse<FeedPostResponse> getMyPosts(Long accountId, Pageable pageable) {
-    return toPage(postRepository.findByAuthor(accountId, unsorted(pageable)), accountId);
+    return toPage(
+        postRepository.findByAuthor(accountId, PageableUtils.unsorted(pageable)), accountId);
   }
 
   @Override
@@ -347,11 +348,6 @@ public class PhotoFeedServiceImpl implements PhotoFeedService {
 
   private static Map<Long, Long> toMap(List<PostCount> counts) {
     return counts.stream().collect(Collectors.toMap(PostCount::getPostId, PostCount::getTotal));
-  }
-
-  /** CR-02: thứ tự do câu truy vấn quyết định, bỏ qua {@code sort} của client. */
-  private static Pageable unsorted(Pageable pageable) {
-    return PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
   }
 
   private static String blankToNull(String value) {

@@ -1,7 +1,9 @@
 package com.fa26se088.filmlink.dto.lab.request;
 
+import com.fa26se088.filmlink.utils.PageableUtils;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
@@ -27,5 +29,5 @@ public record SearchFilmLabRequest(
     @DecimalMin("1") @DecimalMax("50") Double radiusKm,
     @Pattern(regexp = "(?i)price|distance", message = "sort chỉ nhận price hoặc distance")
         String sort,
-    @Min(0) Integer page,
+    @Min(0) @Max(PageableUtils.MAX_PAGE) Integer page,
     @Min(1) Integer size) {}

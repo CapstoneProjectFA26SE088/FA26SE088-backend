@@ -150,8 +150,10 @@ public class MachineServiceImpl implements MachineService {
 
     String trimmedCode = request.machineCode().trim();
     if (trimmedCode.length() < 2 || trimmedCode.length() > 50) {
-      throw new BusinessException(
-          ErrorCode.VALIDATION_ERROR, "Mã máy phải từ 2 đến 50 ký tự sau khi cắt khoảng trắng.");
+      throw BusinessException.ofField(
+          ErrorCode.VALIDATION_ERROR,
+          "machineCode",
+          "Mã máy phải từ 2 đến 50 ký tự sau khi cắt khoảng trắng.");
     }
 
     if (machineRepository.existsByFilmLabIdAndMachineCodeIgnoreCase(lab.getId(), trimmedCode)) {
@@ -164,8 +166,8 @@ public class MachineServiceImpl implements MachineService {
     Set<FilmProcess> filmProcesses = resolveProcessesForType(request.machineType(), request.filmProcessIds());
 
     if (request.filmFormatIds() == null || request.filmFormatIds().isEmpty()) {
-      throw new BusinessException(
-          ErrorCode.VALIDATION_ERROR, "Phải chọn ít nhất một khổ phim hỗ trợ.");
+      throw BusinessException.ofField(
+          ErrorCode.VALIDATION_ERROR, "filmFormatIds", "Phải chọn ít nhất một khổ phim hỗ trợ.");
     }
     Set<FilmFormat> filmFormats = validateActiveFormats(request.filmFormatIds());
 
@@ -234,8 +236,8 @@ public class MachineServiceImpl implements MachineService {
     Set<FilmProcess> filmProcesses = resolveProcessesForType(machine.getMachineType(), request.filmProcessIds());
 
     if (request.filmFormatIds() == null || request.filmFormatIds().isEmpty()) {
-      throw new BusinessException(
-          ErrorCode.VALIDATION_ERROR, "Phải chọn ít nhất một khổ phim hỗ trợ.");
+      throw BusinessException.ofField(
+          ErrorCode.VALIDATION_ERROR, "filmFormatIds", "Phải chọn ít nhất một khổ phim hỗ trợ.");
     }
     Set<FilmFormat> filmFormats = validateActiveFormats(request.filmFormatIds());
 
@@ -544,14 +546,16 @@ public class MachineServiceImpl implements MachineService {
   private void validateIncidentRequest(
       ReportMachineIncidentRequest request, String normalizedDescription) {
     if (request.cause() == MachineIncidentCause.OTHER && normalizedDescription == null) {
-      throw new BusinessException(
+      throw BusinessException.ofField(
           ErrorCode.VALIDATION_ERROR,
+          "description",
           "Phải nhập mô tả chi tiết khi chọn nguyên nhân sự cố là OTHER.");
     }
     if (request.expectedAvailableAt() != null
         && !request.expectedAvailableAt().isAfter(request.unavailableFrom())) {
-      throw new BusinessException(
+      throw BusinessException.ofField(
           ErrorCode.VALIDATION_ERROR,
+          "expectedAvailableAt",
           "Thời điểm dự kiến khắc phục xong phải sau thời điểm bắt đầu sự cố.");
     }
   }
@@ -762,8 +766,9 @@ public class MachineServiceImpl implements MachineService {
       MachineType machineType, Set<Long> filmProcessIds) {
     if (machineType == MachineType.PROCESSOR) {
       if (filmProcessIds == null || filmProcessIds.isEmpty()) {
-        throw new BusinessException(
+        throw BusinessException.ofField(
             ErrorCode.VALIDATION_ERROR,
+            "filmProcessIds",
             "Máy tráng (PROCESSOR) bắt buộc phải chọn ít nhất một quy trình tráng.");
       }
       return validateActiveProcesses(filmProcessIds);
@@ -820,33 +825,43 @@ public class MachineServiceImpl implements MachineService {
 
   private static void validateWorkingHours(List<MachineWorkingHourRequest> workingHours) {
     if (workingHours == null || workingHours.isEmpty() || workingHours.size() > DAYS_PER_WEEK) {
-      throw new BusinessException(
-          ErrorCode.VALIDATION_ERROR, "Giờ hoạt động phải có từ 1 đến 7 ngày trong tuần.");
+      throw BusinessException.ofField(
+          ErrorCode.VALIDATION_ERROR,
+          "workingHours",
+          "Giờ hoạt động phải có từ 1 đến 7 ngày trong tuần.");
     }
     Set<Short> days = new HashSet<>();
-    for (MachineWorkingHourRequest item : workingHours) {
+    for (int i = 0; i < workingHours.size(); i++) {
+      MachineWorkingHourRequest item = workingHours.get(i);
+      String path = "workingHours[" + i + "].";
       if (item.dayOfWeek() == null || item.dayOfWeek() < 1 || item.dayOfWeek() > DAYS_PER_WEEK) {
-        throw new BusinessException(
-            ErrorCode.VALIDATION_ERROR, "Thứ trong tuần phải từ 1 (Thứ Hai) đến 7 (Chủ nhật).");
+        throw BusinessException.ofField(
+            ErrorCode.VALIDATION_ERROR,
+            path + "dayOfWeek",
+            "Thứ trong tuần phải từ 1 (Thứ Hai) đến 7 (Chủ nhật).");
       }
+      String day = "Ngày thứ " + item.dayOfWeek();
       if (!days.add(item.dayOfWeek())) {
-        throw new BusinessException(
-            ErrorCode.VALIDATION_ERROR, "Ngày thứ " + item.dayOfWeek() + " bị khai báo trùng.");
+        throw BusinessException.ofField(
+            ErrorCode.VALIDATION_ERROR, "workingHours", day + " bị khai báo trùng.");
       }
       if (Boolean.TRUE.equals(item.closed())) {
         if (item.opensAt() != null || item.closesAt() != null) {
-          throw new BusinessException(
+          throw BusinessException.ofField(
               ErrorCode.VALIDATION_ERROR,
-              "Ngày thứ " + item.dayOfWeek() + " là ngày nghỉ, không nhập giờ hoạt động.");
+              path + (item.opensAt() != null ? "opensAt" : "closesAt"),
+              day + " là ngày nghỉ, không nhập giờ hoạt động.");
         }
       } else if (item.opensAt() == null || item.closesAt() == null) {
-        throw new BusinessException(
+        throw BusinessException.ofField(
             ErrorCode.VALIDATION_ERROR,
-            "Ngày thứ " + item.dayOfWeek() + " phải có cả giờ bắt đầu và giờ kết thúc.");
+            path + (item.opensAt() == null ? "opensAt" : "closesAt"),
+            day + " phải có cả giờ bắt đầu và giờ kết thúc.");
       } else if (!item.opensAt().isBefore(item.closesAt())) {
-        throw new BusinessException(
+        throw BusinessException.ofField(
             ErrorCode.VALIDATION_ERROR,
-            "Ngày thứ " + item.dayOfWeek() + ": giờ bắt đầu phải trước giờ kết thúc.");
+            path + "closesAt",
+            day + ": giờ bắt đầu phải trước giờ kết thúc.");
       }
     }
   }

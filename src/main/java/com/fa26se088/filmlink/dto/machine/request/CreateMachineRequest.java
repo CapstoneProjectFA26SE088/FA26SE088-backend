@@ -2,6 +2,7 @@ package com.fa26se088.filmlink.dto.machine.request;
 
 import com.fa26se088.filmlink.entity.machine.enums.MachineType;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
@@ -17,7 +18,7 @@ import java.util.Set;
  * @param machineCode mã máy duy nhất trong lab (2–50 ký tự, không sửa được sau khi tạo)
  * @param modelName tên dòng máy (tuỳ chọn, tối đa 150 ký tự)
  * @param machineType loại máy (PROCESSOR hoặc SCANNER)
- * @param capacityPerHour công suất mỗi giờ (PROCESSOR: cuộn/giờ, SCANNER: khung ảnh/giờ, > 0)
+ * @param capacityPerHour công suất mỗi giờ (PROCESSOR: cuộn/giờ, SCANNER: khung ảnh/giờ, 1–10.000)
  * @param filmProcessIds danh sách ID quy trình tráng hỗ trợ (bắt buộc tối thiểu 1 đối với
  *     PROCESSOR)
  * @param filmFormatIds danh sách ID khổ phim hỗ trợ (bắt buộc tối thiểu 1)
@@ -31,9 +32,16 @@ public record CreateMachineRequest(
     @NotNull(message = "Loại máy không được để trống") MachineType machineType,
     @NotNull(message = "Công suất mỗi giờ không được để trống")
         @Min(value = 1, message = "Công suất mỗi giờ phải lớn hơn 0")
+        @Max(value = 10_000, message = "Công suất mỗi giờ tối đa 10000")
         Integer capacityPerHour,
-    Set<Long> filmProcessIds,
-    @NotEmpty(message = "Phải chọn ít nhất một khổ phim hỗ trợ") Set<Long> filmFormatIds,
+    Set<@NotNull(message = "Danh sách quy trình tráng không được có phần tử rỗng") Long>
+        filmProcessIds,
+    @NotEmpty(message = "Phải chọn ít nhất một khổ phim hỗ trợ")
+        Set<@NotNull(message = "Danh sách khổ phim không được có phần tử rỗng") Long>
+            filmFormatIds,
     @NotEmpty(message = "Phải cấu hình giờ hoạt động cho máy")
         @Size(max = 7, message = "Giờ hoạt động tối đa 7 ngày trong tuần")
-        List<@Valid MachineWorkingHourRequest> workingHours) {}
+        List<
+                @NotNull(message = "Giờ hoạt động của một ngày không được rỗng") @Valid
+                MachineWorkingHourRequest>
+            workingHours) {}

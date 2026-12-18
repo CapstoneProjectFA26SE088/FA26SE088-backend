@@ -20,4 +20,5 @@ public record UpdateLabReviewRequest(
     @NotBlank(message = "Nhập nội dung đánh giá.")
         @Size(min = 20, max = 2000, message = "Nội dung đánh giá từ 20 tới 2000 ký tự.")
         String content,
-    List<Long> keepPhotoIds) {}
+    @Size(max = 5, message = "Tối đa 5 ảnh.")
+        List<@NotNull(message = "Id ảnh không được rỗng.") Long> keepPhotoIds) {}
