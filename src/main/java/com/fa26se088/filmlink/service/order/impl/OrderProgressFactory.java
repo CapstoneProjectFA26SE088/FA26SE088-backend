@@ -27,13 +27,17 @@ import java.util.Objects;
 
 /**
  * UC22 (N-10): quy tắc dựng chín bước, sáu công đoạn và danh sách cuộn của cây tiến trình đơn. Hàm
- * thuần, tất định, không truy vấn. Không chứa gì riêng của lab để dùng lại được cho Photographer;
- * hành động của lab ở {@link LabOrderActionFactory}.
+ * thuần, tất định, không truy vấn. Dùng chung cho mọi {@link ProgressAudience}: mã và trạng thái
+ * bước giống nhau, chỉ nhãn và ghi chú khác; hành động ở {@link LabOrderActionFactory} và {@link
+ * AdminOrderActionFactory}.
  */
 final class OrderProgressFactory {
 
   private static final String SUSPENDED_REASON =
       "Tài khoản liên quan tới đơn đang bị khoá (BR-36). Admin sẽ xử lý.";
+
+  private static final String SUSPENDED_REASON_FOR_PHOTOGRAPHER =
+      "Đơn đang tạm dừng vì tài khoản liên quan bị khoá. Quản trị viên sẽ xử lý.";
 
   private OrderProgressFactory() {}
 
@@ -57,15 +61,20 @@ final class OrderProgressFactory {
   }
 
   /** BR-36: chỉ có khi đơn {@code SUSPENDED}. Đơn không lưu lý do nên trả câu cố định. */
-  static OrderProgressBlockedResponse blocked(OrderProgressData data) {
+  static OrderProgressBlockedResponse blocked(
+      OrderProgressData data, ProgressAudience audience) {
     return data.suspended()
         ? new OrderProgressBlockedResponse(
-            SUSPENDED_REASON, data.order().getStatusBeforeSuspension())
+            audience == ProgressAudience.PHOTOGRAPHER
+                ? SUSPENDED_REASON_FOR_PHOTOGRAPHER
+                : SUSPENDED_REASON,
+            data.order().getStatusBeforeSuspension())
         : null;
   }
 
   /** Luôn đủ chín bước, theo thứ tự khai báo của {@link OrderProgressStepCode}. */
-  static List<OrderProgressStepResponse> steps(OrderProgressData data) {
+  static List<OrderProgressStepResponse> steps(
+      OrderProgressData data, ProgressAudience audience) {
     OrderProgressStepCode current = currentStep(data);
     OrderProgressStepCode cancelledAt = data.cancelled() ? cancelledStep(data) : null;
     List<OrderProgressStepResponse> steps = new ArrayList<>();
@@ -78,15 +87,34 @@ final class OrderProgressFactory {
       steps.add(
           new OrderProgressStepResponse(
               step,
-              step.getLabel(),
+              audience == ProgressAudience.PHOTOGRAPHER
+                  ? photographerLabel(step)
+                  : step.getLabel(),
               state,
               state == OrderProgressState.DONE ? doneAt(step, data) : null,
               dueAt,
               dueAt != null && data.now().isAfter(dueAt),
-              step == cancelledAt ? cancellationNote(data.order()) : note(step, state, data),
+              step == cancelledAt
+                  ? cancellationNote(data.order())
+                  : note(step, state, data, audience),
               step == OrderProgressStepCode.PROCESSING ? stages(data) : List.of()));
     }
     return steps;
+  }
+
+  /** UC25: nhãn bước theo góc nhìn khách; nhãn của lab và Admin ở {@link OrderProgressStepCode}. */
+  private static String photographerLabel(OrderProgressStepCode step) {
+    return switch (step) {
+      case PAYMENT -> "Thanh toán";
+      case LAB_CONFIRMATION -> "Lab xác nhận";
+      case FILM_RECEIPT -> "Gửi phim tới lab";
+      case MACHINE_ASSIGNMENT -> "Lab xếp lịch";
+      case PROCESSING -> "Đang xử lý";
+      case SCAN_DELIVERY -> "Nhận scan";
+      case TOP_UP -> "Thanh toán thêm";
+      case FILM_RETURN -> "Nhận lại phim";
+      case CLOSED -> "Hoàn tất";
+    };
   }
 
   private static OrderProgressState activeOrderState(
@@ -177,7 +205,10 @@ final class OrderProgressFactory {
   }
 
   private static String note(
-      OrderProgressStepCode step, OrderProgressState state, OrderProgressData data) {
+      OrderProgressStepCode step,
+      OrderProgressState state,
+      OrderProgressData data,
+      ProgressAudience audience) {
     if (state == OrderProgressState.SKIPPED) {
       return step == OrderProgressStepCode.PAYMENT ? "Thanh toán tại lab" : "Không phát sinh";
     }
@@ -187,13 +218,18 @@ final class OrderProgressFactory {
     if (data.suspended()) {
       return "Đơn đang bị tạm dừng";
     }
+    boolean forPhotographer = audience == ProgressAudience.PHOTOGRAPHER;
     if (data.cancelled()) {
-      return "Đơn đã huỷ sau khi nhận phim: cần trả phim cho khách (BR-25)";
+      return forPhotographer
+          ? "Đơn đã huỷ sau khi lab nhận phim: lab sẽ trả lại phim cho bạn"
+          : "Đơn đã huỷ sau khi nhận phim: cần trả phim cho khách (BR-25)";
     }
     return switch (step) {
-      case PAYMENT -> "Đang chờ khách thanh toán";
-      case TOP_UP -> "Đang chờ khách trả thêm";
-      case CLOSED -> "Đang chờ khách xác nhận đã nhận";
+      case PAYMENT ->
+          forPhotographer ? "Đang chờ bạn thanh toán" : "Đang chờ khách thanh toán";
+      case TOP_UP -> forPhotographer ? "Đang chờ bạn trả thêm" : "Đang chờ khách trả thêm";
+      case CLOSED ->
+          forPhotographer ? "Đang chờ bạn xác nhận đã nhận" : "Đang chờ khách xác nhận đã nhận";
       default -> null;
     };
   }

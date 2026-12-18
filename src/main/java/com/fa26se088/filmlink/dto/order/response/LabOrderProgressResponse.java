@@ -5,7 +5,7 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * UC22 (N-10): cây tiến trình đơn cho Film Lab Owner.
+ * UC22 (N-10): cây tiến trình đơn cho Film Lab Owner và Admin (N-11).
  *
  * @param currentStep bước đang ở {@code CURRENT}; {@code null} khi đơn đã đóng, hoặc đã huỷ và
  *     không còn phải trả phim

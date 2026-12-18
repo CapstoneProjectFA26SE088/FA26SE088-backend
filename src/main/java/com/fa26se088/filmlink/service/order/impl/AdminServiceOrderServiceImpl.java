@@ -11,7 +11,6 @@ import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.entity.order.ProcessingStageRecord;
 import com.fa26se088.filmlink.entity.order.ServiceOrder;
 import com.fa26se088.filmlink.entity.order.enums.ProcessingStage;
-import com.fa26se088.filmlink.entity.order.enums.ServiceOrderStatus;
 import com.fa26se088.filmlink.exception.BusinessException;
 import com.fa26se088.filmlink.exception.ErrorCode;
 import com.fa26se088.filmlink.mapper.order.ServiceOrderMapper;
@@ -66,7 +65,7 @@ public class AdminServiceOrderServiceImpl implements AdminServiceOrderService {
                 () ->
                     new BusinessException(
                         ErrorCode.ORDER_NOT_FOUND, "Không tìm thấy đơn dịch vụ."));
-    if (order.getStatus() != ServiceOrderStatus.IN_PROCESSING) {
+    if (!StageRevertPolicy.isOrderRevertible(order.getStatus())) {
       throw new BusinessException(
           ErrorCode.ORDER_STATUS_CONFLICT,
           "Chỉ lùi công đoạn được với đơn đang xử lý; đơn "
@@ -90,7 +89,7 @@ public class AdminServiceOrderServiceImpl implements AdminServiceOrderService {
             .map(ProcessingStageRecord::getStage)
             .orElse(ProcessingStage.RECEIVED);
     ProcessingStage target = request.stage();
-    if (target.ordinal() >= current.ordinal()) {
+    if (!StageRevertPolicy.isTargetAllowed(target, current)) {
       String message =
           current == ProcessingStage.RECEIVED
               ? "Đơn "

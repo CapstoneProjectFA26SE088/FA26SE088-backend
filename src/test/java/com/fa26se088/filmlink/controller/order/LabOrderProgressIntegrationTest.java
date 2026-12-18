@@ -413,6 +413,164 @@ class LabOrderProgressIntegrationTest {
         .andExpect(status().isUnauthorized());
   }
 
+  // --- Admin (N-11) ---
+
+  @Test
+  @DisplayName("N-11 UC56 UC24 chi tiết Admin giống lab; REVERT_STAGE đúng điều kiện và gọi được theo path")
+  void adminDetailAndRevert() throws Exception {
+    UserAccount admin = fixture.createAccount(UserAccountRole.ADMIN);
+    long orderId = createOrder("PAY_AT_LAB", 1);
+    adminDetail(admin, orderId).andExpect(jsonPath("$.progress.actions", empty()));
+    labPost(orderId, "accept").andExpect(status().isOk());
+    receiveAll(orderId, 0).andExpect(status().isOk());
+    labPost(orderId, "schedule-confirmation").andExpect(status().isOk());
+
+    // Còn ở RECEIVED: không có nút, API cũng từ chối.
+    adminDetail(admin, orderId)
+        .andExpect(jsonPath("$.progress.status").value("IN_PROCESSING"))
+        .andExpect(jsonPath("$.progress.actions", empty()));
+    String revertPath = "/api/v1/admin/orders/" + orderId + "/stages/revert";
+    revert(admin, revertPath, "RECEIVED").andExpect(status().isUnprocessableContent());
+
+    recordStage(orderId, "DEVELOPING");
+    int auditsBefore = auditCount(orderId);
+    String body =
+        bodyOf(
+            adminDetail(admin, orderId)
+                .andExpect(jsonPath("$.order.rolls[0].film.displayName").value("Kodak Gold 200"))
+                .andExpect(jsonPath("$.order.stages", hasSize(2)))
+                .andExpect(jsonPath("$.order.handovers", hasSize(1)))
+                .andExpect(jsonPath("$.lab.id").value(labId))
+                .andExpect(jsonPath("$.lab.name").value("Lab Tiến Trình"))
+                .andExpect(jsonPath("$.lab.ownerAccountId").value(owner.getId()))
+                .andExpect(jsonPath("$.lab.ownerEmail").value(owner.getEmail()))
+                .andExpect(jsonPath("$.progress.steps", hasSize(9)))
+                .andExpect(jsonPath("$.progress.steps[0].label").value("Khách thanh toán"))
+                .andExpect(jsonPath("$.progress.steps[4].children", hasSize(6)))
+                .andExpect(jsonPath("$.progress.actions", hasSize(1)))
+                .andExpect(jsonPath("$.progress.actions[0].code").value("REVERT_STAGE"))
+                .andExpect(jsonPath("$.progress.actions[0].enabled").value(true)));
+    assertThat(auditCount(orderId)).isEqualTo(auditsBefore);
+    String labBody =
+        bodyOf(
+            mockMvc
+                .perform(
+                    get(LAB_ORDERS_PATH + "/" + orderId)
+                        .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+                .andExpect(status().isOk()));
+    // Link ảnh bàn giao được ký lại mỗi request nên bỏ ra khi so sánh.
+    assertThat(withoutSignedUrls(JsonPath.read(body, "$.order")))
+        .isEqualTo(withoutSignedUrls(JsonPath.read(labBody, "$")));
+
+    revert(admin, JsonPath.read(body, "$.progress.actions[0].path"), "RECEIVED")
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.currentStage").value("RECEIVED"));
+    adminDetail(admin, orderId).andExpect(jsonPath("$.progress.actions", empty()));
+
+    mockMvc
+        .perform(
+            get("/api/v1/admin/orders/999999999").header(HttpHeaders.AUTHORIZATION, bearer(admin)))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.errorCode").value("ORDER_NOT_FOUND"));
+  }
+
+  // --- Photographer ---
+
+  @Test
+  @DisplayName("N-10 UC25 BR-18 Photographer: nhãn khách, actions rỗng, AWAITING_TOP_UP không lộ link file gốc")
+  void photographerProgress() throws Exception {
+    long orderId = createOrderInProcessing("ONLINE", 1, 1);
+    recordStagesToQc(orderId);
+    for (Long rollId : rollIds(orderId)) {
+      uploadScan(orderId, rollId);
+      setLink(orderId, rollId);
+    }
+    labPost(orderId, "scan-delivery").andExpect(status().isOk());
+
+    String body =
+        bodyOf(
+            photographerProgress(orderId, photographer)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("AWAITING_TOP_UP"))
+                .andExpect(jsonPath("$.currentStep").value("TOP_UP"))
+                .andExpect(jsonPath("$.steps[4].children", hasSize(6)))
+                .andExpect(jsonPath("$.steps[6].note").value("Đang chờ bạn trả thêm"))
+                .andExpect(jsonPath("$.actions", empty()))
+                .andExpect(jsonPath("$.rolls", hasSize(2))));
+    assertThat(JsonPath.<List<String>>read(body, "$.steps[*].label"))
+        .containsExactly(
+            "Thanh toán",
+            "Lab xác nhận",
+            "Gửi phim tới lab",
+            "Lab xếp lịch",
+            "Đang xử lý",
+            "Nhận scan",
+            "Thanh toán thêm",
+            "Nhận lại phim",
+            "Hoàn tất");
+    assertThat(JsonPath.<Map<String, Object>>read(body, "$.rolls[0]"))
+        .containsExactlyInAnyOrderEntriesOf(
+            Map.of(
+                "displayName", "Kodak Gold 200 · 35mm · C-41",
+                "status", "RECEIVED",
+                "previewCount", 1));
+    assertThat(body).doesNotContain("drive.example.com").doesNotContainIgnoringCase("resolution");
+    // Mã bước và trạng thái giống hệt cây của lab.
+    String labBody = bodyOf(progress(orderId));
+    assertThat(JsonPath.<List<String>>read(body, "$.steps[*]['code','state']").toString())
+        .isEqualTo(JsonPath.<List<String>>read(labBody, "$.steps[*]['code','state']").toString());
+
+    photographerProgress(orderId, fixture.createAccount(UserAccountRole.PHOTOGRAPHER))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.errorCode").value("ORDER_NOT_FOUND"));
+    photographerProgress(orderId, owner).andExpect(status().isForbidden());
+    mockMvc
+        .perform(get(ORDERS_PATH + "/" + orderId + "/progress"))
+        .andExpect(status().isUnauthorized());
+  }
+
+  @Test
+  @DisplayName("N-11 N-10 UC56 UC25 đơn 20 cuộn: số câu truy vấn bằng đơn 1 cuộn (Admin, Photographer)")
+  void adminAndPhotographerQueriesDoNotGrowWithRolls() throws Exception {
+    UserAccount admin = fixture.createAccount(UserAccountRole.ADMIN);
+    long small = createOrderInProcessing("PAY_AT_LAB", 1, 0);
+    long large = createOrderInProcessing("PAY_AT_LAB", 20, 0);
+
+    long adminCount = SqlStatementCounter.count(() -> adminDetail(admin, small));
+    assertThat(SqlStatementCounter.count(() -> adminDetail(admin, large))).isEqualTo(adminCount);
+    long photographerCount =
+        SqlStatementCounter.count(() -> photographerProgress(small, photographer));
+    assertThat(SqlStatementCounter.count(() -> photographerProgress(large, photographer)))
+        .isEqualTo(photographerCount);
+    LoggerFactory.getLogger(getClass())
+        .info("N-11 query count: admin {}, photographer {}", adminCount, photographerCount);
+  }
+
+  private ResultActions adminDetail(UserAccount admin, long orderId) throws Exception {
+    return mockMvc
+        .perform(
+            get("/api/v1/admin/orders/" + orderId).header(HttpHeaders.AUTHORIZATION, bearer(admin)))
+        .andExpect(status().isOk());
+  }
+
+  private ResultActions photographerProgress(long orderId, UserAccount account) throws Exception {
+    return mockMvc.perform(
+        get(ORDERS_PATH + "/" + orderId + "/progress")
+            .header(HttpHeaders.AUTHORIZATION, bearer(account)));
+  }
+
+  private ResultActions revert(UserAccount admin, String path, String stage) throws Exception {
+    return mockMvc.perform(
+        post(path)
+            .header(HttpHeaders.AUTHORIZATION, bearer(admin))
+            .contentType(MediaType.APPLICATION_JSON)
+            .content("{\"stage\":\"" + stage + "\",\"note\":\"Lab bấm nhầm công đoạn.\"}"));
+  }
+
+  private static String withoutSignedUrls(Object json) {
+    return json.toString().replaceAll("http[^,}\\]]*", "<url>");
+  }
+
   // --- Số câu truy vấn ---
 
   /** 20 cuộn dùng 20 dòng phim khác nhau để lộ N+1 nếu có. */

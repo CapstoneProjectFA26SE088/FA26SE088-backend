@@ -209,6 +209,16 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     return toLabResponse(order);
   }
 
+  /** UC56 (N-11): dùng chung {@link #toLabResponse} với {@link #getMyOrder}, bỏ bước kiểm lab. */
+  @Override
+  @Transactional(readOnly = true)
+  public LabServiceOrderResponse getOrderForAdmin(Long orderId) {
+    return toLabResponse(
+        serviceOrderRepository
+            .findById(orderId)
+            .orElseThrow(LabServiceOrderServiceImpl::orderNotFound));
+  }
+
   /**
    * UC22: Film Lab Owner nhận đơn.
    *
