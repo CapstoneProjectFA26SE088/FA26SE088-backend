@@ -11,6 +11,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.fa26se088.filmlink.client.notification.EmailClient;
+import com.fa26se088.filmlink.client.storage.StorageClient;
+import com.fa26se088.filmlink.client.storage.StoragePurpose;
 import com.fa26se088.filmlink.dto.account.request.ChangePasswordRequest;
 import com.fa26se088.filmlink.dto.account.request.ForgotPasswordRequest;
 import com.fa26se088.filmlink.dto.account.request.RegisterRequest;
@@ -42,13 +44,16 @@ import com.fa26se088.filmlink.service.account.AuthenticationService;
 import com.fa26se088.filmlink.service.account.event.UserAccountPasswordChangedEvent;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
 import io.jsonwebtoken.JwtException;
+import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -59,7 +64,10 @@ import com.fa26se088.filmlink.dto.account.request.CreateAdminRequest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @ExtendWith(MockitoExtension.class)
 class UserAccountServiceImplTest {
@@ -74,6 +82,7 @@ class UserAccountServiceImplTest {
   @Mock private AuditLogService auditLogService;
   @Mock private ApplicationEventPublisher eventPublisher;
   @Mock private JwtTokenProvider jwtTokenProvider;
+  @Mock private StorageClient storageClient;
 
   /** BCrypt thật (strength thấp cho nhanh) để kiểm hash OTP đúng như khi chạy thật. */
   private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder(4);
@@ -92,7 +101,14 @@ class UserAccountServiceImplTest {
             new UserAccountMapper(),
             auditLogService,
             eventPublisher,
-            jwtTokenProvider);
+            jwtTokenProvider,
+            storageClient);
+    TransactionSynchronizationManager.initSynchronization();
+  }
+
+  @AfterEach
+  void tearDown() {
+    TransactionSynchronizationManager.clearSynchronization();
   }
 
   // --- register (UC06, BR-01) ---
@@ -1048,11 +1064,147 @@ class UserAccountServiceImplTest {
             ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.RESOURCE_NOT_FOUND));
   }
 
+  // --- avatar (ACC-09, SCR-05) ---
+
+  private static final String OLD_AVATAR = "avatar/2026/11/00000000-0000-0000-0000-000000000001.png";
+  private static final String NEW_AVATAR = "avatar/2026/12/00000000-0000-0000-0000-000000000002.png";
+  private static final URI AVATAR_URL = URI.create("https://storage.test/avatar.png?sig=abc");
+
+  private UserAccount accountWithAvatar(String blobKey) {
+    UserAccount account = activeAccount("password123");
+    account.setAvatarBlobKey(blobKey);
+    when(userAccountRepository.findById(1L)).thenReturn(Optional.of(account));
+    return account;
+  }
+
+  private static void completeTransaction(int status) {
+    for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+      if (status == TransactionSynchronization.STATUS_COMMITTED) {
+        sync.afterCommit();
+      }
+      sync.afterCompletion(status);
+    }
+  }
+
+  private UserAccountResponse uploadNewAvatar() {
+    when(storageClient.upload(eq(StoragePurpose.AVATAR), eq("me.png"), any(), eq(3L)))
+        .thenReturn(NEW_AVATAR);
+    when(storageClient.signedUrl(NEW_AVATAR)).thenReturn(AVATAR_URL);
+    when(userAccountRepository.saveAndFlush(any(UserAccount.class)))
+        .thenAnswer(i -> i.getArgument(0));
+    return service.updateAvatar(
+        1L, new MockMultipartFile("file", "me.png", "image/png", new byte[] {1, 2, 3}));
+  }
+
+  @Test
+  @DisplayName("ACC-09 đổi avatar: trả link mới, chỉ xoá ảnh cũ sau khi commit")
+  void updateAvatar_committed_deletesOldBlob() {
+    UserAccount account = accountWithAvatar(OLD_AVATAR);
+
+    UserAccountResponse response = uploadNewAvatar();
+
+    assertThat(account.getAvatarBlobKey()).isEqualTo(NEW_AVATAR);
+    assertThat(response.avatarUrl()).isEqualTo(AVATAR_URL);
+    verify(storageClient, never()).delete(any());
+
+    completeTransaction(TransactionSynchronization.STATUS_COMMITTED);
+    verify(storageClient).delete(OLD_AVATAR);
+    verify(storageClient, never()).delete(NEW_AVATAR);
+  }
+
+  @Test
+  @DisplayName("ACC-09 đổi avatar bị rollback: xoá ảnh vừa tải lên, giữ ảnh cũ")
+  void updateAvatar_rolledBack_deletesNewBlob() {
+    accountWithAvatar(OLD_AVATAR);
+
+    uploadNewAvatar();
+    completeTransaction(TransactionSynchronization.STATUS_ROLLED_BACK);
+
+    verify(storageClient).delete(NEW_AVATAR);
+    verify(storageClient, never()).delete(OLD_AVATAR);
+  }
+
+  @Test
+  @DisplayName("ACC-09 tài khoản đã vô hiệu hoá không đổi được avatar")
+  void updateAvatar_inactiveAccount_rejected() {
+    accountWithAvatar(null).setStatus(UserAccountStatus.INACTIVE);
+    MockMultipartFile file = new MockMultipartFile("file", new byte[] {1});
+
+    assertThatThrownBy(() -> service.updateAvatar(1L, file))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.BUSINESS_RULE_VIOLATION));
+    verify(storageClient, never()).upload(any(), any(), any(), eq(1L));
+  }
+
+  @Test
+  @DisplayName("ACC-09 gỡ avatar: xoá key trong DB rồi xoá file")
+  void deleteAvatar_removesKeyAndBlob() {
+    UserAccount account = accountWithAvatar(OLD_AVATAR);
+    when(userAccountRepository.save(account)).thenReturn(account);
+
+    service.deleteAvatar(1L);
+    completeTransaction(TransactionSynchronization.STATUS_COMMITTED);
+
+    assertThat(account.getAvatarBlobKey()).isNull();
+    verify(storageClient).delete(OLD_AVATAR);
+  }
+
+  @Test
+  @DisplayName("NFR-PRI-02 không nhận blob key tuỳ ý (file riêng tư của người khác) làm avatar")
+  void updateAccount_foreignBlobKey_rejected() {
+    UserAccount account = accountWithAvatar(OLD_AVATAR);
+    UpdateAccountRequest request =
+        new UpdateAccountRequest(
+            "Nguyen Van A",
+            null,
+            "lab-document/2026/11/00000000-0000-0000-0000-000000000003.pdf",
+            null,
+            null,
+            null);
+
+    assertThatThrownBy(() -> service.updateAccount(1L, request, selfAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+    assertThat(account.getAvatarBlobKey()).isEqualTo(OLD_AVATAR);
+  }
+
+  @Test
+  @DisplayName("UH-39 storage lỗi: vẫn trả thông tin tài khoản, avatarUrl null")
+  void getCurrentAccount_storageDown_returnsNullAvatarUrl() {
+    accountWithAvatar(OLD_AVATAR);
+    when(storageClient.signedUrl(OLD_AVATAR))
+        .thenThrow(new BusinessException(ErrorCode.STORAGE_UNAVAILABLE, "down"));
+
+    UserAccountResponse response = service.getCurrentAccount(1L);
+
+    assertThat(response.avatarUrl()).isNull();
+    assertThat(response.avatarBlobKey()).isEqualTo(OLD_AVATAR);
+  }
+
+  @Test
+  @DisplayName("ACC-09 trả về cài đặt thông báo đang lưu")
+  void getCurrentAccount_returnsNotificationPreferences() {
+    UserAccount account = activeAccount("password123");
+    account.setInAppNotificationEnabled(false);
+    account.setEmailNotificationEnabled(true);
+    account.setPushNotificationEnabled(true);
+    when(userAccountRepository.findById(1L)).thenReturn(Optional.of(account));
+
+    UserAccountResponse response = service.getCurrentAccount(1L);
+
+    assertThat(response.inAppNotificationEnabled()).isFalse();
+    assertThat(response.emailNotificationEnabled()).isTrue();
+    assertThat(response.pushNotificationEnabled()).isTrue();
+  }
+
   // --- updateAccount ---
 
   @Test
   void updateAccount_bySelf_updatesFieldsAndRecordsAudit() {
     UserAccount account = activeAccount("password123");
+    account.setAvatarBlobKey("avatars/1/avatar.png");
     when(userAccountRepository.findById(1L)).thenReturn(Optional.of(account));
     when(userAccountRepository.save(any(UserAccount.class))).thenAnswer(i -> i.getArgument(0));
 
@@ -1075,6 +1227,9 @@ class UserAccountServiceImplTest {
     assertThat(account.isInAppNotificationEnabled()).isTrue();
     assertThat(account.isEmailNotificationEnabled()).isFalse();
     assertThat(account.isPushNotificationEnabled()).isTrue();
+    assertThat(response.inAppNotificationEnabled()).isTrue();
+    assertThat(response.emailNotificationEnabled()).isFalse();
+    assertThat(response.pushNotificationEnabled()).isTrue();
 
     verify(userAccountRepository).save(account);
     verify(auditLogService)
