@@ -20,6 +20,7 @@ import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -67,21 +68,7 @@ public class KnowledgeBaseIndexerImpl implements KnowledgeBaseIndexer {
   /** BR-29: chỉ bài APPROVED + PUBLISHED vào Knowledge Base. */
   @Override
   public KnowledgeBaseReindexResponse reindexAll() {
-    if (!llmClient.isAvailable()) {
-      throw unavailable("Dịch vụ AI chưa được cấu hình, chưa lập chỉ mục được Knowledge Base.");
-    }
-    String model = systemParameterService.getString(SystemParameterKey.EMBEDDING_MODEL);
-    if (!KnowledgeBaseChunkRepository.SUPPORTED_EMBEDDING_MODEL.equals(model)) {
-      log.error(
-          "EMBEDDING_MODEL '{}' is not supported by the Knowledge Base query/index (expected '{}');"
-              + " reindex refused",
-          model,
-          KnowledgeBaseChunkRepository.SUPPORTED_EMBEDDING_MODEL);
-      throw unavailable(
-          "Cấu hình model embedding không khớp Knowledge Base, chưa lập chỉ mục được."
-              + " Vui lòng báo quản trị hệ thống.");
-    }
-
+    String model = requireEmbeddingModel();
     List<ArticleText> articles =
         readTx.execute(
             status ->
@@ -95,17 +82,8 @@ public class KnowledgeBaseIndexerImpl implements KnowledgeBaseIndexer {
     int articleCount = 0;
     int chunkCount = 0;
     for (ArticleText article : articles) {
-      List<String> chunks = KnowledgeBaseText.split(article.content());
-      if (chunks.isEmpty()) {
-        continue;
-      }
-      if (chunks.size() > Short.MAX_VALUE) {
-        throw new IllegalStateException("Expert Article " + article.id() + " has too many chunks");
-      }
-      List<float[]> vectors = embed(chunks, model, articleCount, articles.size());
-
-      Integer written = writeTx.execute(status -> replaceChunks(article.id(), chunks, vectors, model));
-      if (written != null && written > 0) {
+      int written = index(article, model, articleCount, articles.size());
+      if (written > 0) {
         articleCount++;
         chunkCount += written;
       }
@@ -127,6 +105,66 @@ public class KnowledgeBaseIndexerImpl implements KnowledgeBaseIndexer {
                     after)));
     log.info("Knowledge Base reindexed: {} articles, {} chunks, model {}", articleCount, chunkCount, model);
     return new KnowledgeBaseReindexResponse(articleCount, chunkCount, model);
+  }
+
+  /** BR-29: chỉ bài APPROVED + PUBLISHED vào Knowledge Base. */
+  @Override
+  public void indexArticle(Long articleId) {
+    String model = requireEmbeddingModel();
+    Optional<ArticleText> article =
+        readTx.execute(
+            status ->
+                expertArticleRepository
+                    .findByIdAndStatusAndKbStatus(
+                        articleId, ExpertArticleStatus.PUBLISHED, ExpertArticleKbStatus.APPROVED)
+                    .map(found -> new ArticleText(found.getId(), found.getContent())));
+    if (article.isEmpty()) {
+      log.info("Expert Article {} is no longer in the Knowledge Base, not indexed", articleId);
+      return;
+    }
+    int written = index(article.get(), model, 0, 1);
+    log.info("Expert Article {} indexed: {} chunks, model {}", articleId, written, model);
+  }
+
+  /** BR-29: bài rời Knowledge Base; không cần LLM nên chạy được cả khi LLM lỗi. */
+  @Override
+  public void removeArticle(Long articleId) {
+    Integer deleted =
+        writeTx.execute(status -> knowledgeBaseChunkRepository.deleteByArticle(articleId));
+    log.info("Expert Article {} removed from Knowledge Base: {} chunks", articleId, deleted);
+  }
+
+  /** LLM phải được cấu hình và {@code EMBEDDING_MODEL} phải khớp query / index hiện có. */
+  private String requireEmbeddingModel() {
+    if (!llmClient.isAvailable()) {
+      throw unavailable("Dịch vụ AI chưa được cấu hình, chưa lập chỉ mục được Knowledge Base.");
+    }
+    String model = systemParameterService.getString(SystemParameterKey.EMBEDDING_MODEL);
+    if (!KnowledgeBaseChunkRepository.SUPPORTED_EMBEDDING_MODEL.equals(model)) {
+      log.error(
+          "EMBEDDING_MODEL '{}' is not supported by the Knowledge Base query/index (expected '{}');"
+              + " reindex refused",
+          model,
+          KnowledgeBaseChunkRepository.SUPPORTED_EMBEDDING_MODEL);
+      throw unavailable(
+          "Cấu hình model embedding không khớp Knowledge Base, chưa lập chỉ mục được."
+              + " Vui lòng báo quản trị hệ thống.");
+    }
+    return model;
+  }
+
+  /** Chia đoạn, embed rồi thay chunk của một bài; trả số chunk đã ghi. */
+  private int index(ArticleText article, String model, int done, int total) {
+    List<String> chunks = KnowledgeBaseText.split(article.content());
+    if (chunks.isEmpty()) {
+      return 0;
+    }
+    if (chunks.size() > Short.MAX_VALUE) {
+      throw new IllegalStateException("Expert Article " + article.id() + " has too many chunks");
+    }
+    List<float[]> vectors = embed(chunks, model, done, total);
+    Integer written = writeTx.execute(status -> replaceChunks(article.id(), chunks, vectors, model));
+    return written == null ? 0 : written;
   }
 
   /** Gọi embedding ngoài transaction; kiểm số vector và số chiều. */

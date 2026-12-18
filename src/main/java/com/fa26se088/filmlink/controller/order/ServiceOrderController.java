@@ -69,7 +69,9 @@ public class ServiceOrderController {
               + " billable = false khi cuộn không nhận / hỏng); printSubtotalVnd = tổng dòng"
               + " billable. outstandingVnd (BR-18): số còn phải trả thêm = max(0, finalTotalVnd − số"
               + " đã trả) khi đơn ONLINE đã chốt giá và chưa huỷ, khác → null; trả qua POST"
-              + " /api/v1/payments/by-order/{id}/payment-url. Danh sách đơn không có trường này.")
+              + " /api/v1/payments/by-order/{id}/payment-url. Danh sách đơn không có trường này."
+              + " rolls[].film (N-05): tên phim, khổ, quy trình, loại phim, ISO, push/pull,"
+              + " crossProcess và warnings; FE không cần tra tên theo id.")
   public ServiceOrderDetailResponse getMyOrder(
       @AuthenticationPrincipal AuthenticatedAccount account, @PathVariable Long id) {
     return serviceOrderService.getMyOrder(account.id(), id);
@@ -86,7 +88,11 @@ public class ServiceOrderController {
               + " không có giá → 422 ORDER_PRINT_SIZE_NOT_OFFERED. subtotalVnd = tiền cuộn;"
               + " printSubtotalVnd = tiền in;"
               + " estimatedTotalVnd = subtotalVnd + printSubtotalVnd + expressSurchargeVnd +"
-              + " deliveryFeeVnd. profile (UC77) bị bỏ qua: profile không đổi giá (BR-63).")
+              + " deliveryFeeVnd. profile (UC77) bị bỏ qua: profile không đổi giá (BR-63)."
+              + " rolls[].film (N-05): thông tin cuộn phim kèm warnings (CROSS_PROCESS,"
+              + " INCOMPATIBLE_PROCESS, UNDEREXPOSED_NOT_PUSHED, FREE_TEXT_STOCK). Báo giá không"
+              + " chặn; khi tạo đơn, cuộn có CROSS_PROCESS phải gửi crossProcessConfirmed = true,"
+              + " cuộn có INCOMPATIBLE_PROCESS phải đổi gói.")
   public ServiceOrderQuoteResponse quote(
       @AuthenticationPrincipal AuthenticatedAccount account,
       @Valid @RequestBody CreateServiceOrderRequest request) {
@@ -109,7 +115,13 @@ public class ServiceOrderController {
               + " | NEUTRAL | MANUAL} lấy từ POST /api/v1/ai/scan-print-profiles; server kẹp lại"
               + " vào khoảng, chép scan vào mọi cuộn (scanProfile) và print vào mọi dòng in"
               + " (printProfile); đơn không có dòng in thì phần print không được lưu. Không đổi"
-              + " giá (BR-63). Profile mặc định của lab đổi sau đó không ảnh hưởng đơn.")
+              + " giá (BR-63). Profile mặc định của lab đổi sau đó không ảnh hưởng đơn. "
+              + "Cuộn cross-process (dòng phim trong danh mục có quy trình mặc định khác quy trình"
+              + " của gói, N-05) phải gửi rolls[i].crossProcessConfirmed = true, nếu không → 422"
+              + " ORDER_CROSS_PROCESS_UNCONFIRMED, errors[].field ="
+              + " rolls[i].crossProcessConfirmed. Phim đen trắng truyền thống ở gói C-41 / E-6 /"
+              + " ECN-2 và phim ECN-2 ở gói C-41 / E-6 luôn bị chặn, kể cả khi đã xác nhận → 422"
+              + " ORDER_FILM_PROCESS_INCOMPATIBLE, errors[].field = rolls[i].servicePackageId.")
   public ResponseEntity<ServiceOrderResponse> create(
       @AuthenticationPrincipal AuthenticatedAccount account,
       @Valid @RequestBody CreateServiceOrderRequest request,

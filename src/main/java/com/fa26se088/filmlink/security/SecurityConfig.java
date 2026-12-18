@@ -62,6 +62,16 @@ public class SecurityConfig {
     "/api/v1/public/film-labs",
     "/api/v1/public/film-labs/*",
     "/api/v1/public/film-labs/*/consignment-slots",
+    // UC05, UC37, UC39: đánh giá và bài viết công khai (có token thì nhận diện người gọi)
+    "/api/v1/public/film-labs/*/reviews",
+    "/api/v1/public/film-labs/*/reviews/summary",
+    "/api/v1/public/film-labs/*/posts",
+    "/api/v1/public/feed/posts",
+    "/api/v1/public/feed/posts/*",
+    "/api/v1/public/feed/posts/*/comments",
+    // UC05, UC42: bài viết Expert công khai
+    "/api/v1/public/expert-articles",
+    "/api/v1/public/expert-articles/*",
     "/api/v1/public/consignment-listings",
     "/api/v1/public/consignment-listings/*",
     // UC30: VNPay gọi IPN bằng GET; trình duyệt quay về return URL sau khi thanh toán

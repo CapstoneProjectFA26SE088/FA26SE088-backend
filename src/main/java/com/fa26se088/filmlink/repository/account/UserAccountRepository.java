@@ -1,6 +1,7 @@
 package com.fa26se088.filmlink.repository.account;
 
 import com.fa26se088.filmlink.entity.account.UserAccount;
+import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountStatus;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
@@ -59,4 +60,18 @@ public interface UserAccountRepository extends JpaRepository<UserAccount, Long> 
           + " WHERE a.status = :status AND a.createdAt < :deadline")
   int deleteByStatusAndCreatedAtBefore(
       @Param("status") UserAccountStatus status, @Param("deadline") Instant deadline);
+
+  /**
+   * UC10, BR-02: đổi role bằng câu UPDATE riêng cột role, không ghi đè cột khác của tài khoản (ví
+   * dụ {@code status} khi Admin khác vừa khoá). Trả 0 khi tài khoản không còn ở role {@code from}.
+   */
+  @Modifying
+  @Query(
+      "UPDATE UserAccount a SET a.role = :to, a.updatedAt = :now"
+          + " WHERE a.id = :id AND a.role = :from")
+  int changeRole(
+      @Param("id") Long id,
+      @Param("from") UserAccountRole from,
+      @Param("to") UserAccountRole to,
+      @Param("now") Instant now);
 }

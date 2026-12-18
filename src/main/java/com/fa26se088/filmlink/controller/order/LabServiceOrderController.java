@@ -11,10 +11,12 @@ import com.fa26se088.filmlink.dto.order.request.RecordProcessingStageRequest;
 import com.fa26se088.filmlink.dto.order.request.RejectServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.request.SearchLabServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.response.FilmRollResponse;
+import com.fa26se088.filmlink.dto.order.response.LabOrderProgressResponse;
 import com.fa26se088.filmlink.dto.order.response.LabServiceOrderResponse;
 import com.fa26se088.filmlink.dto.order.response.LabServiceOrderSummaryResponse;
 import com.fa26se088.filmlink.dto.order.response.ScheduleProposalResponse;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
+import com.fa26se088.filmlink.service.order.LabOrderProgressService;
 import com.fa26se088.filmlink.service.order.LabServiceOrderService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -56,6 +58,7 @@ import org.springframework.web.multipart.MultipartFile;
 public class LabServiceOrderController {
 
   private final LabServiceOrderService labServiceOrderService;
+  private final LabOrderProgressService labOrderProgressService;
 
   @GetMapping
   @Operation(
@@ -75,10 +78,30 @@ public class LabServiceOrderController {
               + " kích thước, số lượng, cuộn (null = in cả đơn), giá đã chụp, billable (false khi"
               + " cuộn không nhận / hỏng, không tính vào finalTotalVnd); printSubtotalVnd = tổng"
               + " dòng billable. outstandingVnd (BR-18): số khách còn phải trả thêm (ONLINE, đã chốt"
-              + " giá, chưa huỷ), khác → null.")
+              + " giá, chưa huỷ), khác → null. rolls[].film (N-05): tên phim, khổ, quy trình, loại"
+              + " phim, ISO, pushPullLabel, crossProcess và warnings để tráng đúng thông số.")
   public LabServiceOrderResponse getMyOrder(
       @AuthenticationPrincipal AuthenticatedAccount account, @PathVariable Long id) {
     return labServiceOrderService.getMyOrder(account.id(), id);
+  }
+
+  @GetMapping("/{id}/progress")
+  @Operation(
+      summary = "Cây tiến trình đơn của lab mình: 9 bước, 6 công đoạn, cuộn phim, hành động hợp lệ",
+      description =
+          "UC22, N-10. Chỉ đọc. Đơn không tồn tại hoặc thuộc lab khác → 404 ORDER_NOT_FOUND."
+              + " status → currentStep: AWAITING_PAYMENT → PAYMENT; AWAITING_LAB_CONFIRMATION →"
+              + " LAB_CONFIRMATION; AWAITING_FILM → FILM_RECEIPT; AWAITING_MACHINE_ASSIGNMENT →"
+              + " MACHINE_ASSIGNMENT; IN_PROCESSING → PROCESSING; AWAITING_TOP_UP → TOP_UP;"
+              + " READY_FOR_HANDOVER → FILM_RETURN; DELIVERED → CLOSED (chờ khách xác nhận); CLOSED"
+              + " → null; CANCELLED → FILM_RETURN nếu còn phải trả phim (BR-25), khác → null;"
+              + " SUSPENDED → theo blocked.statusBeforeSuspension, actions rỗng. at có thể null ở"
+              + " bước DONE khi hệ thống không có mốc. actions: FE hiện nút theo enabled và"
+              + " disabledReason; hành động enabled vẫn có thể bị từ chối lúc thực thi nếu máy"
+              + " không ACTIVE.")
+  public LabOrderProgressResponse getProgress(
+      @AuthenticationPrincipal AuthenticatedAccount account, @PathVariable Long id) {
+    return labOrderProgressService.getProgress(account.id(), id);
   }
 
   @PostMapping("/{id}/accept")
@@ -92,9 +115,10 @@ public class LabServiceOrderController {
 
   @PostMapping("/{id}/reject")
   @Operation(
-      summary = "Từ chối đơn: AWAITING_LAB_CONFIRMATION → CANCELLED",
+      summary = "Từ chối đơn: AWAITING_LAB_CONFIRMATION hoặc AWAITING_FILM → CANCELLED",
       description =
-          "UC22, BR-39. Bắt buộc có lý do 10–500 ký tự. Hoàn 100% tiền tự động. Nếu phim đã gửi"
+          "UC22, BR-39. Từ chối được khi đơn đang chờ lab xác nhận hoặc chờ nhận phim. Bắt buộc"
+              + " có lý do 10–500 ký tự. Hoàn 100% tiền tự động. Nếu phim đã gửi"
               + " đi mà lab từ chối (UH-09) thì tạo chiều trả phim phí lab chịu. Sai trạng thái →"
               + " 409 ORDER_STATUS_CONFLICT; lý do không hợp lệ → 400 VALIDATION_ERROR.")
   public LabServiceOrderResponse reject(

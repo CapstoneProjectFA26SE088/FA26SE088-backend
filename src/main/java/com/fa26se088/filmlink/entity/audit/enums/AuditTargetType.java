@@ -11,6 +11,8 @@ public enum AuditTargetType {
   // --- account ---
   USER_ACCOUNT,
   LAB_REGISTRATION_APPLICATION,
+  /** UC09, UC10: hồ sơ nâng cấp Photography Expert. */
+  EXPERT_UPGRADE_APPLICATION,
 
   // --- masterdata (MD-02, UC54) ---
   FILM_PROCESS,
@@ -51,6 +53,16 @@ public enum AuditTargetType {
   PRICE_OFFER,
   CONSIGNMENT_LISTING,
   CONSIGNMENT_SALE,
+
+  // --- community ---
+  /** UC37, UC38: đánh giá lab. */
+  LAB_REVIEW,
+  /** UC39: bài Photo Feed, gồm bài PR của lab. */
+  PHOTO_FEED_POST,
+  /** UC39, UC50: bình luận trên Photo Feed. */
+  PHOTO_FEED_COMMENT,
+  /** UC42, UC43, UC44: bài viết của Photography Expert. */
+  EXPERT_ARTICLE,
 
   // --- ai ---
   /** Knowledge Base Entry (ERD #46): chunk của Expert Article đã duyệt (BR-29). */

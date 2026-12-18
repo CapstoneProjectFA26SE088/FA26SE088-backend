@@ -178,15 +178,17 @@ public class ScheduleChangeServiceImpl implements ScheduleChangeService {
 
   private static ScheduleChangeChoice parseChoice(String choice) {
     if (choice == null || choice.isBlank()) {
-      throw new BusinessException(
+      throw BusinessException.ofField(
           ErrorCode.VALIDATION_ERROR,
+          "choice",
           "Lựa chọn phản hồi phải là WAIT, CANCEL hoặc TRANSFER.");
     }
     try {
       return ScheduleChangeChoice.valueOf(choice.trim().toUpperCase(Locale.ROOT));
     } catch (IllegalArgumentException ex) {
-      throw new BusinessException(
+      throw BusinessException.ofField(
           ErrorCode.VALIDATION_ERROR,
+          "choice",
           "Lựa chọn phản hồi phải là WAIT, CANCEL hoặc TRANSFER.");
     }
   }
@@ -197,8 +199,8 @@ public class ScheduleChangeServiceImpl implements ScheduleChangeService {
     }
     String trimmed = note.trim();
     if (trimmed.length() > MAX_NOTE_LENGTH) {
-      throw new BusinessException(
-          ErrorCode.VALIDATION_ERROR, "Ghi chú phản hồi tối đa 300 ký tự.");
+      throw BusinessException.ofField(
+          ErrorCode.VALIDATION_ERROR, "note", "Ghi chú phản hồi tối đa 300 ký tự.");
     }
     return trimmed;
   }

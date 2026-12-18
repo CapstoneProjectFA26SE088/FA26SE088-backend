@@ -2,19 +2,23 @@ package com.fa26se088.filmlink.controller.delivery;
 
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fa26se088.filmlink.dto.delivery.request.GeocodeRequestDTO;
+import com.fa26se088.filmlink.dto.delivery.response.AddressSuggestionResponse;
 import com.fa26se088.filmlink.dto.delivery.response.GeocodeResponseDTO;
 import com.fa26se088.filmlink.exception.BusinessException;
 import com.fa26se088.filmlink.exception.ErrorCode;
 import com.fa26se088.filmlink.exception.GlobalExceptionHandler;
 import com.fa26se088.filmlink.service.delivery.GeocodingService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -22,6 +26,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.MediaType;
+import org.springframework.test.json.JsonCompareMode;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -135,5 +140,143 @@ class DeliveryGeocodingControllerTest {
         .andExpect(status().isServiceUnavailable())
         .andExpect(jsonPath("$.errorCode").value("GEOCODING_SERVICE_UNAVAILABLE"));
   }
-}
 
+  @Test
+  @DisplayName("N-02 DEL-GEO-01 response cũ có thêm province, district, ward và giữ nguyên trường cũ")
+  void geocodeAddress_responseHasStructuredAddressFields() throws Exception {
+    when(geocodingService.geocodeAddress("Hanoi")).thenReturn(sampleResponse());
+
+    mockMvc
+        .perform(get("/api/v1/delivery/geocoding/forward").param("address", "Hanoi"))
+        .andExpect(status().isOk())
+        .andExpect(
+            content()
+                .json(
+                    """
+                    {
+                      "formattedAddress": "170 Trần Duy Hưng, Trung Hoà, Cầu Giấy, Hà Nội, Việt Nam",
+                      "latitude": 21.0083,
+                      "longitude": 105.8411,
+                      "placeId": "ChIJ123456789",
+                      "province": null,
+                      "district": null,
+                      "ward": null
+                    }
+                    """,
+                    JsonCompareMode.STRICT));
+  }
+
+  @Test
+  @DisplayName("N-01 GET /autocomplete trả danh sách gợi ý đúng JSON")
+  void autocomplete_success_returns200() throws Exception {
+    when(geocodingService.autocomplete("170 Trần Duy", "abc-123", 21.0083, 105.8411, 3))
+        .thenReturn(
+            List.of(
+                new AddressSuggestionResponse(
+                    "goong-place-1",
+                    "170 Trần Duy Hưng, Yên Hòa, Hà Nội",
+                    "170 Trần Duy Hưng",
+                    "Yên Hòa, Hà Nội")));
+
+    mockMvc
+        .perform(
+            get("/api/v1/delivery/geocoding/autocomplete")
+                .param("input", "170 Trần Duy")
+                .param("sessionToken", "abc-123")
+                .param("lat", "21.0083")
+                .param("lng", "105.8411")
+                .param("limit", "3"))
+        .andExpect(status().isOk())
+        .andExpect(
+            content()
+                .json(
+                    """
+                    [
+                      {
+                        "placeId": "goong-place-1",
+                        "description": "170 Trần Duy Hưng, Yên Hòa, Hà Nội",
+                        "mainText": "170 Trần Duy Hưng",
+                        "secondaryText": "Yên Hòa, Hà Nội"
+                      }
+                    ]
+                    """,
+                    JsonCompareMode.STRICT));
+  }
+
+  @Test
+  @DisplayName("N-01 GET /autocomplete chỉ có input: limit mặc định 5, không có gợi ý trả []")
+  void autocomplete_defaults_returnsEmptyArray() throws Exception {
+    when(geocodingService.autocomplete("170 Trần", null, null, null, 5)).thenReturn(List.of());
+
+    mockMvc
+        .perform(get("/api/v1/delivery/geocoding/autocomplete").param("input", "170 Trần"))
+        .andExpect(status().isOk())
+        .andExpect(content().json("[]", JsonCompareMode.STRICT));
+  }
+
+  @Test
+  @DisplayName("N-01 GET /autocomplete thiếu input hoặc lat không phải số trả 400")
+  void autocomplete_badParams_returns400() throws Exception {
+    mockMvc
+        .perform(get("/api/v1/delivery/geocoding/autocomplete"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"));
+    mockMvc
+        .perform(
+            get("/api/v1/delivery/geocoding/autocomplete")
+                .param("input", "170 Trần")
+                .param("lat", "abc"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"));
+    verifyNoInteractions(geocodingService);
+  }
+
+  @Test
+  @DisplayName("N-02 GET /places/{placeId} trả địa chỉ và toạ độ đúng JSON, placeId có ký tự đặc biệt")
+  void placeDetail_success_returns200() throws Exception {
+    String placeId = "abc_-.D8=";
+    when(geocodingService.placeDetail(placeId, "abc-123"))
+        .thenReturn(
+            new GeocodeResponseDTO(
+                "170 Trần Duy Hưng, Yên Hòa, Hà Nội",
+                21.0083,
+                105.8411,
+                placeId,
+                "Hà Nội",
+                null,
+                "Yên Hòa"));
+
+    mockMvc
+        .perform(
+            get("/api/v1/delivery/geocoding/places/{placeId}", placeId)
+                .param("sessionToken", "abc-123"))
+        .andExpect(status().isOk())
+        .andExpect(
+            content()
+                .json(
+                    """
+                    {
+                      "formattedAddress": "170 Trần Duy Hưng, Yên Hòa, Hà Nội",
+                      "latitude": 21.0083,
+                      "longitude": 105.8411,
+                      "placeId": "abc_-.D8=",
+                      "province": "Hà Nội",
+                      "district": null,
+                      "ward": "Yên Hòa"
+                    }
+                    """,
+                    JsonCompareMode.STRICT));
+  }
+
+  @Test
+  @DisplayName("N-02 GET /places/{placeId} không tìm thấy trả 404 GEOCODING_NO_RESULT")
+  void placeDetail_notFound_returns404() throws Exception {
+    when(geocodingService.placeDetail("missing", null))
+        .thenThrow(new BusinessException(ErrorCode.GEOCODING_NO_RESULT, "Không tìm thấy"));
+
+    mockMvc
+        .perform(get("/api/v1/delivery/geocoding/places/missing"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.errorCode").value("GEOCODING_NO_RESULT"));
+  }
+}

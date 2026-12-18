@@ -76,6 +76,7 @@ import com.fa26se088.filmlink.service.order.LabServiceOrderService;
 import com.fa26se088.filmlink.service.order.ServiceOrderService;
 import com.fa26se088.filmlink.service.order.event.OrderAcceptedEvent;
 import com.fa26se088.filmlink.service.order.event.OrderRejectedEvent;
+import com.fa26se088.filmlink.service.order.impl.ScanDeliveryPolicy.IncompleteRoll;
 import com.fa26se088.filmlink.service.payment.PaymentService;
 import java.io.IOException;
 import java.io.InputStream;
@@ -138,7 +139,8 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
   private static final Sort NEWEST_FIRST =
       Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id"));
 
-  private static final Set<ServiceOrderStatus> REJECTABLE_BY_LAB =
+  /** UC22: trạng thái lab từ chối được; {@link LabOrderActionFactory} dùng chung để bật nút. */
+  static final Set<ServiceOrderStatus> REJECTABLE_BY_LAB =
       Set.of(ServiceOrderStatus.AWAITING_LAB_CONFIRMATION, ServiceOrderStatus.AWAITING_FILM);
 
   private final ServiceOrderRepository serviceOrderRepository;
@@ -149,6 +151,7 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
   private final AuditLogService auditLogService;
   private final ApplicationEventPublisher eventPublisher;
   private final ServiceOrderMapper serviceOrderMapper;
+  private final FilmRollContextLoader filmRollContextLoader;
   private final FilmHandoverService filmHandoverService;
   private final ProcessingStageRecordRepository processingStageRecordRepository;
   private final CapacitySchedulingService capacitySchedulingService;
@@ -544,7 +547,7 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     ProcessingStageRecord record = new ProcessingStageRecord();
     record.setServiceOrderId(order.getId());
     record.setStage(request.stage());
-    record.setNote(request.note());
+    record.setNote(blankToNull(request.note()));
     record.setRecordedByAccountId(ownerAccountId);
     record.setRecordedAt(clock.instant());
     processingStageRecordRepository.save(record);
@@ -777,7 +780,9 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
                   photo.getSize()));
         } catch (IOException ex) {
           throw new BusinessException(
-              ErrorCode.VALIDATION_ERROR, "Không đọc được file ảnh bằng chứng gửi lên.");
+              ErrorCode.VALIDATION_ERROR,
+              "Không đọc được file ảnh bằng chứng gửi lên.",
+              Map.of("field", "photos"));
         }
       }
     } catch (RuntimeException ex) {
@@ -845,15 +850,12 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
             null));
   }
 
-  /**
-   * BR-07: công đoạn mới nhất của đơn. Đơn {@code IN_PROCESSING} luôn có dòng {@code RECEIVED} (ghi
-   * lúc xác nhận lịch); nếu thiếu (dữ liệu cũ) thì coi như đang ở {@code RECEIVED}.
-   */
+  /** BR-07: công đoạn mới nhất của đơn ({@link OrderStageTimeline#currentStage}). */
   private ProcessingStage currentStage(Long orderId) {
-    return processingStageRecordRepository
-        .findFirstByServiceOrderIdOrderByRecordedAtDescIdDesc(orderId)
-        .map(ProcessingStageRecord::getStage)
-        .orElse(ProcessingStage.RECEIVED);
+    return OrderStageTimeline.currentStage(
+        processingStageRecordRepository
+            .findFirstByServiceOrderIdOrderByRecordedAtDescIdDesc(orderId)
+            .orElse(null));
   }
 
   /** BR-07: {@code requested} phải đúng công đoạn kế tiếp của {@code current}; khác → 422. */
@@ -1404,6 +1406,10 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
         properties);
   }
 
+  private static String blankToNull(String value) {
+    return value == null || value.isBlank() ? null : value.strip();
+  }
+
   private static String joinIds(Set<Long> ids) {
     return ids.stream().map(String::valueOf).collect(Collectors.joining(", "));
   }
@@ -1533,6 +1539,7 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     return serviceOrderMapper.toLabResponse(
         order,
         rolls,
+        filmRollContextLoader.loadByRollId(rolls),
         new OrderPhotographerResponse(account.id(), account.fullName(), account.phoneNumber()),
         handovers,
         processingStageRecordRepository.findByServiceOrderIdOrderByRecordedAtAscIdAsc(
@@ -1622,7 +1629,8 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     FilmRoll roll = requireReceivedRoll(order, rollId);
     RollScanStatusResponse status =
         archiveService.setFullResolutionLink(roll.getId(), request.url());
-    return serviceOrderMapper.toLabRollResponse(roll, status);
+    return serviceOrderMapper.toLabRollResponse(
+        roll, status, filmRollContextLoader.loadByRollId(List.of(roll)).get(roll.getId()));
   }
 
   /**
@@ -1654,7 +1662,7 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
             .orElseThrow(LabServiceOrderServiceImpl::orderNotFound);
     final ServiceOrderStatus before = requireInProcessing(order, "giao scan");
     ProcessingStage current = currentStage(order.getId());
-    if (current != ProcessingStage.QC) {
+    if (!ScanDeliveryPolicy.isStageReady(current)) {
       throw new BusinessException(
           ErrorCode.ORDER_STAGE_OUT_OF_ORDER,
           "Chỉ giao scan được sau công đoạn QC (Kiểm tra chất lượng); đơn "
@@ -1668,9 +1676,8 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     }
 
     List<FilmRoll> receivedRolls =
-        filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(order.getId()).stream()
-            .filter(roll -> roll.getStatus() == FilmRollStatus.RECEIVED)
-            .toList();
+        ScanDeliveryPolicy.receivedRolls(
+            filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(order.getId()));
     List<Long> receivedIds = receivedRolls.stream().map(FilmRoll::getId).toList();
     Map<Long, RollScanStatusResponse> statuses = archiveService.getScanStatuses(receivedIds);
     requireAllRollsReady(order, receivedRolls, statuses);
@@ -1770,40 +1777,23 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
   /** UC26, BR-08: mọi cuộn RECEIVED có ≥ 1 ảnh xem trước và link đã kiểm; gom mọi cuộn thiếu. */
   private static void requireAllRollsReady(
       ServiceOrder order, List<FilmRoll> rolls, Map<Long, RollScanStatusResponse> statuses) {
-    List<String> problems = new ArrayList<>();
-    List<Map<String, Object>> incomplete = new ArrayList<>();
-    for (FilmRoll roll : rolls) {
-      RollScanStatusResponse status = statuses.get(roll.getId());
-      boolean missingPreview = status == null || status.previewCount() == 0;
-      boolean missingLink = status == null || !status.hasVerifiedLink();
-      if (!missingPreview && !missingLink) {
-        continue;
-      }
-      List<String> missing = new ArrayList<>();
-      if (missingPreview) {
-        missing.add("ảnh xem trước");
-      }
-      if (missingLink) {
-        missing.add("link file gốc");
-      }
-      problems.add("cuộn #" + roll.getRollSequence() + " thiếu " + String.join(" và ", missing));
+    List<IncompleteRoll> incomplete = ScanDeliveryPolicy.incompleteRolls(rolls, statuses);
+    if (incomplete.isEmpty()) {
+      return;
+    }
+    List<Map<String, Object>> items = new ArrayList<>();
+    for (IncompleteRoll roll : incomplete) {
       Map<String, Object> item = new LinkedHashMap<>();
-      item.put("filmRollId", roll.getId());
-      item.put("rollSequence", roll.getRollSequence());
-      item.put("missingPreviewScan", missingPreview);
-      item.put("missingFullResolutionLink", missingLink);
-      incomplete.add(item);
+      item.put("filmRollId", roll.filmRollId());
+      item.put("rollSequence", roll.rollSequence());
+      item.put("missingPreviewScan", roll.missingPreview());
+      item.put("missingFullResolutionLink", roll.missingLink());
+      items.add(item);
     }
-    if (!incomplete.isEmpty()) {
-      throw new BusinessException(
-          ErrorCode.ARCHIVE_DELIVERY_INCOMPLETE,
-          "Chưa giao scan được đơn "
-              + order.getOrderCode()
-              + ": "
-              + String.join("; ", problems)
-              + ".",
-          Map.of("incompleteRolls", incomplete));
-    }
+    throw new BusinessException(
+        ErrorCode.ARCHIVE_DELIVERY_INCOMPLETE,
+        ScanDeliveryPolicy.incompleteMessage(order.getOrderCode(), incomplete),
+        Map.of("incompleteRolls", items));
   }
 
   /** UC26, UC04: báo Photographer scan đã có trong Digital Film Archive (gửi sau khi commit). */
@@ -2084,7 +2074,7 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
             null));
   }
 
-  private static BusinessException orderNotFound() {
+  static BusinessException orderNotFound() {
     return new BusinessException(ErrorCode.ORDER_NOT_FOUND, "Không tìm thấy đơn dịch vụ.");
   }
 }

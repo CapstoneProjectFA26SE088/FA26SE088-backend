@@ -34,6 +34,12 @@ public enum AuditAction {
   /** ACC-09: Vô hiệu hoá / xoá mềm tài khoản (chuyển trạng thái sang INACTIVE). */
   ACCOUNT_DEACTIVATED,
 
+  /** UC10, BR-02: Admin duyệt hồ sơ Expert; after ghi {@code accountId} và role mới. */
+  EXPERT_APPLICATION_APPROVED,
+
+  /** UC10: Admin từ chối hồ sơ Expert; after ghi {@code accountId} và lý do. */
+  EXPERT_APPLICATION_REJECTED,
+
   // --- masterdata (MD-02, UC54) ---
   MASTERDATA_CREATED,
   MASTERDATA_UPDATED,
@@ -206,6 +212,53 @@ public enum AuditAction {
   CONSIGNMENT_SALE_PAID,
   CONSIGNMENT_SALE_COMPLETED,
   CONSIGNMENT_SALE_EXPIRED,
+  CONSIGNMENT_OFFER_COUNTERED,
+  CONSIGNMENT_OFFER_REJECTED,
+  CONSIGNMENT_ITEM_COLLECTED,
+
+  // --- community ---
+  /** UC37: Photographer đánh giá lab; after ghi đơn, lab, số sao, số ảnh (không ghi nội dung). */
+  LAB_REVIEW_CREATED,
+
+  /** UC37: người viết sửa đánh giá; before/after ghi số sao, số ảnh. */
+  LAB_REVIEW_UPDATED,
+
+  /** UC38: Film Lab Owner trả lời hoặc sửa câu trả lời; before/after ghi {@code replied}. */
+  LAB_REVIEW_REPLIED,
+
+  /** UC39: tác giả gỡ bài Photo Feed; before/after ghi {@code status}. */
+  FEED_POST_REMOVED,
+
+  /** UC42: tác giả gỡ bài Expert; before/after ghi {@code status}, {@code kbStatus}. */
+  EXPERT_ARTICLE_REMOVED,
+
+  /** UC44, BR-29: Moderator duyệt bài vào Knowledge Base; before/after ghi {@code kbStatus}. */
+  EXPERT_ARTICLE_KB_APPROVED,
+
+  /** UC44: Moderator từ chối bài; before/after ghi {@code kbStatus}, after thêm lý do. */
+  EXPERT_ARTICLE_KB_REJECTED,
+
+  /** UC44: Moderator rút bài khỏi Knowledge Base; before/after ghi {@code kbStatus}. */
+  EXPERT_ARTICLE_KB_WITHDRAWN,
+
+  // --- moderation (UC50) ---
+  /**
+   * UC50: Moderator giữ nội dung. Target là nội dung; before/after ghi {@code status}, after thêm
+   * {@code moderationActionId}, số báo cáo đã xử lý và hình phạt (yêu cầu, thực áp, tự nâng mức).
+   */
+  MODERATION_CONTENT_KEPT,
+
+  /** UC50: Moderator ẩn nội dung; dữ liệu như {@link #MODERATION_CONTENT_KEPT}. */
+  MODERATION_CONTENT_HIDDEN,
+
+  /** UC50: Moderator gỡ nội dung; dữ liệu như {@link #MODERATION_CONTENT_KEPT}. */
+  MODERATION_CONTENT_REMOVED,
+
+  /** UH-31: hoàn tác quyết định ẩn / gỡ; after ghi action gốc và việc gỡ khoá tạm. */
+  MODERATION_CONTENT_RESTORED,
+
+  /** UH-29: bác hàng loạt báo cáo của một người; target là tài khoản người gửi. */
+  MODERATION_REPORTS_BULK_DISMISSED,
 
   // --- ai ---
   /**

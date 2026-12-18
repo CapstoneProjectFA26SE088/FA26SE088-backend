@@ -20,7 +20,7 @@ function Step([string]$name, [scriptblock]$body) {
   try {
     & $body
   } catch {
-    Write-Host "Error executing $name: $_" -ForegroundColor Red
+    Write-Host "Error executing ${name}: $_" -ForegroundColor Red
     $global:LASTEXITCODE = 1
   }
 

@@ -32,6 +32,8 @@ public enum ErrorCode {
   ACCOUNT_INVALID_CREDENTIALS(HttpStatus.UNAUTHORIZED, "MSG09"),
   ACCOUNT_NOT_VERIFIED(HttpStatus.FORBIDDEN, null),
   ACCOUNT_LOCKED(HttpStatus.FORBIDDEN, null),
+  /** UC50: Moderator khoá tạm 7 hoặc 30 ngày; body có {@code suspendedUntil}, {@code reason}. */
+  ACCOUNT_SUSPENDED(HttpStatus.FORBIDDEN, null),
   /** NFR-SEC-07: khoá đăng nhập tạm thời 15 phút sau 5 lần sai liên tiếp (MSG10). */
   ACCOUNT_TEMPORARILY_LOCKED(HttpStatus.TOO_MANY_REQUESTS, "MSG10"),
   ACCOUNT_INVALID_TOKEN(HttpStatus.UNAUTHORIZED, null),
@@ -56,6 +58,12 @@ public enum ErrorCode {
   LAB_APPLICATION_ALREADY_REVIEWED(HttpStatus.CONFLICT, null),
   /** UC08: xung đột phiên bản (Optimistic Locking) khi 2 Admin cùng xử lý một đơn đăng ký lab. */
   LAB_APPLICATION_CONFLICT(HttpStatus.CONFLICT, null),
+  /** UC09: tài khoản đang có một hồ sơ nâng cấp Expert chờ duyệt. */
+  EXPERT_APPLICATION_PENDING_EXISTS(HttpStatus.CONFLICT, null),
+  /** UC09, BR-02: tài khoản đã là Photography Expert. */
+  EXPERT_ALREADY_GRANTED(HttpStatus.CONFLICT, null),
+  /** UC10: hồ sơ Expert không còn chờ duyệt, kể cả khi hai Admin quyết định cùng lúc. */
+  EXPERT_APPLICATION_ALREADY_DECIDED(HttpStatus.CONFLICT, null),
 
   // --- lab ---
   LAB_NOT_FOUND(HttpStatus.NOT_FOUND, null),
@@ -125,6 +133,10 @@ public enum ErrorCode {
   ORDER_ROLL_NOT_FOUND(HttpStatus.NOT_FOUND, null),
   /** UC20, BR-63: khổ in không còn ACTIVE hoặc Film Lab không có giá in cho khổ đó. */
   ORDER_PRINT_SIZE_NOT_OFFERED(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** UC20 (N-05): cuộn cross-process (dòng phim khác quy trình của gói) chưa được khách xác nhận. */
+  ORDER_CROSS_PROCESS_UNCONFIRMED(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** UC20 (N-05): quy trình của gói làm hỏng phim hoặc hoá chất của lab; xác nhận cũng không gỡ. */
+  ORDER_FILM_PROCESS_INCOMPATIBLE(HttpStatus.UNPROCESSABLE_CONTENT, null),
 
   // --- archive ---
   /** UC26: link file gốc không truy cập được (không trả 2xx, quá thời gian, host nội bộ). */
@@ -163,6 +175,51 @@ public enum ErrorCode {
   CONSIGNMENT_LISTING_UNAVAILABLE(HttpStatus.CONFLICT, null),
   CONSIGNMENT_SELF_PURCHASE_FORBIDDEN(HttpStatus.UNPROCESSABLE_CONTENT, null),
   CONSIGNMENT_SALE_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+
+  // --- community (UC37, UC38, UC39, UC43, UC44) ---
+  /** Đơn chưa có đánh giá, hoặc đánh giá không thuộc người gọi (không lộ là có tồn tại). */
+  REVIEW_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** UC37, BR-33: đơn chưa CLOSED hoặc đã huỷ. */
+  REVIEW_ORDER_NOT_ELIGIBLE(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** UC37, BR-33: mỗi đơn chỉ có một đánh giá. */
+  REVIEW_ALREADY_EXISTS(HttpStatus.CONFLICT, null),
+  /** UC37: quá {@code LAB_REVIEW_EDIT_DAYS} ngày kể từ lúc tạo đánh giá. */
+  REVIEW_EDIT_WINDOW_EXPIRED(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** UC37, UC38: sửa hoặc trả lời đánh giá đang bị ẩn / gỡ. */
+  REVIEW_NOT_VISIBLE(HttpStatus.CONFLICT, null),
+  /** UC39: bài không có ảnh hoặc quá 10 ảnh. */
+  FEED_IMAGE_COUNT_INVALID(HttpStatus.BAD_REQUEST, null),
+  /** UC39: gửi cả {@code filmStockId} và {@code filmStockNameText}. */
+  FEED_FILM_STOCK_CONFLICT(HttpStatus.BAD_REQUEST, null),
+  /** UC39: thích, bình luận hoặc sửa bài đã bị ẩn / gỡ. */
+  FEED_POST_NOT_VISIBLE(HttpStatus.CONFLICT, null),
+  /** UC43: đề xuất bài không PUBLISHED, hoặc bài đang chờ duyệt / đã ở trong Knowledge Base. */
+  ARTICLE_KB_SUBMISSION_INVALID(HttpStatus.CONFLICT, null),
+  /**
+   * UC44: duyệt / từ chối bài không chờ duyệt hoặc đã bị tác giả sửa (khác {@code version}), hoặc
+   * rút bài không ở trong Knowledge Base.
+   */
+  ARTICLE_KB_REVIEW_INVALID(HttpStatus.CONFLICT, null),
+
+  // --- moderation (UC49, UC50) ---
+  /** UC49, UC50: loại nội dung chưa hỗ trợ báo cáo / kiểm duyệt (forum, tin ký gửi). */
+  REPORT_TARGET_NOT_SUPPORTED(HttpStatus.BAD_REQUEST, null),
+  /** UC49: báo cáo nội dung của chính mình. */
+  REPORT_OWN_CONTENT(HttpStatus.BAD_REQUEST, null),
+  /** UC49: mỗi người báo cáo một nội dung một lần, kể cả khi báo cáo cũ đã xử lý. */
+  REPORT_ALREADY_SUBMITTED(HttpStatus.CONFLICT, null),
+  /** UH-29: vượt {@code CONTENT_REPORT_DAILY_LIMIT} trong ngày (giờ Việt Nam). */
+  REPORT_DAILY_LIMIT_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, null),
+  /** UC50: nội dung không còn báo cáo OPEN, thường do Moderator khác đã xử lý. */
+  MODERATION_NO_OPEN_REPORT(HttpStatus.CONFLICT, null),
+  /** UC50: {@code contentRevision} không khớp, nội dung đã đổi sau khi Moderator mở xem. */
+  MODERATION_CONTENT_CHANGED(HttpStatus.CONFLICT, null),
+  /** UC50: quyết định không hợp với trạng thái hiện tại của nội dung. */
+  MODERATION_DECISION_INVALID(HttpStatus.CONFLICT, null),
+  /** UC50: hình phạt đi kèm KEEP, hoặc khoá tài khoản ngoài thẩm quyền của Moderator. */
+  MODERATION_SANCTION_NOT_ALLOWED(HttpStatus.BAD_REQUEST, null),
+  /** UH-31: action không đủ điều kiện hoàn tác. */
+  MODERATION_RESTORE_INVALID(HttpStatus.CONFLICT, null),
 
   // --- delivery / geocoding (client/maps, client/delivery) ---
   /** DEL-GEO-01: API key Google Maps chưa được cấu hình. */
@@ -205,7 +262,7 @@ public enum ErrorCode {
   SYSTEM_PARAMETER_READ_ONLY(HttpStatus.UNPROCESSABLE_CONTENT, null),
 
   // --- ai ---
-  /** LLM API chưa cấu hình hoặc lỗi, với thao tác không có câu trả lời dự phòng (reindex). */
+  /** LLM API chưa cấu hình hoặc lỗi, với thao tác không có câu trả lời dự phòng (reindex, UC40). */
   AI_PROVIDER_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, null),
   /** UC19: session chatbot không tồn tại hoặc của người khác (không lộ session của người khác). */
   AI_CHAT_SESSION_NOT_FOUND(HttpStatus.NOT_FOUND, null),
@@ -236,7 +293,19 @@ public enum ErrorCode {
   /** UC78: bản chuyển âm bản không tồn tại, đã bị job dọn xoá, hoặc của người khác. */
   AI_NEGATIVE_CONVERSION_NOT_FOUND(HttpStatus.NOT_FOUND, null),
   /** BR-72, BR-70: bản chuyển chưa lưu đã quá 24 giờ (hoặc lưu lại sau 24 giờ); chuyển lại. */
-  AI_NEGATIVE_CONVERSION_EXPIRED(HttpStatus.GONE, null);
+  AI_NEGATIVE_CONVERSION_EXPIRED(HttpStatus.GONE, null),
+  /** UC40, BR-04: phân tích ảnh không tồn tại hoặc ảnh không nằm trong archive của mình. */
+  AI_IMAGE_ANALYSIS_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /**
+   * UC40, BR-67: chỉ xác nhận / sửa được gợi ý khi phân tích đã {@code COMPLETED}; chỉ tìm được ảnh
+   * tương tự khi ảnh nguồn đã có embedding.
+   */
+  AI_IMAGE_ANALYSIS_NOT_READY(HttpStatus.CONFLICT, null),
+  /**
+   * UC40: tài khoản đã yêu cầu phân tích quá số ảnh cho phép trong ngày (giờ Việt Nam), cấu hình
+   * {@code filmlink.ai.image-analysis.daily-image-quota}.
+   */
+  AI_IMAGE_ANALYSIS_QUOTA_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, null);
 
   private final HttpStatus httpStatus;
   private final String messageCode;

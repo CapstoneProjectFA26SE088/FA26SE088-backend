@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -21,6 +22,7 @@ import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.entity.payment.Payment;
 import com.fa26se088.filmlink.entity.payment.enums.CommissionDebtStatus;
+import com.fa26se088.filmlink.entity.payment.enums.PaymentConfirmationStatus;
 import com.fa26se088.filmlink.entity.payment.enums.PaymentDirection;
 import com.fa26se088.filmlink.entity.payment.enums.PaymentMethod;
 import com.fa26se088.filmlink.entity.payment.enums.PaymentPurpose;
@@ -323,6 +325,64 @@ class PayoutAndCommissionIntegrationTest {
                     """))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.bankName").value("Vietcombank"));
+  }
+
+  @Test
+  @DisplayName(
+      "TC-F18-02 UC33 lab reports BANK_TRANSFER debt payment then admin confirms -> PAID without ck_payments_confirmation violation")
+  void tcF1802_labReportsDebtPaymentThenAdminConfirms_succeedsAgainstPostgres() throws Exception {
+    Instant oct15 = Instant.parse("2026-10-15T10:00:00Z");
+    long orderId = insertClosedOrder("PAY_AT_LAB", 300_000L, oct15);
+    commissionService.recordForClosedOrder(
+        new ClosedOrderCommission(
+            orderId, labId, List.of(packageId), "PAY_AT_LAB", 300_000L, oct15));
+
+    CommissionDebtResponse debt =
+        commissionDebtService.generateMonthlyDebt(labId, LocalDate.of(2026, 10, 1));
+    assertThat(debt).isNotNull();
+
+    String receiptKey =
+        "payout-receipt/2026/11/" + UUID.randomUUID() + ".jpg";
+
+    mockMvc
+        .perform(
+            post("/api/v1/commission-debts/{id}/payment-reports", debt.id())
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """
+                    {
+                      "receiptBlobKey": "%s",
+                      "note": "Chuyển khoản thanh toán nợ hoa hồng tháng 10"
+                    }
+                    """
+                        .formatted(receiptKey)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("UNPAID"));
+
+    List<Payment> pendingPayments =
+        paymentRepository.findByCommissionDebtIdAndStatus(debt.id(), PaymentStatus.PENDING);
+    assertThat(pendingPayments).hasSize(1);
+    assertThat(pendingPayments.getFirst().getMethod()).isEqualTo(PaymentMethod.BANK_TRANSFER);
+    assertThat(pendingPayments.getFirst().getConfirmationStatus())
+        .isEqualTo(PaymentConfirmationStatus.NOT_REQUIRED);
+    assertThat(pendingPayments.getFirst().getConfirmationDueAt()).isNull();
+
+    mockMvc
+        .perform(
+            post("/api/v1/commission-debts/{id}/confirmation", debt.id())
+                .header(HttpHeaders.AUTHORIZATION, bearer(admin)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("PAID"))
+        .andExpect(jsonPath("$.paidAmountVnd").value(30_000));
+
+    List<Payment> succeededPayments =
+        paymentRepository.findByCommissionDebtIdAndStatus(debt.id(), PaymentStatus.SUCCEEDED);
+    assertThat(succeededPayments).hasSize(1);
+    assertThat(succeededPayments.getFirst().getSucceededAt()).isNotNull();
+    assertThat(succeededPayments.getFirst().getConfirmationStatus())
+        .isEqualTo(PaymentConfirmationStatus.NOT_REQUIRED);
+    assertThat(succeededPayments.getFirst().getConfirmedAt()).isNull();
   }
 
   private long insertClosedOrder(String paymentMethod, long totalVnd, Instant closedAt) {

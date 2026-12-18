@@ -50,6 +50,9 @@ public enum NotificationType {
    */
   COMMUNITY,
 
+  /** Kết quả xét hồ sơ nâng cấp Photography Expert (UC10). */
+  APPLICATION_REVIEW,
+
   /**
    * Thông báo chung từ hệ thống FilmLink (bảo trì, cập nhật điều khoản hệ thống).
    */

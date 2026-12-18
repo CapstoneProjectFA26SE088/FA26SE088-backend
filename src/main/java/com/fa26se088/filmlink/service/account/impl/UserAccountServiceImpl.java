@@ -1,6 +1,8 @@
 package com.fa26se088.filmlink.service.account.impl;
 
 import com.fa26se088.filmlink.client.notification.EmailClient;
+import com.fa26se088.filmlink.client.storage.StorageClient;
+import com.fa26se088.filmlink.client.storage.StoragePurpose;
 import com.fa26se088.filmlink.dto.account.request.ChangePasswordRequest;
 import com.fa26se088.filmlink.dto.account.request.CreateAdminRequest;
 import com.fa26se088.filmlink.dto.account.request.ForgotPasswordRequest;
@@ -36,12 +38,16 @@ import com.fa26se088.filmlink.service.account.event.UserAccountPasswordChangedEv
 import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.utils.EmailUtils;
 import io.jsonwebtoken.JwtException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -50,6 +56,9 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.multipart.MultipartFile;
 
 @Slf4j
 @Service
@@ -86,6 +95,7 @@ public class UserAccountServiceImpl implements UserAccountService {
   private final AuditLogService auditLogService;
   private final ApplicationEventPublisher eventPublisher;
   private final JwtTokenProvider jwtTokenProvider;
+  private final StorageClient storageClient;
 
   /**
    * BR-01: tài khoản tự đăng ký luôn có role PHOTOGRAPHER, không nhận role từ request.
@@ -121,7 +131,7 @@ public class UserAccountServiceImpl implements UserAccountService {
     }
 
     sendEmailVerificationOtp(account, Instant.now());
-    return userAccountMapper.toResponse(account);
+    return toResponse(account);
   }
 
   /**
@@ -235,7 +245,7 @@ public class UserAccountServiceImpl implements UserAccountService {
   public UserAccountResponse getCurrentAccount(Long accountId) {
     return userAccountRepository
         .findById(accountId)
-        .map(userAccountMapper::toResponse)
+        .map(this::toResponse)
         .orElseThrow(
             () ->
                 new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "Không tìm thấy tài khoản."));
@@ -606,7 +616,7 @@ public class UserAccountServiceImpl implements UserAccountService {
             null,
             Map.of("email", account.getEmail(), "role", account.getRole().name())));
 
-    return userAccountMapper.toResponse(account);
+    return toResponse(account);
   }
 
   /** UC06 bước 2: sinh OTP bằng {@link SecureRandom}, chỉ lưu BCrypt hash, gửi mã gốc qua email. */
@@ -664,7 +674,7 @@ public class UserAccountServiceImpl implements UserAccountService {
                     new BusinessException(
                         ErrorCode.RESOURCE_NOT_FOUND, "Không tìm thấy tài khoản với id: " + id));
 
-    return userAccountMapper.toResponse(account);
+    return toResponse(account);
   }
 
   @Override
@@ -695,7 +705,7 @@ public class UserAccountServiceImpl implements UserAccountService {
                     new BusinessException(
                         ErrorCode.RESOURCE_NOT_FOUND, "Không tìm thấy tài khoản với email: " + email));
 
-    return userAccountMapper.toResponse(account);
+    return toResponse(account);
   }
 
   @Override
@@ -720,18 +730,14 @@ public class UserAccountServiceImpl implements UserAccountService {
                     new BusinessException(
                         ErrorCode.RESOURCE_NOT_FOUND, "Không tìm thấy tài khoản với id: " + id));
 
-    if (account.getStatus() == UserAccountStatus.DELETED
-        || account.getStatus() == UserAccountStatus.INACTIVE) {
-      throw new BusinessException(
-          ErrorCode.BUSINESS_RULE_VIOLATION, "Không thể chỉnh sửa tài khoản đã bị vô hiệu hoá hoặc xoá.");
-    }
+    requireEditable(account);
 
     account.setFullName(request.fullName().strip());
     if (request.phoneNumber() != null) {
       account.setPhoneNumber(blankToNull(request.phoneNumber()));
     }
     if (request.avatarBlobKey() != null) {
-      account.setAvatarBlobKey(blankToNull(request.avatarBlobKey()));
+      applyAvatarBlobKey(account, blankToNull(request.avatarBlobKey()));
     }
     if (request.inAppNotificationEnabled() != null) {
       account.setInAppNotificationEnabled(request.inAppNotificationEnabled());
@@ -744,17 +750,137 @@ public class UserAccountServiceImpl implements UserAccountService {
     }
 
     UserAccount saved = userAccountRepository.save(account);
+    recordProfileUpdated(saved, "Cập nhật thông tin tài khoản: ");
+    return toResponse(saved);
+  }
 
+  /**
+   * ACC-09, SCR-05: JPG/PNG tối đa 5 MB ({@link StoragePurpose#AVATAR} kiểm). Commit xong mới xoá
+   * ảnh cũ; rollback thì xoá ảnh vừa tải lên, nên DB không bao giờ trỏ tới file đã mất.
+   */
+  @Override
+  @Transactional
+  public UserAccountResponse updateAvatar(Long accountId, MultipartFile file) {
+    UserAccount account = requireAccount(accountId);
+    requireEditable(account);
+
+    String oldBlobKey = account.getAvatarBlobKey();
+    String newBlobKey = uploadAvatar(file);
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCompletion(int status) {
+            deleteAvatarBlobQuietly(status == STATUS_COMMITTED ? oldBlobKey : newBlobKey);
+          }
+        });
+    account.setAvatarBlobKey(newBlobKey);
+    UserAccount saved = userAccountRepository.saveAndFlush(account);
+    recordProfileUpdated(saved, "Cập nhật ảnh đại diện: ");
+    return toResponse(saved);
+  }
+
+  @Override
+  @Transactional
+  public void deleteAvatar(Long accountId) {
+    UserAccount account = requireAccount(accountId);
+    requireEditable(account);
+    if (account.getAvatarBlobKey() == null) {
+      return;
+    }
+    applyAvatarBlobKey(account, null);
+    recordProfileUpdated(userAccountRepository.save(account), "Gỡ ảnh đại diện: ");
+  }
+
+  /**
+   * Client chỉ được giữ nguyên hoặc gỡ ảnh. Không nhận key khác: response trả link có chữ ký cho key
+   * này, nên nhận key tuỳ ý sẽ cho phép xem file riêng tư của người khác (NFR-PRI-02).
+   */
+  private void applyAvatarBlobKey(UserAccount account, String requestedBlobKey) {
+    String currentBlobKey = account.getAvatarBlobKey();
+    if (Objects.equals(requestedBlobKey, currentBlobKey)) {
+      return;
+    }
+    if (requestedBlobKey != null) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR,
+          "Không thể đặt ảnh đại diện bằng blob key. Hãy tải ảnh lên qua API ảnh đại diện.");
+    }
+    account.setAvatarBlobKey(null);
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCommit() {
+            deleteAvatarBlobQuietly(currentBlobKey);
+          }
+        });
+  }
+
+  private String uploadAvatar(MultipartFile file) {
+    try (InputStream content = file.getInputStream()) {
+      return storageClient.upload(
+          StoragePurpose.AVATAR, file.getOriginalFilename(), content, file.getSize());
+    } catch (IOException ex) {
+      throw new BusinessException(
+          ErrorCode.STORAGE_UNAVAILABLE, "Không đọc được file tải lên. Vui lòng thử lại.");
+    }
+  }
+
+  /** Xoá lỗi chỉ ghi log: file mồ côi chấp nhận được. */
+  private void deleteAvatarBlobQuietly(String blobKey) {
+    if (!StoragePurpose.AVATAR.matches(blobKey)) {
+      return;
+    }
+    try {
+      storageClient.delete(blobKey);
+    } catch (RuntimeException ex) {
+      log.warn("Could not delete avatar blob {}", blobKey, ex);
+    }
+  }
+
+  private UserAccountResponse toResponse(UserAccount account) {
+    return userAccountMapper.toResponse(account, avatarUrl(account));
+  }
+
+  /** UH-39: storage lỗi thì chỉ thiếu ảnh, thông tin tài khoản vẫn trả về. */
+  private URI avatarUrl(UserAccount account) {
+    String blobKey = account.getAvatarBlobKey();
+    if (!StoragePurpose.AVATAR.matches(blobKey)) {
+      return null;
+    }
+    try {
+      return storageClient.signedUrl(blobKey);
+    } catch (BusinessException ex) {
+      log.warn("Could not sign avatar URL of account {}", account.getId(), ex);
+      return null;
+    }
+  }
+
+  private UserAccount requireAccount(Long accountId) {
+    return userAccountRepository
+        .findById(accountId)
+        .orElseThrow(
+            () ->
+                new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "Không tìm thấy tài khoản."));
+  }
+
+  private static void requireEditable(UserAccount account) {
+    if (account.getStatus() == UserAccountStatus.DELETED
+        || account.getStatus() == UserAccountStatus.INACTIVE) {
+      throw new BusinessException(
+          ErrorCode.BUSINESS_RULE_VIOLATION,
+          "Không thể chỉnh sửa tài khoản đã bị vô hiệu hoá hoặc xoá.");
+    }
+  }
+
+  private void recordProfileUpdated(UserAccount account, String summaryPrefix) {
     auditLogService.recordSuccess(
         new AuditEntry(
             AuditAction.ACCOUNT_PROFILE_UPDATED,
             AuditTargetType.USER_ACCOUNT,
-            saved.getId(),
-            "Cập nhật thông tin tài khoản: " + saved.getEmail(),
+            account.getId(),
+            summaryPrefix + account.getEmail(),
             null,
             null));
-
-    return userAccountMapper.toResponse(saved);
   }
 
   @Override

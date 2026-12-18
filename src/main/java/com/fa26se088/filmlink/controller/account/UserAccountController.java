@@ -12,6 +12,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -21,8 +22,10 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 /**
  * Quản lý tài khoản người dùng (UC01, UC02, ACC-09).
@@ -50,6 +53,23 @@ public class UserAccountController {
       @Valid @RequestBody UpdateAccountRequest request,
       @AuthenticationPrincipal AuthenticatedAccount account) {
     return userAccountService.updateAccount(account.id(), request, account);
+  }
+
+  @PutMapping(path = "/me/avatar", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+  @Operation(
+      summary = "Tải lên hoặc thay ảnh đại diện của chính mình (ACC-09)",
+      description = "Ảnh JPG/PNG, tối đa 5 MB, gửi trong part 'file'. Ảnh cũ bị xoá.")
+  public UserAccountResponse updateAvatar(
+      @AuthenticationPrincipal AuthenticatedAccount account,
+      @RequestPart("file") MultipartFile file) {
+    return userAccountService.updateAvatar(account.id(), file);
+  }
+
+  @DeleteMapping("/me/avatar")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  @Operation(summary = "Gỡ ảnh đại diện của chính mình (ACC-09)")
+  public void deleteAvatar(@AuthenticationPrincipal AuthenticatedAccount account) {
+    userAccountService.deleteAvatar(account.id());
   }
 
   @PutMapping("/me/password")
