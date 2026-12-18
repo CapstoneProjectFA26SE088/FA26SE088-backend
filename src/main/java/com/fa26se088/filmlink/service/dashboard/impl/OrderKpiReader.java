@@ -4,6 +4,7 @@ import com.fa26se088.filmlink.dto.dashboard.response.CancelledOrdersResponse;
 import com.fa26se088.filmlink.dto.dashboard.response.OrderKpiResponse;
 import com.fa26se088.filmlink.dto.dashboard.response.TopLabResponse;
 import com.fa26se088.filmlink.entity.order.enums.ServiceOrderStatus;
+import com.fa26se088.filmlink.service.archive.ScanCopyDeletionService;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.ResultSet;
@@ -46,6 +47,9 @@ class OrderKpiReader {
    * cancelled_by_account_id} là chính khách; hệ thống huỷ để {@code cancelled_by_account_id} null.
    *
    * <p>{@code overdue_now}: cùng điều kiện với {@code AdminOrderListReader}.
+   *
+   * <p>{@code labs_overdue_scan_deletion}: BR-65, cùng điều kiện với {@code overdueOnly} của {@code
+   * GET /admin/scan-copy-deletions}.
    */
   private static final String COUNTERS =
       """
@@ -73,7 +77,10 @@ class OrderKpiReader {
                            AND promised_return_at >= :from AND promised_return_at < :to
                            AND delivered_at <= promised_return_at) AS on_time_count,
         avg(extract(epoch FROM (delivered_at - accepted_at)) / 3600)
-          FILTER (WHERE delivered_at >= :from AND delivered_at < :to) AS turnaround_hours
+          FILTER (WHERE delivered_at >= :from AND delivered_at < :to) AS turnaround_hours,
+        (SELECT count(DISTINCT film_lab_id) FROM scan_copy_deletions
+          WHERE confirmed_at IS NULL AND due_at < :scanDeletionFlagBefore)
+          AS labs_overdue_scan_deletion
       FROM service_orders
       """;
 
@@ -94,7 +101,10 @@ class OrderKpiReader {
     MapSqlParameterSource params =
         new MapSqlParameterSource("from", Timestamp.from(from))
             .addValue("to", Timestamp.from(to))
-            .addValue("now", Timestamp.from(now));
+            .addValue("now", Timestamp.from(now))
+            .addValue(
+                "scanDeletionFlagBefore",
+                Timestamp.from(now.minus(ScanCopyDeletionService.FLAG_AFTER)));
     Map<ServiceOrderStatus, Long> byStatus = byStatus();
     List<TopLabResponse> topLabs =
         jdbcTemplate.query(
@@ -135,6 +145,7 @@ class OrderKpiReader {
         rs.getLong("overdue_now"),
         onTimeRate(rs.getLong("due_count"), rs.getLong("on_time_count")),
         turnaround == null ? null : turnaround.setScale(1, RoundingMode.HALF_UP).doubleValue(),
+        rs.getLong("labs_overdue_scan_deletion"),
         topLabs);
   }
 

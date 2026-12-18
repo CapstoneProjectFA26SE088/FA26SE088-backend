@@ -38,6 +38,10 @@ public enum AuditTargetType {
   /** UC20: đơn dịch vụ tráng / scan. */
   SERVICE_ORDER,
 
+  // --- archive ---
+  /** UC74: khung ảnh xem trước được cấp / thu hồi consent ảnh mẫu. */
+  SCAN_FILE,
+
   // --- payment ---
   PAYMENT,
   COMMISSION,

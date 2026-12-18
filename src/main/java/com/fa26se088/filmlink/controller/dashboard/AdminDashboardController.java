@@ -57,6 +57,7 @@ public class AdminDashboardController {
           "overdueNow": 1,
           "onTimeRate": 0.93,
           "averageTurnaroundHours": 61.5,
+          "labsOverdueScanDeletion": 0,
           "topLabs": [{ "labId": 3, "name": "Lab Sài Gòn", "closedOrders": 12 }]
         },
         "generatedAt": "2026-12-17T00:00:00Z"
@@ -74,7 +75,8 @@ public class AdminDashboardController {
               + " overdueNow là số hiện tại, không theo kỳ. onTimeRate (BR-43) 0..1, null khi dưới"
               + " 3 đơn tới hạn trong kỳ. averageTurnaroundHours: từ lúc lab nhận đơn tới lúc trả"
               + " phim, null khi kỳ không có đơn trả. cancelledInPeriod.bySystem gồm cả đơn khách"
-              + " từ chối ngày hẹn mới (UC72).",
+              + " từ chối ngày hẹn mới (UC72). labsOverdueScanDeletion (UC75, BR-65): số lab hiện có"
+              + " đơn chưa xác nhận xoá bản sao scan sau hạn 7 ngày.",
       responses =
           @ApiResponse(
               responseCode = "200",
