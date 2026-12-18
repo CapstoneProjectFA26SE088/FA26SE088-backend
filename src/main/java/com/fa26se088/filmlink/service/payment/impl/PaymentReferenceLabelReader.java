@@ -24,7 +24,7 @@ import org.springframework.stereotype.Component;
 class PaymentReferenceLabelReader {
 
   private static final String LAB_NAMES_SQL =
-      "SELECT id, name FROM film_labs WHERE id IN (:ids)";
+      "SELECT id, lab_name FROM film_labs WHERE id IN (:ids)";
 
   private static final String LAB_EXISTS_SQL =
       "SELECT count(*) FROM film_labs WHERE id = :id";
@@ -48,7 +48,7 @@ class PaymentReferenceLabelReader {
 
   private static final String PACKAGE_LABELS_SQL =
       """
-      SELECT sp.id, sp.film_lab_id, sp.package_name, fl.name AS lab_name
+      SELECT sp.id, sp.film_lab_id, sp.package_name, fl.lab_name AS lab_name
       FROM service_packages sp
       JOIN film_labs fl ON fl.id = sp.film_lab_id
       WHERE sp.id IN (:ids)
@@ -66,7 +66,7 @@ class PaymentReferenceLabelReader {
         LAB_NAMES_SQL,
         new MapSqlParameterSource("ids", ids),
         rs -> {
-          result.put(rs.getLong("id"), rs.getString("name"));
+          result.put(rs.getLong("id"), rs.getString("lab_name"));
         });
     return result;
   }

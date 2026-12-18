@@ -40,6 +40,7 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -149,11 +150,28 @@ class AdminFinancialManagementIntegrationTest {
       jdbcTemplate.update(
           "DELETE FROM commission_rate_rules WHERE service_package_id = ?", packageId);
       jdbcTemplate.update("DELETE FROM commissions WHERE film_lab_id = ?", id);
-      jdbcTemplate.update(
-          "DELETE FROM payment_gateway_events WHERE payment_id IN"
-              + " (SELECT id FROM payments WHERE service_order_id IN ("
-              + orderIds
-              + "))");
+      jdbcTemplate.execute(
+          "ALTER TABLE payment_gateway_events DISABLE TRIGGER payment_gateway_events_append_only");
+      jdbcTemplate.execute(
+          "ALTER TABLE commission_debt_reminders"
+              + " DISABLE TRIGGER commission_debt_reminders_append_only");
+      try {
+        jdbcTemplate.update(
+            "DELETE FROM payment_gateway_events WHERE payment_id IN"
+                + " (SELECT id FROM payments WHERE service_order_id IN ("
+                + orderIds
+                + "))");
+        jdbcTemplate.update(
+            "DELETE FROM commission_debt_reminders WHERE commission_debt_id IN"
+                + " (SELECT id FROM commission_debts WHERE film_lab_id = ?)",
+            id);
+      } finally {
+        jdbcTemplate.execute(
+            "ALTER TABLE commission_debt_reminders"
+                + " ENABLE TRIGGER commission_debt_reminders_append_only");
+        jdbcTemplate.execute(
+            "ALTER TABLE payment_gateway_events ENABLE TRIGGER payment_gateway_events_append_only");
+      }
       jdbcTemplate.update(
           "DELETE FROM payments WHERE commission_debt_id IN"
               + " (SELECT id FROM commission_debts WHERE film_lab_id = ?)",
@@ -360,14 +378,16 @@ class AdminFinancialManagementIntegrationTest {
   @DisplayName(
       "TC-FIN-04 Admin commission debt queue, multipart receipt report, manual reminder and sanction auto-lift")
   void tcFin04_debtQueueMultipartReportAndSanctionLift() throws Exception {
-    Instant oct15 = Instant.parse("2026-10-15T08:00:00Z");
-    long orderId = insertClosedOrder("PAY_AT_LAB", 300_000L, oct15);
+    ZoneId vn = ZoneId.of("Asia/Ho_Chi_Minh");
+    LocalDate billingPeriod = LocalDate.now(vn).minusMonths(2).withDayOfMonth(1);
+    Instant closedAt = billingPeriod.plusDays(14).atTime(10, 0).atZone(vn).toInstant();
+    long orderId = insertClosedOrder("PAY_AT_LAB", 300_000L, closedAt);
     commissionService.recordForClosedOrder(
         new ClosedOrderCommission(
-            orderId, labId, List.of(packageId), "PAY_AT_LAB", 300_000L, oct15));
+            orderId, labId, List.of(packageId), "PAY_AT_LAB", 300_000L, closedAt));
 
     CommissionDebtResponse debt =
-        commissionDebtService.generateMonthlyDebt(labId, LocalDate.of(2026, 10, 1));
+        commissionDebtService.generateMonthlyDebt(labId, billingPeriod);
     assertThat(debt).isNotNull();
 
     // Evaluate overdue sanctions (due date 2026-11-10 is in the past relative to 2026-12-18)
@@ -496,34 +516,34 @@ class AdminFinancialManagementIntegrationTest {
   }
 
   private long insertClosedOrder(String paymentMethod, long totalVnd, Instant closedAt) {
-    String code = "ORD" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
-    String idem = "IDEM-" + UUID.randomUUID();
-    Timestamp closedTs = Timestamp.from(closedAt);
-    Timestamp expectedTs = Timestamp.from(closedAt.plus(Duration.ofDays(2)));
-    Long id =
-        jdbcTemplate.queryForObject(
-            """
-            INSERT INTO service_orders (
-              order_code, idempotency_key, photographer_account_id, film_lab_id,
-              service_tier, payment_method, handover_method, status,
-              estimated_total_vnd, final_total_vnd, price_locked_at,
-              expected_return_at, delivered_at, closed_at
-            ) VALUES (?, ?, ?, ?, 'STANDARD', ?, 'SELF_DROP_OFF', 'CLOSED', ?, ?, ?, ?, ?, ?)
-            RETURNING id
-            """,
-            Long.class,
-            code,
-            idem,
-            photographer.getId(),
-            labId,
-            paymentMethod,
-            totalVnd,
-            totalVnd,
-            closedTs,
-            expectedTs,
-            closedTs,
-            closedTs);
-    return id;
+    String code = "ORD-" + UUID.randomUUID().toString().substring(0, 12).toUpperCase();
+    Timestamp ts = Timestamp.from(closedAt);
+    return jdbcTemplate.queryForObject(
+        """
+        INSERT INTO service_orders (
+          order_code, idempotency_key, photographer_account_id, film_lab_id,
+          service_tier, payment_method, film_handover_method, status,
+          estimated_total_vnd, final_total_vnd, price_locked_at,
+          expected_return_at, promised_return_at, machine_assignment_confirmed_at,
+          accepted_at, delivered_at, closed_at
+        ) VALUES (?, ?, ?, ?, 'STANDARD', ?, 'SELF_DROP_OFF', 'CLOSED', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        RETURNING id
+        """,
+        Long.class,
+        code,
+        UUID.randomUUID(),
+        photographer.getId(),
+        labId,
+        paymentMethod,
+        totalVnd,
+        totalVnd,
+        ts,
+        ts,
+        ts,
+        ts,
+        ts,
+        ts,
+        ts);
   }
 
   private Payment insertSucceededOrderPayment(long orderId, long amountVnd) {

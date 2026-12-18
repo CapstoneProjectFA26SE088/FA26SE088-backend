@@ -421,7 +421,7 @@ public class AdminFinancialDashboardServiceImpl implements AdminFinancialDashboa
           GROUP BY film_lab_id
         )
         SELECT fl.id AS film_lab_id,
-               fl.name AS lab_name,
+               fl.lab_name AS lab_name,
                COALESCE(oa.closed_order_count, 0) AS closed_order_count,
                COALESCE(sa.completed_sale_count, 0) AS completed_sale_count,
                COALESCE(oa.order_gmv_vnd, 0) + COALESCE(sa.sale_gmv_vnd, 0) AS gmv_vnd,
