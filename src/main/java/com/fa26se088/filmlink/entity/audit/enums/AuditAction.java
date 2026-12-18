@@ -186,6 +186,19 @@ public enum AuditAction {
    */
   ARCHIVE_ACCESS_DENIED,
 
+  // --- archive (UC74, UC75) ---
+  /** UC74, BR-66: Photographer cho lab dùng một khung làm ảnh mẫu; after ghi {@code filmLabId}. */
+  SCAN_CONSENT_GRANTED,
+
+  /** UC74, BR-66: Photographer thu hồi consent của một khung; after ghi {@code filmLabId}. */
+  SCAN_CONSENT_REVOKED,
+
+  /**
+   * UC75, BR-65: Film Lab Owner xác nhận đã xoá bản sao scan của một đơn; reason là ghi chú, after
+   * ghi {@code dueAt}, {@code confirmedAt}.
+   */
+  SCAN_COPY_DELETION_CONFIRMED,
+
   // --- payment ---
   PAYMENT_CREATED,
   PAYMENT_SUCCEEDED,

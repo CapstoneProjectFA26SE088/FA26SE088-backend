@@ -153,6 +153,13 @@ public enum ErrorCode {
   ARCHIVE_PREVIEW_LIMIT_REACHED(HttpStatus.UNPROCESSABLE_CONTENT, null),
   /** UC28: cuộn không có trong archive của người xem (không tồn tại, của người khác, chưa giao). */
   ARCHIVE_ROLL_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** UC74, BR-66: khung thuộc đơn chưa {@code DELIVERED} / {@code CLOSED}. */
+  SCAN_CONSENT_NOT_ALLOWED(HttpStatus.CONFLICT, null),
+  /**
+   * UC75, BR-65: có đơn chưa tới hạn, đã xác nhận, có khiếu nại đang mở hoặc không thuộc lab;
+   * property {@code orders} liệt kê từng đơn và lý do.
+   */
+  SCAN_DELETION_NOT_CONFIRMABLE(HttpStatus.CONFLICT, null),
 
   // --- payment ---
   PAYMENT_GATEWAY_NOT_CONFIGURED(HttpStatus.SERVICE_UNAVAILABLE, null),
