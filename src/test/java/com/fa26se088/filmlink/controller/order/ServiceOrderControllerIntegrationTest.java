@@ -27,6 +27,8 @@ import com.fa26se088.filmlink.service.lab.impl.FilmLabFixture;
 import com.fa26se088.filmlink.service.notification.NotificationService;
 import com.jayway.jsonpath.JsonPath;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -62,6 +64,13 @@ class ServiceOrderControllerIntegrationTest {
 
   private static final String PATH = "/api/v1/orders";
   private static final String QUOTE_PATH = PATH + "/quote";
+
+  /** 02:00Z–04:00Z hai ngày tới: khung giờ lấy phim phải ở tương lai (HD-02). */
+  private static final String PICKUP_START =
+      Instant.now().truncatedTo(ChronoUnit.DAYS).plus(50, ChronoUnit.HOURS).toString();
+
+  private static final String PICKUP_END =
+      Instant.parse(PICKUP_START).plus(2, ChronoUnit.HOURS).toString();
 
   @Autowired private MockMvc mockMvc;
   @Autowired private JwtTokenProvider jwtTokenProvider;
@@ -370,27 +379,27 @@ class ServiceOrderControllerIntegrationTest {
          "filmHandoverMethod":"PICKUP","paymentMethod":"ONLINE",
          "customerAddressLine":"12 Lê Lợi","customerDistrict":"Quận 1",
          "customerProvince":"TP. Hồ Chí Minh","customerPhone":"0901234567",
-         "pickupWindowStartAt":"2026-12-01T02:00:00Z","pickupWindowEndAt":"2026-12-01T04:00:00Z",
+         "pickupWindowStartAt":"%s","pickupWindowEndAt":"%s",
          "rolls":%s}
         """
-            .formatted(UUID.randomUUID(), labId, rolls(1));
+            .formatted(UUID.randomUUID(), labId, PICKUP_START, PICKUP_END, rolls(1));
 
     createOrder(body)
         .andExpect(status().isCreated())
         .andExpect(jsonPath("$.filmHandoverMethod").value("PICKUP"))
         .andExpect(jsonPath("$.estimatedTotalVnd").value(110_000))
-        .andExpect(jsonPath("$.pickupWindowEndAt").value("2026-12-01T04:00:00Z"));
+        .andExpect(jsonPath("$.pickupWindowEndAt").value(PICKUP_END));
   }
 
   @Test
-  void codExpressParcel_return422NotSupported() throws Exception {
+  void codExpressParcel_return422() throws Exception {
     createOrder(orderJson(UUID.randomUUID(), "COD", "SELF_DROP_OFF", "STANDARD", rolls(1)))
         .andExpect(status().isUnprocessableContent())
         .andExpect(jsonPath("$.errorCode").value("ORDER_OPTION_NOT_SUPPORTED"))
         .andExpect(jsonPath("$.errors[0].field").value("paymentMethod"));
     createOrder(orderJson(UUID.randomUUID(), "ONLINE", "SELF_DROP_OFF", "EXPRESS", rolls(1)))
         .andExpect(status().isUnprocessableContent())
-        .andExpect(jsonPath("$.errorCode").value("ORDER_OPTION_NOT_SUPPORTED"))
+        .andExpect(jsonPath("$.errorCode").value("ORDER_EXPRESS_NOT_OFFERED"))
         .andExpect(jsonPath("$.errors[0].field").value("serviceTier"));
     createOrder(orderJson(UUID.randomUUID(), "ONLINE", "PARCEL_SHIPPING", "STANDARD", rolls(1)))
         .andExpect(status().isUnprocessableContent())

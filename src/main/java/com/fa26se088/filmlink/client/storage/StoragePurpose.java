@@ -100,6 +100,11 @@ public enum StoragePurpose {
     return keyPrefix;
   }
 
+  /** {@code true} nếu blobKey đúng mẫu do server sinh và thuộc mục đích này. */
+  public boolean matches(String blobKey) {
+    return StorageBlobKey.isValid(blobKey) && blobKey.startsWith(keyPrefix + "/");
+  }
+
   public long maxSizeBytes() {
     return maxSizeBytes;
   }

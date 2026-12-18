@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -23,6 +24,7 @@ import com.fa26se088.filmlink.exception.GlobalExceptionHandler;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.service.account.UserAccountService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.net.URI;
 import java.time.Instant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -31,7 +33,9 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.core.MethodParameter;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -90,6 +94,47 @@ class UserAccountControllerTest {
         UserAccountStatus.ACTIVE,
         Instant.now(),
         Instant.now());
+  }
+
+  // --- Ảnh đại diện (ACC-09) ---
+
+  @Test
+  @DisplayName("ACC-09 PUT /api/v1/accounts/me/avatar trả 200 và avatarUrl")
+  void updateAvatar_returns200() throws Exception {
+    MockMultipartFile file =
+        new MockMultipartFile("file", "me.png", "image/png", new byte[] {1, 2, 3});
+    when(userAccountService.updateAvatar(1L, file))
+        .thenReturn(
+            new UserAccountResponse(
+                1L,
+                "user@example.com",
+                "Nguyen Van A",
+                null,
+                "avatar/key.png",
+                UserAccountRole.PHOTOGRAPHER,
+                UserAccountStatus.ACTIVE,
+                Instant.now(),
+                Instant.now(),
+                false,
+                URI.create("https://storage.test/avatar.png"),
+                true,
+                false,
+                true));
+
+    mockMvc
+        .perform(multipart(HttpMethod.PUT, "/api/v1/accounts/me/avatar").file(file))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.avatarUrl").value("https://storage.test/avatar.png"))
+        .andExpect(jsonPath("$.inAppNotificationEnabled").value(true))
+        .andExpect(jsonPath("$.emailNotificationEnabled").value(false))
+        .andExpect(jsonPath("$.pushNotificationEnabled").value(true));
+  }
+
+  @Test
+  @DisplayName("ACC-09 DELETE /api/v1/accounts/me/avatar trả 204")
+  void deleteAvatar_returns204() throws Exception {
+    mockMvc.perform(delete("/api/v1/accounts/me/avatar")).andExpect(status().isNoContent());
+    verify(userAccountService).deleteAvatar(1L);
   }
 
   // --- Tra cứu theo ID (Read) ---

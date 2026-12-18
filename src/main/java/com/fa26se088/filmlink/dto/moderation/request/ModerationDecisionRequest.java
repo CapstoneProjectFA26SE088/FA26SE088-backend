@@ -17,4 +17,6 @@ public record ModerationDecisionRequest(
     @NotNull(message = "Chọn quyết định.") ModerationDecision decision,
     @Size(max = 500, message = "Lý do tối đa 500 ký tự.") String reason,
     AuthorSanction authorSanction,
-    @NotBlank(message = "Thiếu contentRevision.") String contentRevision) {}
+    @NotBlank(message = "Thiếu contentRevision.")
+        @Size(max = 100, message = "contentRevision không hợp lệ.")
+        String contentRevision) {}

@@ -9,9 +9,12 @@ package com.fa26se088.filmlink.dto.machine.response;
  *     {@code null} = không giới hạn)
  * @param expressCommitmentWorkingDays số ngày làm việc cam kết cho đơn Express (1 hoặc 2, {@code
  *     null} = dùng mặc định của sàn)
+ * @param expressSurchargePercent BR-63: phụ phí Express, % giá trị dịch vụ (0–100); 0 = lab không
+ *     nhận Express
  */
 public record SchedulingSettingsResponse(
     Long filmLabId,
     Short qcBufferHours,
     Short expressDailyCapPercent,
-    Short expressCommitmentWorkingDays) {}
+    Short expressCommitmentWorkingDays,
+    Short expressSurchargePercent) {}

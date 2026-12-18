@@ -17,5 +17,5 @@ public record ConfirmImageAnalysisRequest(
     @Schema(example = "[\"portrait\", \"warm-tone\"]")
         @NotNull(message = "Thiếu styleTags.")
         @Size(max = 12, message = "Tối đa 12 tag.")
-        List<String> styleTags,
+        List<@NotNull(message = "Tag không được rỗng.") String> styleTags,
     @Schema(example = "7", nullable = true) @Positive Long filmStockId) {}

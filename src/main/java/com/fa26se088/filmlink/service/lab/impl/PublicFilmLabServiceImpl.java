@@ -161,7 +161,8 @@ public class PublicFilmLabServiceImpl implements PublicFilmLabService {
         filmLabOpeningHourRepository.findByFilmLabIdOrderByDayOfWeek(lab.getId()),
         images,
         packages,
-        printPriceService.getPublicPrintPrices(lab.getId()));
+        printPriceService.getPublicPrintPrices(lab.getId()),
+        expressCommitmentWorkingDays(lab));
   }
 
   /**
@@ -191,9 +192,6 @@ public class PublicFilmLabServiceImpl implements PublicFilmLabService {
       throw labNotFound();
     }
     Map<Long, LabPerformance> performance = labPerformanceReader.read(ids);
-    int expressDefault =
-        systemParameterService.getInteger(SystemParameterKey.EXPRESS_COMMITMENT_WORKING_DAYS);
-
     List<FilmLabComparisonItemResponse> items =
         labs.stream()
             .map(
@@ -214,9 +212,9 @@ public class PublicFilmLabServiceImpl implements PublicFilmLabService {
                       !printPriceService.getPublicPrintPrices(lab.getId()).isEmpty(),
                       labOffers.minTurnaroundDays(),
                       labOffers.maxTurnaroundDays(),
-                      lab.getExpressCommitmentWorkingDays() == null
-                          ? expressDefault
-                          : lab.getExpressCommitmentWorkingDays().intValue(),
+                      expressCommitmentWorkingDays(lab),
+                      lab.isExpressOffered(),
+                      lab.getExpressSurchargePercent(),
                       stats.averageRating(),
                       stats.reviewCount(),
                       stats.onTimeRate(),
@@ -224,6 +222,13 @@ public class PublicFilmLabServiceImpl implements PublicFilmLabService {
                 })
             .toList();
     return new FilmLabComparisonResponse(items);
+  }
+
+  /** BR-61: cam kết Express riêng của lab, không có thì mặc định nền tảng. */
+  private int expressCommitmentWorkingDays(FilmLab lab) {
+    return lab.getExpressCommitmentWorkingDays() == null
+        ? systemParameterService.getInteger(SystemParameterKey.EXPRESS_COMMITMENT_WORKING_DAYS)
+        : lab.getExpressCommitmentWorkingDays();
   }
 
   /**
@@ -370,6 +375,8 @@ public class PublicFilmLabServiceImpl implements PublicFilmLabService {
     if ((lat == null) != (lng == null)) {
       throw fieldError(lat != null ? "lng" : "lat", "lat và lng phải gửi cùng nhau.");
     }
+    requireCoordinate("lat", lat, 90);
+    requireCoordinate("lng", lng, 180);
     if (ids == null || ids.isEmpty() || ids.stream().anyMatch(id -> id == null || id <= 0)) {
       throw fieldError("ids", "Chọn từ 2 tới 3 Film Lab để so sánh.");
     }
@@ -381,6 +388,13 @@ public class PublicFilmLabServiceImpl implements PublicFilmLabService {
     }
     if (new HashSet<>(ids).size() != ids.size()) {
       throw fieldError("ids", "Mỗi Film Lab chỉ chọn một lần.");
+    }
+  }
+
+  /** HD-02: toạ độ trong [-limit, limit]; {@code NaN} và vô cực cũng bị từ chối. */
+  private static void requireCoordinate(String field, Double value, int limit) {
+    if (value != null && !(Math.abs(value) <= limit)) {
+      throw fieldError(field, field + " phải từ -" + limit + " đến " + limit + ".");
     }
   }
 

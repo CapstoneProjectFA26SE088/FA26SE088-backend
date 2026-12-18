@@ -14,12 +14,12 @@ import com.fa26se088.filmlink.repository.moderation.ContentReportRepository;
 import com.fa26se088.filmlink.service.community.ModeratableContentService.ContentSnapshot;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import com.fa26se088.filmlink.service.moderation.ContentReportService;
+import com.fa26se088.filmlink.utils.PageableUtils;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import lombok.RequiredArgsConstructor;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -79,7 +79,7 @@ public class ContentReportServiceImpl implements ContentReportService {
   public PageResponse<MyContentReportResponse> getMyReports(Long accountId, Pageable pageable) {
     return PageResponse.from(
         reportRepository.findByReporter(
-            accountId, null, PageRequest.of(pageable.getPageNumber(), pageable.getPageSize())),
+            accountId, null, PageableUtils.unsorted(pageable)),
         reportMapper::toMyResponse);
   }
 

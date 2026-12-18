@@ -151,11 +151,13 @@ public class FilmLabServiceImpl implements FilmLabService {
   public FilmLabProfileResponse updateMyProfile(
       Long ownerAccountId, UpdateFilmLabProfileRequest request) {
     if ((request.latitude() == null) != (request.longitude() == null)) {
-      throw validationError("Vĩ độ và kinh độ phải có cả hai hoặc để trống cả hai.");
+      throw validationError(
+          request.latitude() == null ? "latitude" : "longitude",
+          "Vĩ độ và kinh độ phải có cả hai hoặc để trống cả hai.");
     }
     FilmLab lab = labAccessService.requireOwnedLab(ownerAccountId);
-    lab.setLabName(stripWithLength(request.labName(), 2, 150, "Tên lab"));
-    lab.setDescription(stripWithLength(request.description(), 50, 2000, "Mô tả"));
+    lab.setLabName(stripWithLength(request.labName(), 2, 150, "labName", "Tên lab"));
+    lab.setDescription(stripWithLength(request.description(), 50, 2000, "description", "Mô tả"));
     lab.setAddressLine(request.addressLine().strip());
     lab.setDistrict(request.district().strip());
     lab.setProvince(request.province().strip());
@@ -307,7 +309,11 @@ public class FilmLabServiceImpl implements FilmLabService {
             .orElseThrow(
                 () -> new BusinessException(ErrorCode.LAB_NOT_FOUND, "Không tìm thấy Film Lab."));
     return new OrderingFilmLabResponse(
-        lab.getId(), lab.getOwnerAccountId(), lab.getLabName(), lab.isAcceptingOrders());
+        lab.getId(),
+        lab.getOwnerAccountId(),
+        lab.getLabName(),
+        lab.isAcceptingOrders(),
+        lab.getExpressSurchargePercent());
   }
 
   @Override
@@ -502,21 +508,30 @@ public class FilmLabServiceImpl implements FilmLabService {
       throw openingHoursError("Giờ mở cửa phải có đủ 7 ngày trong tuần.");
     }
     Set<Short> days = new HashSet<>();
-    for (FilmLabOpeningHourRequest item : openingHours) {
+    for (int i = 0; i < openingHours.size(); i++) {
+      FilmLabOpeningHourRequest item = openingHours.get(i);
+      String path = "openingHours[" + i + "].";
       if (item.dayOfWeek() == null || item.dayOfWeek() < 1 || item.dayOfWeek() > DAYS_PER_WEEK) {
-        throw validationError("Ngày trong tuần phải từ 1 (Thứ Hai) đến 7 (Chủ nhật).");
+        throw validationError(
+            path + "dayOfWeek", "Ngày trong tuần phải từ 1 (Thứ Hai) đến 7 (Chủ nhật).");
       }
       if (!days.add(item.dayOfWeek())) {
         throw openingHoursError("Ngày " + item.dayOfWeek() + " bị khai báo trùng.");
       }
       if (Boolean.TRUE.equals(item.closed())) {
         if (item.opensAt() != null || item.closesAt() != null) {
-          throw validationError("Ngày " + item.dayOfWeek() + " là ngày nghỉ, không nhập giờ.");
+          throw validationError(
+              path + (item.opensAt() != null ? "opensAt" : "closesAt"),
+              "Ngày " + item.dayOfWeek() + " là ngày nghỉ, không nhập giờ.");
         }
       } else if (item.opensAt() == null || item.closesAt() == null) {
-        throw validationError("Ngày " + item.dayOfWeek() + " phải có cả giờ mở và giờ đóng cửa.");
+        throw validationError(
+            path + (item.opensAt() == null ? "opensAt" : "closesAt"),
+            "Ngày " + item.dayOfWeek() + " phải có cả giờ mở và giờ đóng cửa.");
       } else if (!item.opensAt().isBefore(item.closesAt())) {
-        throw validationError("Ngày " + item.dayOfWeek() + ": giờ mở cửa phải trước giờ đóng cửa.");
+        throw validationError(
+            path + "closesAt",
+            "Ngày " + item.dayOfWeek() + ": giờ mở cửa phải trước giờ đóng cửa.");
       }
     }
     if (days.size() < DAYS_PER_WEEK) {
@@ -558,7 +573,7 @@ public class FilmLabServiceImpl implements FilmLabService {
       return storageClient.upload(
           StoragePurpose.LAB_IMAGE, file.getOriginalFilename(), content, file.getSize());
     } catch (IOException ex) {
-      throw validationError("Không đọc được file ảnh gửi lên.");
+      throw validationError("file", "Không đọc được file ảnh gửi lên.");
     }
   }
 
@@ -571,16 +586,17 @@ public class FilmLabServiceImpl implements FilmLabService {
   }
 
   /** Bỏ khoảng trắng hai đầu rồi kiểm độ dài theo ký tự, khớp {@code char_length} của CHECK. */
-  private static String stripWithLength(String value, int min, int max, String fieldName) {
+  private static String stripWithLength(
+      String value, int min, int max, String field, String label) {
     String stripped = value.strip();
     int length = stripped.codePointCount(0, stripped.length());
     if (length < min || length > max) {
-      throw validationError(fieldName + " phải có " + min + "–" + max + " ký tự.");
+      throw validationError(field, label + " phải có " + min + "–" + max + " ký tự.");
     }
     return stripped;
   }
 
-  private static BusinessException validationError(String message) {
-    return new BusinessException(ErrorCode.VALIDATION_ERROR, message);
+  private static BusinessException validationError(String field, String message) {
+    return BusinessException.ofField(ErrorCode.VALIDATION_ERROR, field, message);
   }
 }

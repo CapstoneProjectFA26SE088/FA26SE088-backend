@@ -137,6 +137,10 @@ public enum ErrorCode {
   ORDER_CROSS_PROCESS_UNCONFIRMED(HttpStatus.UNPROCESSABLE_CONTENT, null),
   /** UC20 (N-05): quy trình của gói làm hỏng phim hoặc hoá chất của lab; xác nhận cũng không gỡ. */
   ORDER_FILM_PROCESS_INCOMPATIBLE(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** BR-61, BR-63: lab không nhận hạng Express ({@code express_surcharge_percent = 0}). */
+  ORDER_EXPRESS_NOT_OFFERED(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** BR-61, UH-54: lab hết suất Express trong khoảng ngày cam kết. */
+  ORDER_EXPRESS_FULL(HttpStatus.CONFLICT, null),
 
   // --- archive ---
   /** UC26: link file gốc không truy cập được (không trả 2xx, quá thời gian, host nội bộ). */

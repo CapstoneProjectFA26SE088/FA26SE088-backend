@@ -12,7 +12,8 @@ import jakarta.validation.constraints.Size;
  *   <li>Không cho phép sửa trực tiếp Email, Role, Password ở API update.
  *   <li>fullName bắt buộc từ 2 đến 100 ký tự (khớp ràng buộc DB {@code ck_user_accounts_full_name}).
  *   <li>phoneNumber kiểm tra định dạng số điện thoại Việt Nam hợp lệ nếu được cung cấp.
- *   <li>avatarBlobKey tối đa 500 ký tự.
+ *   <li>avatarBlobKey: bỏ trống (null) hoặc gửi lại key hiện tại thì giữ nguyên, chuỗi rỗng thì gỡ ảnh.
+ *       Không nhận key khác; đổi ảnh bằng {@code PUT /api/v1/accounts/me/avatar}.
  * </ul>
  */
 public record UpdateAccountRequest(

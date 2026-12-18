@@ -89,7 +89,10 @@ public class MachineController {
   @PutMapping("/scheduling-settings")
   @Operation(
       summary =
-          "Cập nhật tham số lập lịch tự động của lab (qcBufferHours, expressDailyCapPercent, expressCommitmentWorkingDays)")
+          "Cập nhật tham số lập lịch tự động của lab (qcBufferHours, expressDailyCapPercent, expressCommitmentWorkingDays, expressSurchargePercent)",
+      description =
+          "expressSurchargePercent (BR-63): số nguyên 0..100, % giá trị dịch vụ tráng/scan; 0 = lab"
+              + " không nhận Express; null hoặc không gửi = giữ giá trị hiện tại.")
   public SchedulingSettingsResponse updateSchedulingSettings(
       @AuthenticationPrincipal AuthenticatedAccount account,
       @Valid @RequestBody UpdateSchedulingSettingsRequest request) {

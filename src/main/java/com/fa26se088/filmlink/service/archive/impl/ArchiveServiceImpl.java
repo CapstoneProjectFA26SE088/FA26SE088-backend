@@ -414,7 +414,9 @@ public class ArchiveServiceImpl implements ArchiveService {
       content = file.getBytes();
     } catch (IOException ex) {
       throw new BusinessException(
-          ErrorCode.VALIDATION_ERROR, "Không đọc được " + label + " gửi lên.");
+          ErrorCode.VALIDATION_ERROR,
+          "Không đọc được " + label + " gửi lên.",
+          Map.of("field", "files"));
     }
     if (content.length > MAX_SIZE_BYTES) {
       throw tooLarge(label);
