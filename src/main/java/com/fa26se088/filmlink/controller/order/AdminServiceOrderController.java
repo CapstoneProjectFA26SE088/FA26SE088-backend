@@ -3,12 +3,14 @@ package com.fa26se088.filmlink.controller.order;
 import com.fa26se088.filmlink.dto.common.PageResponse;
 import com.fa26se088.filmlink.dto.order.request.RevertProcessingStageRequest;
 import com.fa26se088.filmlink.dto.order.request.SearchAdminOrderRequest;
-import com.fa26se088.filmlink.dto.order.response.AdminOrderDetailResponse;
 import com.fa26se088.filmlink.dto.order.response.AdminOrderStageRevertResponse;
 import com.fa26se088.filmlink.dto.order.response.AdminOrderSummaryResponse;
+import com.fa26se088.filmlink.dto.order.response.LabOrderProgressResponse;
+import com.fa26se088.filmlink.dto.order.response.ServiceOrderDetailResponse;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.service.order.AdminOrderQueryService;
 import com.fa26se088.filmlink.service.order.AdminServiceOrderService;
+import com.fa26se088.filmlink.service.order.ServiceOrderService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.ExampleObject;
@@ -30,8 +32,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * UC56 (N-11): Admin theo dõi đơn của mọi lab. UC24, BR-07: Admin can thiệp lùi công đoạn xử lý
- * của Service Order.
+ * Service Order phía Admin: theo dõi đơn của mọi lab và cây tiến trình (UC56, N-11), tra cứu chi
+ * tiết đơn để đối soát, lùi công đoạn xử lý (UC24, BR-07).
  */
 @RestController
 @RequestMapping("/api/v1/admin/orders")
@@ -74,38 +76,71 @@ public class AdminServiceOrderController {
       }
       """;
 
-  /** Rút gọn: {@code order} và {@code progress} có schema đầy đủ ở API tương ứng của lab. */
-  private static final String DETAIL_EXAMPLE =
+  /** Rút gọn: {@code steps} thật luôn đủ chín bước, {@code children} đủ sáu công đoạn. */
+  private static final String PROGRESS_EXAMPLE =
       """
       {
-        "order": { "id": 112, "orderCode": "SO261210ABCDEF", "status": "IN_PROCESSING" },
-        "lab": {
-          "id": 3,
-          "name": "Lab Sài Gòn",
-          "ownerAccountId": 12,
-          "ownerEmail": "owner@example.com"
+        "orderId": 112,
+        "orderCode": "SO261210ABCDEF",
+        "status": "IN_PROCESSING",
+        "currentStep": "PROCESSING",
+        "blocked": null,
+        "steps": [
+          {
+            "code": "PROCESSING",
+            "label": "Xử lý phim",
+            "state": "CURRENT",
+            "at": null,
+            "dueAt": "2026-12-15T10:00:00Z",
+            "overdue": false,
+            "note": null,
+            "children": [
+              {
+                "code": "DEVELOPING",
+                "label": "Tráng phim",
+                "state": "CURRENT",
+                "at": "2026-12-11T02:00:00Z"
+              }
+            ]
+          }
+        ],
+        "rolls": [
+          {
+            "rollId": 501,
+            "rollSequence": 1,
+            "displayName": "Kodak Portra 400 · 120 · C-41",
+            "status": "RECEIVED",
+            "previewCount": 0,
+            "fullResolutionLinkSet": false,
+            "readyForDelivery": false,
+            "deliveredAt": null,
+            "warnings": []
+          }
+        ],
+        "rollSummary": {
+          "total": 1,
+          "received": 1,
+          "notReceived": 0,
+          "damaged": 0,
+          "readyForDelivery": 0
         },
-        "progress": {
-          "orderId": 112,
-          "orderCode": "SO261210ABCDEF",
-          "status": "IN_PROCESSING",
-          "currentStep": "PROCESSING",
-          "actions": [
-            {
-              "code": "REVERT_STAGE",
-              "label": "Lùi công đoạn",
-              "method": "POST",
-              "path": "/api/v1/admin/orders/112/stages/revert",
-              "payloadHint": null,
-              "enabled": true,
-              "disabledReason": null
-            }
-          ]
-        }
+        "actions": [
+          {
+            "code": "REVERT_STAGE",
+            "label": "Lùi công đoạn",
+            "method": "POST",
+            "path": "/api/v1/admin/orders/112/stages/revert",
+            "payloadHint": null,
+            "enabled": true,
+            "disabledReason": null
+          }
+        ],
+        "generatedAt": "2026-12-11T03:00:00Z"
       }
       """;
 
   private final AdminServiceOrderService adminServiceOrderService;
+  private final ServiceOrderService serviceOrderService;
   private final AdminOrderQueryService adminOrderQueryService;
 
   @GetMapping(produces = MediaType.APPLICATION_JSON_VALUE)
@@ -133,23 +168,31 @@ public class AdminServiceOrderController {
 
   @GetMapping("/{id}")
   @Operation(
-      summary = "[Admin] Chi tiết đơn: nội dung đơn, lab, cây tiến trình",
+      summary = "[Admin] Xem chi tiết một đơn dịch vụ bất kỳ (phục vụ đối soát dòng tiền / khiếu nại)")
+  public ServiceOrderDetailResponse getOrderDetail(@PathVariable Long id) {
+    return serviceOrderService.getOrderDetailForAdmin(id);
+  }
+
+  @GetMapping("/{id}/progress")
+  @Operation(
+      summary = "[Admin] Cây tiến trình đơn: 9 bước, 6 công đoạn, cuộn phim, nút lùi công đoạn",
       description =
-          "UC56, N-11. Chỉ đọc. order: cùng nội dung với GET /api/v1/lab/orders/{id}. progress:"
-              + " cùng cấu trúc với GET /api/v1/lab/orders/{id}/progress; actions chỉ có"
-              + " REVERT_STAGE, khi đơn IN_PROCESSING và công đoạn hiện tại khác RECEIVED; body của"
-              + " hành động này cần stage (công đoạn đứng trước công đoạn hiện tại) và note. Không"
-              + " tìm thấy → 404 ORDER_NOT_FOUND.",
+          "UC56, N-11. Chỉ đọc. Endpoint này chỉ trả cây tiến trình; nội dung đơn lấy ở GET"
+              + " /api/v1/admin/orders/{id}. Cùng cấu trúc và nhãn với GET"
+              + " /api/v1/lab/orders/{id}/progress. actions chỉ có REVERT_STAGE, khi đơn"
+              + " IN_PROCESSING và công đoạn hiện tại khác RECEIVED; body của hành động này cần"
+              + " stage (công đoạn đứng trước công đoạn hiện tại) và note. Không tìm thấy → 404"
+              + " ORDER_NOT_FOUND.",
       responses =
           @ApiResponse(
               responseCode = "200",
               content =
                   @Content(
                       mediaType = MediaType.APPLICATION_JSON_VALUE,
-                      schema = @Schema(implementation = AdminOrderDetailResponse.class),
-                      examples = @ExampleObject(DETAIL_EXAMPLE))))
-  public AdminOrderDetailResponse getOrder(@PathVariable Long id) {
-    return adminOrderQueryService.getOrder(id);
+                      schema = @Schema(implementation = LabOrderProgressResponse.class),
+                      examples = @ExampleObject(PROGRESS_EXAMPLE))))
+  public LabOrderProgressResponse getProgress(@PathVariable Long id) {
+    return adminOrderQueryService.getProgress(id);
   }
 
   @PostMapping("/{id}/stages/revert")

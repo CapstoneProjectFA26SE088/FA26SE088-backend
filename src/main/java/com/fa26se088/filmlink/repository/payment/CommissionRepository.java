@@ -1,24 +1,67 @@
 package com.fa26se088.filmlink.repository.payment;
 
+import com.fa26se088.filmlink.dto.payment.request.AdminCommissionFilter;
 import com.fa26se088.filmlink.entity.payment.Commission;
 import com.fa26se088.filmlink.entity.payment.enums.CommissionCollectionMode;
 import com.fa26se088.filmlink.entity.payment.enums.CommissionKind;
 import com.fa26se088.filmlink.entity.payment.enums.CommissionStatus;
+import jakarta.persistence.criteria.Predicate;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 /** Repository cho {@link Commission}. */
 @Repository
-public interface CommissionRepository extends JpaRepository<Commission, Long> {
+public interface CommissionRepository
+    extends JpaRepository<Commission, Long>, JpaSpecificationExecutor<Commission> {
+
+  static Specification<Commission> byFilter(AdminCommissionFilter filter) {
+    return (root, query, cb) -> {
+      if (filter == null) {
+        return cb.conjunction();
+      }
+      List<Predicate> predicates = new ArrayList<>();
+      if (filter.kind() != null) {
+        predicates.add(cb.equal(root.get("kind"), filter.kind()));
+      }
+      if (filter.collectionMode() != null) {
+        predicates.add(cb.equal(root.get("collectionMode"), filter.collectionMode()));
+      }
+      if (filter.status() != null) {
+        predicates.add(cb.equal(root.get("status"), filter.status()));
+      }
+      if (filter.filmLabId() != null) {
+        predicates.add(cb.equal(root.get("filmLabId"), filter.filmLabId()));
+      }
+      if (filter.commissionDebtId() != null) {
+        predicates.add(cb.equal(root.get("commissionDebtId"), filter.commissionDebtId()));
+      }
+      if (filter.from() != null) {
+        predicates.add(cb.greaterThanOrEqualTo(root.get("createdAt"), filter.from()));
+      }
+      if (filter.to() != null) {
+        predicates.add(cb.lessThanOrEqualTo(root.get("createdAt"), filter.to()));
+      }
+      return cb.and(predicates.toArray(Predicate[]::new));
+    };
+  }
 
   Optional<Commission> findByServiceOrderIdAndKind(Long serviceOrderId, CommissionKind kind);
+
+  List<Commission> findByServiceOrderIdInAndKind(
+      Collection<Long> serviceOrderIds, CommissionKind kind);
+
+  List<Commission> findByCommissionDebtIdOrderByIdAsc(Long commissionDebtId);
 
   boolean existsByServiceOrderIdAndKind(Long serviceOrderId, CommissionKind kind);
 

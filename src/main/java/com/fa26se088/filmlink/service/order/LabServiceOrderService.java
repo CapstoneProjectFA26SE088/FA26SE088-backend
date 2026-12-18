@@ -35,14 +35,6 @@ public interface LabServiceOrderService {
   LabServiceOrderResponse getMyOrder(Long ownerAccountId, Long orderId);
 
   /**
-   * UC56 (N-11): cùng nội dung với {@link #getMyOrder} nhưng không giới hạn theo lab. Chỉ dành cho
-   * luồng của Admin; bên gọi phải kiểm quyền ADMIN.
-   *
-   * @throws com.fa26se088.filmlink.exception.BusinessException {@code ORDER_NOT_FOUND} (404)
-   */
-  LabServiceOrderResponse getOrderForAdmin(Long orderId);
-
-  /**
    * UC22: nhận đơn đang {@code AWAITING_LAB_CONFIRMATION} → {@code AWAITING_FILM}.
    *
    * @throws com.fa26se088.filmlink.exception.BusinessException {@code ORDER_STATUS_CONFLICT} (409)

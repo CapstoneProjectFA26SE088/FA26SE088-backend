@@ -2,8 +2,8 @@ package com.fa26se088.filmlink.service.order;
 
 import com.fa26se088.filmlink.dto.common.PageResponse;
 import com.fa26se088.filmlink.dto.order.request.SearchAdminOrderRequest;
-import com.fa26se088.filmlink.dto.order.response.AdminOrderDetailResponse;
 import com.fa26se088.filmlink.dto.order.response.AdminOrderSummaryResponse;
+import com.fa26se088.filmlink.dto.order.response.LabOrderProgressResponse;
 
 /** UC56 (N-11): Admin theo dõi đơn của mọi lab. Chỉ đọc, không audit. */
 public interface AdminOrderQueryService {
@@ -17,9 +17,9 @@ public interface AdminOrderQueryService {
   PageResponse<AdminOrderSummaryResponse> search(SearchAdminOrderRequest request);
 
   /**
-   * Chi tiết đơn, lab và cây tiến trình.
+   * Cây tiến trình của một đơn bất kỳ; {@code actions} chỉ có thể chứa {@code REVERT_STAGE}.
    *
    * @throws com.fa26se088.filmlink.exception.BusinessException {@code ORDER_NOT_FOUND} (404)
    */
-  AdminOrderDetailResponse getOrder(Long orderId);
+  LabOrderProgressResponse getProgress(Long orderId);
 }

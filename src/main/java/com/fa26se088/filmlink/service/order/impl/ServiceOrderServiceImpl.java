@@ -1027,6 +1027,19 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     return toDetailResponse(order);
   }
 
+  @Override
+  @Transactional(readOnly = true)
+  public ServiceOrderDetailResponse getOrderDetailForAdmin(Long orderId) {
+    ServiceOrder order =
+        serviceOrderRepository
+            .findById(orderId)
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.ORDER_NOT_FOUND, "Không tìm thấy đơn dịch vụ."));
+    return toDetailResponse(order);
+  }
+
   /**
    * UC28: Photographer xác nhận đã nhận phim / đồng ý lab giữ âm bản.
    *

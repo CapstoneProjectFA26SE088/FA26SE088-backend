@@ -245,7 +245,7 @@ class AdminOrderListIntegrationTest {
   }
 
   @ParameterizedTest
-  @DisplayName("N-11 UC56 chỉ Admin xem được danh sách và chi tiết: role khác → 403")
+  @DisplayName("N-11 UC56 chỉ Admin xem được danh sách và cây tiến trình: role khác → 403")
   @EnumSource(
       value = UserAccountRole.class,
       mode = EnumSource.Mode.EXCLUDE,
@@ -254,7 +254,7 @@ class AdminOrderListIntegrationTest {
     UserAccount account = fixture.createAccount(role);
     mockMvc.perform(request(account)).andExpect(status().isForbidden());
     mockMvc
-        .perform(get(PATH + "/1").header(HttpHeaders.AUTHORIZATION, bearer(account)))
+        .perform(get(PATH + "/1/progress").header(HttpHeaders.AUTHORIZATION, bearer(account)))
         .andExpect(status().isForbidden());
   }
 
@@ -262,7 +262,7 @@ class AdminOrderListIntegrationTest {
   @DisplayName("N-11 UC56 chưa đăng nhập → 401")
   void anonymous() throws Exception {
     mockMvc.perform(get(PATH)).andExpect(status().isUnauthorized());
-    mockMvc.perform(get(PATH + "/1")).andExpect(status().isUnauthorized());
+    mockMvc.perform(get(PATH + "/1/progress")).andExpect(status().isUnauthorized());
   }
 
   @Test

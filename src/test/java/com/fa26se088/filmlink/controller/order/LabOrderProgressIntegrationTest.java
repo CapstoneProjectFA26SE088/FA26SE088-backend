@@ -416,19 +416,19 @@ class LabOrderProgressIntegrationTest {
   // --- Admin (N-11) ---
 
   @Test
-  @DisplayName("N-11 UC56 UC24 chi tiết Admin giống lab; REVERT_STAGE đúng điều kiện và gọi được theo path")
-  void adminDetailAndRevert() throws Exception {
+  @DisplayName("N-11 UC56 UC24 cây của Admin: nhãn như lab, REVERT_STAGE đúng điều kiện và gọi được theo path")
+  void adminProgressAndRevert() throws Exception {
     UserAccount admin = fixture.createAccount(UserAccountRole.ADMIN);
     long orderId = createOrder("PAY_AT_LAB", 1);
-    adminDetail(admin, orderId).andExpect(jsonPath("$.progress.actions", empty()));
+    adminProgress(admin, orderId).andExpect(jsonPath("$.actions", empty()));
     labPost(orderId, "accept").andExpect(status().isOk());
     receiveAll(orderId, 0).andExpect(status().isOk());
     labPost(orderId, "schedule-confirmation").andExpect(status().isOk());
 
     // Còn ở RECEIVED: không có nút, API cũng từ chối.
-    adminDetail(admin, orderId)
-        .andExpect(jsonPath("$.progress.status").value("IN_PROCESSING"))
-        .andExpect(jsonPath("$.progress.actions", empty()));
+    adminProgress(admin, orderId)
+        .andExpect(jsonPath("$.status").value("IN_PROCESSING"))
+        .andExpect(jsonPath("$.actions", empty()));
     String revertPath = "/api/v1/admin/orders/" + orderId + "/stages/revert";
     revert(admin, revertPath, "RECEIVED").andExpect(status().isUnprocessableContent());
 
@@ -436,40 +436,23 @@ class LabOrderProgressIntegrationTest {
     int auditsBefore = auditCount(orderId);
     String body =
         bodyOf(
-            adminDetail(admin, orderId)
-                .andExpect(jsonPath("$.order.rolls[0].film.displayName").value("Kodak Gold 200"))
-                .andExpect(jsonPath("$.order.stages", hasSize(2)))
-                .andExpect(jsonPath("$.order.handovers", hasSize(1)))
-                .andExpect(jsonPath("$.lab.id").value(labId))
-                .andExpect(jsonPath("$.lab.name").value("Lab Tiến Trình"))
-                .andExpect(jsonPath("$.lab.ownerAccountId").value(owner.getId()))
-                .andExpect(jsonPath("$.lab.ownerEmail").value(owner.getEmail()))
-                .andExpect(jsonPath("$.progress.steps", hasSize(9)))
-                .andExpect(jsonPath("$.progress.steps[0].label").value("Khách thanh toán"))
-                .andExpect(jsonPath("$.progress.steps[4].children", hasSize(6)))
-                .andExpect(jsonPath("$.progress.actions", hasSize(1)))
-                .andExpect(jsonPath("$.progress.actions[0].code").value("REVERT_STAGE"))
-                .andExpect(jsonPath("$.progress.actions[0].enabled").value(true)));
+            adminProgress(admin, orderId)
+                .andExpect(jsonPath("$.steps", hasSize(9)))
+                .andExpect(jsonPath("$.steps[0].label").value("Khách thanh toán"))
+                .andExpect(jsonPath("$.steps[4].children", hasSize(6)))
+                .andExpect(jsonPath("$.actions", hasSize(1)))
+                .andExpect(jsonPath("$.actions[0].code").value("REVERT_STAGE"))
+                .andExpect(jsonPath("$.actions[0].enabled").value(true)));
     assertThat(auditCount(orderId)).isEqualTo(auditsBefore);
-    String labBody =
-        bodyOf(
-            mockMvc
-                .perform(
-                    get(LAB_ORDERS_PATH + "/" + orderId)
-                        .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
-                .andExpect(status().isOk()));
-    // Link ảnh bàn giao được ký lại mỗi request nên bỏ ra khi so sánh.
-    assertThat(withoutSignedUrls(JsonPath.read(body, "$.order")))
-        .isEqualTo(withoutSignedUrls(JsonPath.read(labBody, "$")));
-
-    revert(admin, JsonPath.read(body, "$.progress.actions[0].path"), "RECEIVED")
+    revert(admin, JsonPath.read(body, "$.actions[0].path"), "RECEIVED")
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.currentStage").value("RECEIVED"));
-    adminDetail(admin, orderId).andExpect(jsonPath("$.progress.actions", empty()));
+    adminProgress(admin, orderId).andExpect(jsonPath("$.actions", empty()));
 
     mockMvc
         .perform(
-            get("/api/v1/admin/orders/999999999").header(HttpHeaders.AUTHORIZATION, bearer(admin)))
+            get("/api/v1/admin/orders/999999999/progress")
+                .header(HttpHeaders.AUTHORIZATION, bearer(admin)))
         .andExpect(status().isNotFound())
         .andExpect(jsonPath("$.errorCode").value("ORDER_NOT_FOUND"));
   }
@@ -536,8 +519,8 @@ class LabOrderProgressIntegrationTest {
     long small = createOrderInProcessing("PAY_AT_LAB", 1, 0);
     long large = createOrderInProcessing("PAY_AT_LAB", 20, 0);
 
-    long adminCount = SqlStatementCounter.count(() -> adminDetail(admin, small));
-    assertThat(SqlStatementCounter.count(() -> adminDetail(admin, large))).isEqualTo(adminCount);
+    long adminCount = SqlStatementCounter.count(() -> adminProgress(admin, small));
+    assertThat(SqlStatementCounter.count(() -> adminProgress(admin, large))).isEqualTo(adminCount);
     long photographerCount =
         SqlStatementCounter.count(() -> photographerProgress(small, photographer));
     assertThat(SqlStatementCounter.count(() -> photographerProgress(large, photographer)))
@@ -546,10 +529,11 @@ class LabOrderProgressIntegrationTest {
         .info("N-11 query count: admin {}, photographer {}", adminCount, photographerCount);
   }
 
-  private ResultActions adminDetail(UserAccount admin, long orderId) throws Exception {
+  private ResultActions adminProgress(UserAccount admin, long orderId) throws Exception {
     return mockMvc
         .perform(
-            get("/api/v1/admin/orders/" + orderId).header(HttpHeaders.AUTHORIZATION, bearer(admin)))
+            get("/api/v1/admin/orders/" + orderId + "/progress")
+                .header(HttpHeaders.AUTHORIZATION, bearer(admin)))
         .andExpect(status().isOk());
   }
 
@@ -565,10 +549,6 @@ class LabOrderProgressIntegrationTest {
             .header(HttpHeaders.AUTHORIZATION, bearer(admin))
             .contentType(MediaType.APPLICATION_JSON)
             .content("{\"stage\":\"" + stage + "\",\"note\":\"Lab bấm nhầm công đoạn.\"}"));
-  }
-
-  private static String withoutSignedUrls(Object json) {
-    return json.toString().replaceAll("http[^,}\\]]*", "<url>");
   }
 
   // --- Số câu truy vấn ---
