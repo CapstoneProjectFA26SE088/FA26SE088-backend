@@ -35,6 +35,10 @@ import com.fa26se088.filmlink.service.payment.PaymentService;
 import com.jayway.jsonpath.JsonPath;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -81,6 +85,13 @@ class LabServiceOrderControllerIntegrationTest {
 
   private static final String ORDERS_PATH = "/api/v1/orders";
   private static final String LAB_ORDERS_PATH = "/api/v1/lab/orders";
+
+  /** 02:00Z–04:00Z hai ngày tới: khung giờ lấy phim phải ở tương lai (HD-02). */
+  private static final String PICKUP_START =
+      Instant.now().truncatedTo(ChronoUnit.DAYS).plus(50, ChronoUnit.HOURS).toString();
+
+  private static final String PICKUP_END =
+      Instant.parse(PICKUP_START).plus(2, ChronoUnit.HOURS).toString();
 
   @Autowired private MockMvc mockMvc;
   @Autowired private JwtTokenProvider jwtTokenProvider;
@@ -275,13 +286,16 @@ class LabServiceOrderControllerIntegrationTest {
         .andExpect(jsonPath("$.status").value("AWAITING_FILM"))
         .andExpect(jsonPath("$.filmHandoverMethod").value("PICKUP"))
         .andExpect(jsonPath("$.customerAddressLine").value("12 Lê Lợi"))
-        .andExpect(jsonPath("$.pickupWindowStartAt").value("2026-12-01T02:00:00Z"));
+        .andExpect(jsonPath("$.pickupWindowStartAt").value(PICKUP_START));
 
     ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
     verify(notificationService)
         .notify(eq(photographer.getId()), eq(NotificationType.ORDER_STATUS), any(), body.capture(), any());
     // 02:00Z – 04:00Z theo giờ Việt Nam (GMT+7).
-    assertThat(body.getValue()).contains("09:00 01/12/2026").contains("11:00 01/12/2026");
+    String day =
+        DateTimeFormatter.ofPattern("dd/MM/yyyy")
+            .format(Instant.parse(PICKUP_START).atZone(ZoneOffset.UTC));
+    assertThat(body.getValue()).contains("09:00 " + day).contains("11:00 " + day);
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM shipments WHERE service_order_id = ?", Integer.class, orderId))
@@ -613,8 +627,9 @@ class LabServiceOrderControllerIntegrationTest {
             ? """
               "customerAddressLine":"12 Lê Lợi","customerDistrict":"Quận 1",
               "customerProvince":"TP. Hồ Chí Minh","customerPhone":"0901234567",
-              "pickupWindowStartAt":"2026-12-01T02:00:00Z","pickupWindowEndAt":"2026-12-01T04:00:00Z",
+              "pickupWindowStartAt":"%s","pickupWindowEndAt":"%s",
               """
+                .formatted(PICKUP_START, PICKUP_END)
             : "";
     String body =
         """

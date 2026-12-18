@@ -1,5 +1,6 @@
 package com.fa26se088.filmlink.dto.machine.request;
 
+import com.fa26se088.filmlink.dto.common.validation.InstantRange;
 import com.fa26se088.filmlink.entity.machine.enums.MachineIncidentCause;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -18,5 +19,6 @@ import java.time.Instant;
 public record ReportMachineIncidentRequest(
     @NotNull(message = "Nguyên nhân sự cố không được để trống") MachineIncidentCause cause,
     @Size(max = 500, message = "Mô tả sự cố tối đa 500 ký tự") String description,
-    @NotNull(message = "Thời điểm bắt đầu sự cố không được để trống") Instant unavailableFrom,
-    Instant expectedAvailableAt) {}
+    @NotNull(message = "Thời điểm bắt đầu sự cố không được để trống") @InstantRange
+        Instant unavailableFrom,
+    @InstantRange Instant expectedAvailableAt) {}

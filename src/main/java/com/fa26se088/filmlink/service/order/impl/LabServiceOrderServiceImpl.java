@@ -547,7 +547,7 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     ProcessingStageRecord record = new ProcessingStageRecord();
     record.setServiceOrderId(order.getId());
     record.setStage(request.stage());
-    record.setNote(request.note());
+    record.setNote(blankToNull(request.note()));
     record.setRecordedByAccountId(ownerAccountId);
     record.setRecordedAt(clock.instant());
     processingStageRecordRepository.save(record);
@@ -780,7 +780,9 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
                   photo.getSize()));
         } catch (IOException ex) {
           throw new BusinessException(
-              ErrorCode.VALIDATION_ERROR, "Không đọc được file ảnh bằng chứng gửi lên.");
+              ErrorCode.VALIDATION_ERROR,
+              "Không đọc được file ảnh bằng chứng gửi lên.",
+              Map.of("field", "photos"));
         }
       }
     } catch (RuntimeException ex) {
@@ -1402,6 +1404,10 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
             + String.join("; ", problems)
             + ".",
         properties);
+  }
+
+  private static String blankToNull(String value) {
+    return value == null || value.isBlank() ? null : value.strip();
   }
 
   private static String joinIds(Set<Long> ids) {

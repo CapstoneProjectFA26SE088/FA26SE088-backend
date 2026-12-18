@@ -14,13 +14,13 @@ import com.fa26se088.filmlink.repository.community.CommentRepository;
 import com.fa26se088.filmlink.repository.community.PhotoFeedPostRepository;
 import com.fa26se088.filmlink.service.community.CommentService;
 import com.fa26se088.filmlink.service.community.impl.CommunityProfileReader.AuthorProfile;
+import com.fa26se088.filmlink.utils.PageableUtils;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,7 +45,7 @@ public class CommentServiceImpl implements CommentService {
         commentRepository.findByPost(
             postId,
             ContentStatus.VISIBLE,
-            PageRequest.of(pageable.getPageNumber(), pageable.getPageSize()));
+            PageableUtils.unsorted(pageable));
     Map<Long, AuthorProfile> authors =
         profileReader.findAuthors(
             page.getContent().stream()

@@ -1,5 +1,6 @@
 package com.fa26se088.filmlink.exception;
 
+import java.util.List;
 import java.util.Map;
 import lombok.Getter;
 
@@ -24,5 +25,13 @@ public class BusinessException extends RuntimeException {
     super(message);
     this.errorCode = errorCode;
     this.properties = Map.copyOf(properties);
+  }
+
+  /** Lỗi của một trường cụ thể; {@code field} là đường dẫn JSON, ví dụ {@code rolls[2].note}. */
+  public static BusinessException ofField(ErrorCode errorCode, String field, String message) {
+    return new BusinessException(
+        errorCode,
+        message,
+        Map.of("errors", List.of(new GlobalExceptionHandler.FieldViolation(field, message))));
   }
 }

@@ -454,7 +454,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
   /** Kiểm toàn bộ rule của UC20 và tính giá; không ghi DB. Dùng chung cho báo giá và tạo đơn. */
   private Pricing price(CreateServiceOrderRequest request, Instant now) {
     validateUnsupportedOptions(request);
-    validateHandoverDetails(request);
+    validateHandoverDetails(request, now);
     validateFilmStockChoice(request.rolls());
 
     OrderingFilmLabResponse lab = filmLabService.getLabForOrdering(request.filmLabId());
@@ -654,9 +654,10 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
   /**
    * UC20: PICKUP bắt buộc địa chỉ, quận, tỉnh, số điện thoại, khung giờ lấy ({@code
    * ck_service_orders_customer_address}); có khung giờ thì {@code end > start} ({@code
-   * ck_service_orders_pickup_window}). Lỗi định dạng / thiếu trường → 400.
+   * ck_service_orders_pickup_window}) và chưa qua. Lỗi định dạng / thiếu trường → 400.
    */
-  private static void validateHandoverDetails(CreateServiceOrderRequest request) {
+  private static void validateHandoverDetails(
+      CreateServiceOrderRequest request, Instant now) {
     if (request.filmHandoverMethod() != FilmHandoverMethod.PICKUP) {
       return;
     }
@@ -686,6 +687,8 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
       violations.add(
           new FieldViolation(
               "pickupWindowEndAt", "Giờ kết thúc khung lấy phim phải sau giờ bắt đầu."));
+    } else if (request.pickupWindowEndAt() != null && !request.pickupWindowEndAt().isAfter(now)) {
+      violations.add(new FieldViolation("pickupWindowEndAt", "Khung giờ lấy phim đã qua."));
     }
     if (!violations.isEmpty()) {
       throw new BusinessException(

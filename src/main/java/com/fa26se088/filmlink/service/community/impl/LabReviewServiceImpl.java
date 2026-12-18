@@ -35,6 +35,7 @@ import com.fa26se088.filmlink.service.lab.FilmLabService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
+import com.fa26se088.filmlink.utils.PageableUtils;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Clock;
@@ -50,7 +51,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -209,7 +209,8 @@ public class LabReviewServiceImpl implements LabReviewService {
   @Override
   @Transactional(readOnly = true)
   public PageResponse<LabReviewResponse> getMyReviews(Long accountId, Pageable pageable) {
-    return toPage(labReviewRepository.findByAuthor(accountId, unsorted(pageable)), false);
+    return toPage(
+        labReviewRepository.findByAuthor(accountId, PageableUtils.unsorted(pageable)), false);
   }
 
   @Override
@@ -225,7 +226,7 @@ public class LabReviewServiceImpl implements LabReviewService {
             filmLabId,
             ContentStatus.VISIBLE,
             rating == null ? null : rating.shortValue(),
-            unsorted(pageable)),
+            PageableUtils.unsorted(pageable)),
         true);
   }
 
@@ -260,7 +261,9 @@ public class LabReviewServiceImpl implements LabReviewService {
       Long ownerAccountId, Boolean replied, Pageable pageable) {
     FilmLab lab = labAccessService.requireOwnedLab(ownerAccountId);
     return toPage(
-        labReviewRepository.findForLabOwner(lab.getId(), replied, unsorted(pageable)), false);
+        labReviewRepository.findForLabOwner(
+            lab.getId(), replied, PageableUtils.unsorted(pageable)),
+        false);
   }
 
   /**
@@ -464,11 +467,6 @@ public class LabReviewServiceImpl implements LabReviewService {
                   review.getCreatedAt().plus(editWindow));
             })
         .toList();
-  }
-
-  /** CR-02: thứ tự do câu truy vấn quyết định, bỏ qua {@code sort} của client. */
-  private static Pageable unsorted(Pageable pageable) {
-    return PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
   }
 
   private static BusinessException alreadyExists() {

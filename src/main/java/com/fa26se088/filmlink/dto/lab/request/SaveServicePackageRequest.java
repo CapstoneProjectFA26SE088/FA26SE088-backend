@@ -27,5 +27,5 @@ public record SaveServicePackageRequest(
     @NotNull @Min(1) @Max(50_000_000) Long priceVnd,
     @NotNull @Min(1) @Max(60) Short turnaroundDays,
     @NotNull Boolean pushPullAvailable,
-    @Min(1) Long pushPullSurchargePerStopVnd,
-    List<@NotNull @Valid ServicePackageScanOptionRequest> scanOptions) {}
+    @Min(1) @Max(50_000_000) Long pushPullSurchargePerStopVnd,
+    @Size(max = 20) List<@NotNull @Valid ServicePackageScanOptionRequest> scanOptions) {}

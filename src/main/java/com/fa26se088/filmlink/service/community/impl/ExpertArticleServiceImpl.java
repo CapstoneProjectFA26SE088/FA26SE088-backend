@@ -18,12 +18,12 @@ import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.community.ExpertArticleService;
 import com.fa26se088.filmlink.service.community.event.ExpertArticleKnowledgeBaseChangedEvent;
 import com.fa26se088.filmlink.service.community.event.ExpertArticleKnowledgeBaseChangedEvent.Action;
+import com.fa26se088.filmlink.utils.PageableUtils;
 import java.time.Clock;
 import java.util.Locale;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -37,6 +37,9 @@ public class ExpertArticleServiceImpl implements ExpertArticleService {
 
   /** UC42: độ dài tối thiểu sau khi bỏ khoảng trắng ({@code ck_expert_articles_content}). */
   static final int MIN_CONTENT_LENGTH = 100;
+
+  /** HD-02: tiêu đề bài tối đa 200 ký tự nên từ khoá dài hơn không bao giờ khớp. */
+  static final int MAX_QUERY_LENGTH = 200;
 
   private final ExpertArticleRepository articleRepository;
   private final ExpertArticleResponseAssembler responseAssembler;
@@ -128,7 +131,7 @@ public class ExpertArticleServiceImpl implements ExpertArticleService {
   public PageResponse<ExpertArticleResponse> getMyArticles(
       AuthenticatedAccount account, Pageable pageable) {
     return responseAssembler.toPage(
-        articleRepository.findByAuthor(account.id(), unsorted(pageable)), account);
+        articleRepository.findByAuthor(account.id(), PageableUtils.unsorted(pageable)), account);
   }
 
   @Override
@@ -140,7 +143,10 @@ public class ExpertArticleServiceImpl implements ExpertArticleService {
       Pageable pageable) {
     return responseAssembler.toPage(
         articleRepository.search(
-            ExpertArticleStatus.PUBLISHED, category, titlePattern(query), unsorted(pageable)),
+            ExpertArticleStatus.PUBLISHED,
+            category,
+            titlePattern(query),
+            PageableUtils.unsorted(pageable)),
         viewer);
   }
 
@@ -196,6 +202,10 @@ public class ExpertArticleServiceImpl implements ExpertArticleService {
     if (query == null || query.isBlank()) {
       return "%";
     }
+    if (query.length() > MAX_QUERY_LENGTH || query.indexOf('\0') >= 0) {
+      throw CommunityErrors.field(
+          "q", "Từ khoá tối đa " + MAX_QUERY_LENGTH + " ký tự và không có ký tự đặc biệt ẩn.");
+    }
     String escaped =
         query
             .strip()
@@ -204,11 +214,6 @@ public class ExpertArticleServiceImpl implements ExpertArticleService {
             .replace("%", "!%")
             .replace("_", "!_");
     return "%" + escaped + "%";
-  }
-
-  /** CR-02: thứ tự do câu truy vấn quyết định, bỏ qua {@code sort} của client. */
-  private static Pageable unsorted(Pageable pageable) {
-    return PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
   }
 
   private static BusinessException articleNotFound() {

@@ -34,6 +34,7 @@ import com.fa26se088.filmlink.service.ai.negative.NegativeDetector.Detection;
 import com.fa26se088.filmlink.service.ai.negative.NegativeDetector.Verdict;
 import com.fa26se088.filmlink.service.ai.negative.NegativeInverter;
 import com.fa26se088.filmlink.service.archive.ArchiveService;
+import com.fa26se088.filmlink.utils.PageableUtils;
 import jakarta.annotation.PreDestroy;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
@@ -56,7 +57,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -325,7 +325,7 @@ public class NegativeConversionServiceImpl implements NegativeConversionService 
   @Override
   @Transactional(readOnly = true)
   public PageResponse<NegativeConversionResponse> listSaved(Long accountId, Pageable pageable) {
-    Pageable page = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
+    Pageable page = PageableUtils.unsorted(pageable);
     return PageResponse.from(
         conversionRepository.findByAccountIdAndSavedAtIsNotNullOrderByCreatedAtDescIdDesc(
             accountId, page),

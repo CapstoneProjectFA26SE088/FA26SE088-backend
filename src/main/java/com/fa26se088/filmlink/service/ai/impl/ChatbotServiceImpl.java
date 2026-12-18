@@ -28,6 +28,7 @@ import com.fa26se088.filmlink.repository.ai.KnowledgeBaseChunkRepository;
 import com.fa26se088.filmlink.repository.ai.KnowledgeBaseChunkRepository.RetrievedChunk;
 import com.fa26se088.filmlink.service.ai.ChatbotService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
+import com.fa26se088.filmlink.utils.PageableUtils;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -156,7 +157,7 @@ public class ChatbotServiceImpl implements ChatbotService {
   public PageResponse<ChatbotMessageResponse> getMessages(
       Long accountId, Long sessionId, Pageable pageable) {
     ChatbotSession session = findOwnSession(accountId, sessionId);
-    Pageable page = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
+    Pageable page = PageableUtils.unsorted(pageable);
     return PageResponse.from(
         chatbotMessageRepository.findByChatbotSessionIdOrderByCreatedAtAscIdAsc(session.getId(), page),
         chatbotMapper::toResponse);
@@ -417,8 +418,8 @@ public class ChatbotServiceImpl implements ChatbotService {
     String question = raw == null ? "" : raw.strip();
     int length = question.codePointCount(0, question.length());
     if (length < 5 || length > 1_000) {
-      throw new BusinessException(
-          ErrorCode.VALIDATION_ERROR, "Câu hỏi phải dài từ 5 đến 1000 ký tự.");
+      throw BusinessException.ofField(
+          ErrorCode.VALIDATION_ERROR, "question", "Câu hỏi phải dài từ 5 đến 1000 ký tự.");
     }
     return question;
   }

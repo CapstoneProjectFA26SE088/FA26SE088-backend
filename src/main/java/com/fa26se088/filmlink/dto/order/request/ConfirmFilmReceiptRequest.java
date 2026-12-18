@@ -2,6 +2,7 @@ package com.fa26se088.filmlink.dto.order.request;
 
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import java.util.List;
 
@@ -15,6 +16,13 @@ import java.util.List;
  *     hoặc rỗng = không thêm
  */
 public record ConfirmFilmReceiptRequest(
-    @NotEmpty(message = "Cần kết quả đếm của từng cuộn.") List<@Valid FilmRollReceiptRequest> rolls,
+    @NotEmpty(message = "Cần kết quả đếm của từng cuộn.")
+        @Size(max = 25, message = "Một đơn tối đa 25 cuộn.")
+        List<
+                @NotNull(message = "Kết quả đếm của cuộn không được rỗng.") @Valid
+                FilmRollReceiptRequest>
+            rolls,
     @Size(max = 500, message = "Ghi chú tối đa 500 ký tự.") String note,
-    List<@Valid AddedFilmRollRequest> addedRolls) {}
+    @Size(max = 25, message = "Một đơn tối đa 25 cuộn.")
+        List<@NotNull(message = "Cuộn thêm không được rỗng.") @Valid AddedFilmRollRequest>
+            addedRolls) {}

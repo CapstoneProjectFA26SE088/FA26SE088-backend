@@ -2,7 +2,9 @@ package com.fa26se088.filmlink.exception;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.List;
 import java.util.Map;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.ProblemDetail;
@@ -11,6 +13,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.context.request.ServletWebRequest;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
 
 class GlobalExceptionHandlerTest {
 
@@ -51,6 +54,35 @@ class GlobalExceptionHandlerTest {
     assertThat(response.getStatusCode().value()).isEqualTo(413);
     assertThat(((ProblemDetail) response.getBody()).getProperties())
         .containsEntry("errorCode", "STORAGE_FILE_TOO_LARGE");
+  }
+
+  /** HD-02: service chỉ gửi property {@code field} thì handler bổ sung {@code errors[]}. */
+  @Test
+  @DisplayName("HD-02 VALIDATION_ERROR chỉ có property field -> vẫn có errors[].field")
+  void validationErrorWithFieldPropertyGetsErrors() {
+    ProblemDetail problem =
+        handler.handleBusinessException(
+            new BusinessException(
+                ErrorCode.VALIDATION_ERROR, "Cần 1–10 ảnh.", Map.of("field", "photos", "max", 10)));
+
+    assertThat(problem.getProperties())
+        .containsEntry("field", "photos")
+        .containsEntry("max", 10)
+        .containsEntry(
+            "errors",
+            List.of(new GlobalExceptionHandler.FieldViolation("photos", "Cần 1–10 ảnh.")));
+  }
+
+  /** HD-02: request không phải multipart gửi vào endpoint nhận file là lỗi của client. */
+  @Test
+  @DisplayName("HD-02 request multipart hỏng -> 400 VALIDATION_ERROR, không phải 500")
+  void multipartExceptionBecomes400() {
+    ProblemDetail problem =
+        handler.handleMultipartException(new MultipartException("no boundary"));
+
+    assertThat(problem.getStatus()).isEqualTo(400);
+    assertThat(problem.getProperties()).containsEntry("errorCode", "VALIDATION_ERROR");
+    assertThat(problem.getDetail()).doesNotContain("boundary");
   }
 
   /** Optimistic lock không được service tự bắt: 409 mã chung, không gắn với domain masterdata. */
