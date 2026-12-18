@@ -12,6 +12,7 @@ import com.fa26se088.filmlink.dto.lab.response.OrderingFilmLabResponse;
 import com.fa26se088.filmlink.dto.lab.response.PrintPriceTierResponse;
 import com.fa26se088.filmlink.dto.lab.response.ServicePackageResponse;
 import com.fa26se088.filmlink.dto.lab.response.ServicePackageScanOptionResponse;
+import com.fa26se088.filmlink.dto.machine.ExpressAvailability;
 import com.fa26se088.filmlink.dto.machine.RollGroup;
 import com.fa26se088.filmlink.dto.machine.response.OrderScheduleChangeResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.FilmFormatResponse;
@@ -242,7 +243,8 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
    * UC20: cùng các rule như khi tạo đơn (xem {@link #create}), không ghi DB. Giá theo Report 4
    * §3.5; {@code expectedReturnAt} tính từ thời điểm báo giá. BR-63: kèm các dòng in và {@code
    * printSubtotalVnd}; {@code subtotalVnd} vẫn chỉ là tiền cuộn. N-05: mỗi cuộn kèm {@code film};
-   * cross-process chỉ cảnh báo, không chặn.
+   * cross-process chỉ cảnh báo, không chặn. BR-61, UH-54: hạng EXPRESS bị chặn như khi tạo đơn (lab
+   * không nhận Express, hết suất); chỉ kiểm, không giữ suất.
    */
   @Override
   @Transactional(readOnly = true)
@@ -265,9 +267,11 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
                         roll.scanOptionPriceVnd(),
                         roll.pushPullSurchargeVnd(),
                         roll.rollPriceVnd(),
+                        roll.expressSurchargeVnd(),
                         films.get(roll.sequence() - 1)))
             .toList();
     return new ServiceOrderQuoteResponse(
+        request.serviceTier(),
         rolls,
         pricing.subtotalVnd(),
         pricing.expressSurchargeVnd(),
@@ -305,12 +309,17 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
    *       ORDER_FILM_PROCESS_INCOMPATIBLE}. Cuộn cross-process khác phải có {@code
    *       crossProcessConfirmed = true}, nếu không 422 {@code ORDER_CROSS_PROCESS_UNCONFIRMED}; các
    *       cuộn đã xác nhận được ghi vào audit ({@code crossProcessConfirmedRolls}) làm bằng chứng.
-   *   <li>BR-09: COD không đi với SELF_DROP_OFF; giai đoạn này COD, EXPRESS, PARCEL_SHIPPING đều bị
+   *   <li>BR-09: COD không đi với SELF_DROP_OFF; giai đoạn này COD, PARCEL_SHIPPING đều bị
    *       từ chối 422 "chưa hỗ trợ". PICKUP bắt buộc địa chỉ, quận, tỉnh, số điện thoại và khung giờ
    *       lấy {@code start < end} (400); phí giao phim = 0.
+   *   <li>BR-61, BR-63, UH-54: EXPRESS ở lab có phụ phí 0% → 422 {@code
+   *       ORDER_EXPRESS_NOT_OFFERED}; hết suất Express trong khoảng ngày cam kết → 409 {@code
+   *       ORDER_EXPRESS_FULL}. Phụ phí từng cuộn chụp vào {@code film_rolls.express_surcharge_vnd};
+   *       dòng in không chịu phụ phí. {@code expected_return_at} = now + số ngày làm việc cam kết.
    *   <li>Report 4 §3.5: giá cuộn chụp vào {@code film_rolls}; BR-63: giá in chụp vào {@code
    *       order_print_lines} ({@code film_roll_id} = cuộn theo {@code rollSequence}, hoặc {@code
-   *       null} khi in cả đơn); {@code estimated_total_vnd} = Σ giá cuộn + Σ tiền in. BR-60: {@code expected_return_at} = now + số ngày trả lớn nhất trong các gói.
+   *       null} khi in cả đơn); {@code estimated_total_vnd} = Σ giá cuộn + Σ phụ phí
+   *       Express + Σ tiền in. BR-60 (STANDARD): {@code expected_return_at} = now + số ngày trả lớn nhất trong các gói.
    *   <li>BR-17: ONLINE → {@code AWAITING_PAYMENT}; PAY_AT_LAB → {@code AWAITING_LAB_CONFIRMATION},
    *       {@code lab_response_due_at = now + LAB_RESPONSE_LIMIT_HOURS}, báo chủ lab.
    *   <li>BR-32: ghi audit log.
@@ -463,6 +472,15 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
           ErrorCode.ORDER_LAB_NOT_ACCEPTING, "Film Lab hiện không nhận đơn mới.");
     }
 
+    boolean express = request.serviceTier() == ServiceTier.EXPRESS;
+    if (express && lab.expressSurchargePercent() <= 0) {
+      throw rollError(
+          ErrorCode.ORDER_EXPRESS_NOT_OFFERED,
+          "serviceTier",
+          "Film Lab này không nhận hạng Express.");
+    }
+    int expressPercent = express ? lab.expressSurchargePercent() : 0;
+
     Set<Long> packageIds = new LinkedHashSet<>();
     request.rolls().forEach(roll -> packageIds.add(roll.servicePackageId()));
     Map<Long, ServicePackageResponse> packages =
@@ -508,13 +526,17 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
       PricedRoll pricedRoll =
           new PricedRoll(
               i + 1, roll, servicePackage, scanOption, stops, unitPrice, scanPrice,
-              pushPullSurcharge);
+              pushPullSurcharge,
+              expressSurcharge(expressPercent, unitPrice + scanPrice + pushPullSurcharge));
       priced.add(pricedRoll);
       subtotal += pricedRoll.rollPriceVnd();
       maxTurnaroundDays = Math.max(maxTurnaroundDays, servicePackage.turnaroundDays());
     }
     requireLabSupportsOrderMachines(lab.id(), priced);
-    Instant expectedReturnAt = now.plus(Duration.ofDays(maxTurnaroundDays));
+    Instant expectedReturnAt =
+        express
+            ? requireExpressSlot(lab.id(), priced, now)
+            : now.plus(Duration.ofDays(maxTurnaroundDays));
     List<PricedPrintLine> printLines =
         pricePrintLines(lab.id(), request.printLines(), request.rolls().size());
     long printSubtotal = printLines.stream().mapToLong(PricedPrintLine::amountVnd).sum();
@@ -634,11 +656,60 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
             });
   }
 
-  /** Giai đoạn này chỉ STANDARD, SELF_DROP_OFF / PICKUP, ONLINE / PAY_AT_LAB (SPEC-01 T-04). */
-  private static void validateUnsupportedOptions(CreateServiceOrderRequest request) {
-    if (request.serviceTier() == ServiceTier.EXPRESS) {
-      throw notSupported("serviceTier", "Hạng Express chưa được hỗ trợ.");
+  /** BR-63: {@code percent}% giá trị dịch vụ của một cuộn, làm tròn nửa lên tới đồng. */
+  static long expressSurcharge(int percent, long serviceValueVnd) {
+    return (percent * serviceValueVnd + 50) / 100;
+  }
+
+  /**
+   * BR-61, UH-54: lab phải còn suất Express cho mọi cuộn trong khoảng ngày cam kết, hỏi engine của
+   * UC69 qua {@link CapacitySchedulingService#checkExpressAvailability} (không giữ suất). Nhóm cuộn
+   * và số kiểu trung bình tính như khi lab xếp lịch.
+   *
+   * @return hạn cam kết Express, dùng làm {@code expectedReturnAt}
+   */
+  private Instant requireExpressSlot(Long filmLabId, List<PricedRoll> rolls, Instant now) {
+    Map<List<Long>, List<PricedRoll>> byGroup =
+        rolls.stream()
+            .collect(
+                Collectors.groupingBy(
+                    roll ->
+                        List.of(
+                            roll.servicePackage().filmProcessId(),
+                            roll.servicePackage().filmFormatId()),
+                    LinkedHashMap::new,
+                    Collectors.toList()));
+    List<RollGroup> groups =
+        byGroup.entrySet().stream()
+            .map(
+                entry -> {
+                  List<PricedRoll> group = entry.getValue();
+                  int frames =
+                      group.stream().mapToInt(roll -> roll.request().exposureCount()).sum();
+                  return new RollGroup(
+                      entry.getKey().get(0),
+                      entry.getKey().get(1),
+                      group.size(),
+                      Math.ceilDiv(frames, group.size()));
+                })
+            .toList();
+    ExpressAvailability availability =
+        capacitySchedulingService.checkExpressAvailability(filmLabId, now, groups);
+    if (!availability.available()) {
+      String message =
+          "Film Lab đã hết suất Express trong khoảng ngày cam kết. Hãy chọn hạng Standard.";
+      Map<String, Object> properties = new LinkedHashMap<>();
+      properties.put(ERRORS, List.of(new FieldViolation("serviceTier", message)));
+      if (availability.availableFrom() != null) {
+        properties.put("expressAvailableFrom", availability.availableFrom());
+      }
+      throw new BusinessException(ErrorCode.ORDER_EXPRESS_FULL, message, properties);
     }
+    return availability.commitmentAt();
+  }
+
+  /** Giai đoạn này chỉ SELF_DROP_OFF / PICKUP, ONLINE / PAY_AT_LAB (SPEC-01 T-04). */
+  private static void validateUnsupportedOptions(CreateServiceOrderRequest request) {
     if (request.filmHandoverMethod() == FilmHandoverMethod.PARCEL_SHIPPING) {
       throw notSupported("filmHandoverMethod", "Gửi phim liên tỉnh chưa được hỗ trợ.");
     }
@@ -851,7 +922,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     roll.setUnitPriceVnd(priced.unitPriceVnd());
     roll.setScanOptionPriceVnd(priced.scanOptionPriceVnd());
     roll.setPushPullSurchargeVnd(priced.pushPullSurchargeVnd());
-    roll.setExpressSurchargeVnd(0L);
+    roll.setExpressSurchargeVnd(priced.expressSurchargeVnd());
     roll.setStatus(FilmRollStatus.DECLARED);
     return roll;
   }
@@ -2069,8 +2140,10 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
       short pushPullStops,
       long unitPriceVnd,
       long scanOptionPriceVnd,
-      long pushPullSurchargeVnd) {
+      long pushPullSurchargeVnd,
+      long expressSurchargeVnd) {
 
+    /** Giá trị dịch vụ của cuộn, chưa gồm phụ phí Express (BR-63). */
     long rollPriceVnd() {
       return unitPriceVnd + scanOptionPriceVnd + pushPullSurchargeVnd;
     }
@@ -2086,7 +2159,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
   }
 
   /**
-   * Giá cả đơn. Giai đoạn này phụ phí Express và phí giao phim luôn 0. {@code subtotalVnd} là tiền
+   * Giá cả đơn. Giai đoạn này phí giao phim luôn 0. {@code subtotalVnd} là tiền
    * cuộn; {@code printSubtotalVnd} là tiền in (BR-63).
    */
   private record Pricing(
@@ -2097,8 +2170,9 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
       List<PricedPrintLine> printLines,
       long printSubtotalVnd) {
 
+    /** BR-63: tổng phụ phí Express các cuộn; dòng in không chịu phụ phí. */
     long expressSurchargeVnd() {
-      return 0;
+      return rolls.stream().mapToLong(PricedRoll::expressSurchargeVnd).sum();
     }
 
     long deliveryFeeVnd() {

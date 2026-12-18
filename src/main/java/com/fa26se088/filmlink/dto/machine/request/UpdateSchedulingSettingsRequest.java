@@ -12,6 +12,8 @@ import jakarta.validation.constraints.NotNull;
  *     {@code null} = không giới hạn)
  * @param expressCommitmentWorkingDays số ngày làm việc cam kết cho đơn Express (1 hoặc 2 ngày,
  *     {@code null} = dùng mặc định của sàn)
+ * @param expressSurchargePercent BR-63: phụ phí Express, % giá trị dịch vụ tráng/scan (0–100, 0 =
+ *     lab không nhận Express); {@code null} hoặc không gửi = giữ giá trị hiện tại
  */
 public record UpdateSchedulingSettingsRequest(
     @NotNull(message = "Thời gian đệm QC không được để trống")
@@ -23,4 +25,7 @@ public record UpdateSchedulingSettingsRequest(
         Short expressDailyCapPercent,
     @Min(value = 1, message = "Số ngày làm việc cam kết Express chỉ được đặt là 1 hoặc 2 ngày")
         @Max(value = 2, message = "Số ngày làm việc cam kết Express chỉ được đặt là 1 hoặc 2 ngày")
-        Short expressCommitmentWorkingDays) {}
+        Short expressCommitmentWorkingDays,
+    @Min(value = 0, message = "Phụ phí Express phải từ 0 đến 100%")
+        @Max(value = 100, message = "Phụ phí Express phải từ 0 đến 100%")
+        Short expressSurchargePercent) {}

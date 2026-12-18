@@ -81,7 +81,14 @@ public class ServiceOrderController {
   @Operation(
       summary = "Báo giá từng cuộn, dòng in, tổng tạm tính và ngày dự kiến trả; không ghi DB",
       description =
-          "printLines (tuỳ chọn, tối đa 20): mỗi dòng printSizeId, quantity 1..500,"
+          "serviceTier EXPRESS (BR-61, BR-63): phụ phí mỗi cuộn = % của lab × (giá gói + scan +"
+              + " push/pull), làm tròn nửa lên; giả định: dòng in KHÔNG chịu phụ phí Express."
+              + " expectedReturnAt = thời điểm gửi + số ngày làm việc cam kết của lab. Lab không nhận"
+              + " Express → 422 ORDER_EXPRESS_NOT_OFFERED; hết suất trong khoảng cam kết → 409"
+              + " ORDER_EXPRESS_FULL kèm expressAvailableFrom (yyyy-MM-dd, có thể không có):"
+              + " ngày xử lý cuối dự kiến của giỏ nếu vẫn đặt bây giờ, dùng để báo lịch Express kín"
+              + " tới khoảng ngày nào. Không giữ suất trước. "
+              + "printLines (tuỳ chọn, tối đa 20): mỗi dòng printSizeId, quantity 1..500,"
               + " rollSequence (1-based theo thứ tự rolls; null = in cả đơn). Đơn giá in = bậc có"
               + " minQuantity lớn nhất ≤ quantity trong bảng giá in của lab (BR-63); amount ="
               + " quantity × đơn giá. rollSequence vượt số cuộn → 400; khổ không ACTIVE hoặc lab"
@@ -103,7 +110,14 @@ public class ServiceOrderController {
   @Operation(
       summary = "Tạo đơn (201); gửi lại cùng idempotencyKey thì trả đơn đã có (200)",
       description =
-          "ONLINE → AWAITING_PAYMENT kèm link thanh toán VNPay trong trường payment; PAY_AT_LAB →"
+          "serviceTier EXPRESS (BR-61, BR-63): phụ phí mỗi cuộn = % của lab × (giá gói + scan +"
+              + " push/pull), làm tròn nửa lên; giả định: dòng in KHÔNG chịu phụ phí Express."
+              + " expectedReturnAt = thời điểm gửi + số ngày làm việc cam kết của lab. Lab không nhận"
+              + " Express → 422 ORDER_EXPRESS_NOT_OFFERED; hết suất trong khoảng cam kết → 409"
+              + " ORDER_EXPRESS_FULL kèm expressAvailableFrom (yyyy-MM-dd, có thể không có):"
+              + " ngày xử lý cuối dự kiến của giỏ nếu vẫn đặt bây giờ, dùng để báo lịch Express kín"
+              + " tới khoảng ngày nào. Không giữ suất trước. "
+              + "ONLINE → AWAITING_PAYMENT kèm link thanh toán VNPay trong trường payment; PAY_AT_LAB →"
               + " AWAITING_LAB_CONFIRMATION (payment = null). "
               + "printLines (tuỳ chọn, tối đa 20): mỗi dòng printSizeId, quantity 1..500,"
               + " rollSequence (1-based theo thứ tự rolls; null = in cả đơn). Đơn giá in = bậc có"

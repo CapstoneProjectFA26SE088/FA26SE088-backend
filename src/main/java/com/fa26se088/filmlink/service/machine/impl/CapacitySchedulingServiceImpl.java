@@ -3,6 +3,7 @@ package com.fa26se088.filmlink.service.machine.impl;
 import com.fa26se088.filmlink.dto.machine.CapacityProposal;
 import com.fa26se088.filmlink.dto.machine.CapacityRequest;
 import com.fa26se088.filmlink.dto.machine.DayAllocation;
+import com.fa26se088.filmlink.dto.machine.ExpressAvailability;
 import com.fa26se088.filmlink.dto.machine.RollGroup;
 import com.fa26se088.filmlink.entity.BaseEntity;
 import com.fa26se088.filmlink.entity.lab.FilmLab;
@@ -29,6 +30,7 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -57,6 +59,9 @@ public class CapacitySchedulingServiceImpl implements CapacitySchedulingService 
   private static final Duration FALLBACK_TURNAROUND = Duration.ofDays(5);
   private static final int DEFAULT_STANDARD_TURNAROUND_DAYS = 5;
   private static final int DEFAULT_EXPRESS_COMMITMENT_DAYS = 2;
+
+  /** Đơn chưa tồn tại (đang báo giá): id identity bắt đầu từ 1 nên 0 không trùng đơn nào. */
+  private static final long UNSAVED_ORDER_ID = 0L;
 
   private static final String SQL_ACTIVE_INCIDENTS =
       """
@@ -275,6 +280,32 @@ public class CapacitySchedulingServiceImpl implements CapacitySchedulingService 
       }
     }
     return Optional.empty();
+  }
+
+  /**
+   * BR-61, UH-54: chạy đúng {@link #propose} của UC69 với hạng EXPRESS rồi so ngày xử lý cuối cùng
+   * với ngày cam kết (cùng giờ Việt Nam). So theo ngày xử lý, không theo {@code promisedReturnAt}:
+   * thời gian đệm QC của lab không làm mất suất.
+   */
+  @Override
+  @Transactional(readOnly = true)
+  public ExpressAvailability checkExpressAvailability(
+      Long filmLabId, Instant from, List<RollGroup> groups) {
+    CapacityProposal proposal =
+        propose(
+            new CapacityRequest(UNSAVED_ORDER_ID, filmLabId, ServiceTier.EXPRESS, from, groups));
+    if (!proposal.feasible()) {
+      return new ExpressAvailability(false, null, null);
+    }
+    LocalDate commitmentDate =
+        proposal.tierCommitmentAt().atZone(CapacitySchedulingEngine.VIETNAM_ZONE).toLocalDate();
+    Optional<LocalDate> lateWorkDate =
+        proposal.allocations().stream()
+            .map(DayAllocation::workDate)
+            .max(Comparator.naturalOrder())
+            .filter(lastWorkDate -> lastWorkDate.isAfter(commitmentDate));
+    return new ExpressAvailability(
+        lateWorkDate.isEmpty(), proposal.tierCommitmentAt(), lateWorkDate.orElse(null));
   }
 
   @Override

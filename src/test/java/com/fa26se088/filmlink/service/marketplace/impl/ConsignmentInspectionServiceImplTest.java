@@ -352,6 +352,8 @@ class ConsignmentInspectionServiceImplTest {
         true,
         (short) 2,
         null,
+        null,
+        (short) 0,
         List.of(),
         List.of(),
         NOW,

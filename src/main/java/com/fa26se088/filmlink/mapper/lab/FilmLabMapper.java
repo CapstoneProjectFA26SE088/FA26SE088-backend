@@ -40,6 +40,8 @@ public class FilmLabMapper {
         lab.isAcceptingOrders(),
         lab.getQcBufferHours(),
         lab.getExpressDailyCapPercent(),
+        lab.getExpressCommitmentWorkingDays(),
+        lab.getExpressSurchargePercent(),
         openingHours.stream().map(this::toOpeningHourResponse).toList(),
         images,
         lab.getCreatedAt(),
@@ -61,7 +63,8 @@ public class FilmLabMapper {
       List<FilmLabOpeningHour> openingHours,
       List<FilmLabImageResponse> images,
       List<PublicServicePackageResponse> packages,
-      List<PrintSizePriceResponse> printPrices) {
+      List<PrintSizePriceResponse> printPrices,
+      int expressCommitmentWorkingDays) {
     return new PublicFilmLabResponse(
         lab.getId(),
         lab.getLabName(),
@@ -74,7 +77,10 @@ public class FilmLabMapper {
         openingHours.stream().map(this::toOpeningHourResponse).toList(),
         images,
         packages,
-        printPrices);
+        printPrices,
+        lab.isExpressOffered(),
+        lab.getExpressSurchargePercent(),
+        expressCommitmentWorkingDays);
   }
 
   /** UC17: một dòng kết quả tìm lab; khoảng cách làm tròn 2 chữ số thập phân. */

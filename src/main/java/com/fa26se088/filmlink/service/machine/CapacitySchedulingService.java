@@ -2,6 +2,7 @@ package com.fa26se088.filmlink.service.machine;
 
 import com.fa26se088.filmlink.dto.machine.CapacityProposal;
 import com.fa26se088.filmlink.dto.machine.CapacityRequest;
+import com.fa26se088.filmlink.dto.machine.ExpressAvailability;
 import com.fa26se088.filmlink.dto.machine.RollGroup;
 import com.fa26se088.filmlink.entity.machine.enums.MachineType;
 import java.time.Instant;
@@ -58,6 +59,18 @@ public interface CapacitySchedulingService {
       Long filmLabId, List<RollGroup> groups) {
     return Optional.empty();
   }
+
+  /**
+   * BR-61, UH-54: lab còn suất Express trong khoảng ngày cam kết cho các nhóm cuộn này không (báo
+   * giá và tạo đơn UC20). Chỉ đọc: không ghi phân bổ, không giữ suất.
+   *
+   * @param filmLabId ID phòng lab
+   * @param from thời điểm bắt đầu tính cam kết (lúc báo giá / tạo đơn)
+   * @param groups các nhóm cuộn phim khách muốn đặt
+   * @return tình trạng suất và hạn cam kết Express
+   */
+  ExpressAvailability checkExpressAvailability(
+      Long filmLabId, Instant from, List<RollGroup> groups);
 
   /**
    * Nhả công suất: xoá toàn bộ {@code order_capacity_allocations} của đơn (đơn bị huỷ). Idempotent:

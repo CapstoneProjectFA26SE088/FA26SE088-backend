@@ -16,6 +16,9 @@ import java.util.List;
  * @param standardTurnaroundDaysMax thời gian trả Standard dài nhất (ngày) trong các gói
  * @param expressCommitmentWorkingDays cam kết Express (ngày làm việc): giá trị riêng của lab, không
  *     có thì mặc định nền tảng {@code EXPRESS_COMMITMENT_WORKING_DAYS}
+ * @param expressAvailable BR-61: lab có nhận hạng Express ({@code expressSurchargePercent > 0}); chưa
+ *     nói còn suất hay không
+ * @param expressSurchargePercent BR-63: phụ phí Express, % giá trị dịch vụ tráng/scan
  * @param averageRating điểm trung bình Lab Review đang hiển thị (1–5, 2 chữ số); {@code null} khi
  *     chưa có review
  * @param reviewCount số Lab Review đang hiển thị
@@ -38,6 +41,8 @@ public record FilmLabComparisonItemResponse(
     Short standardTurnaroundDaysMin,
     Short standardTurnaroundDaysMax,
     Integer expressCommitmentWorkingDays,
+    boolean expressAvailable,
+    Short expressSurchargePercent,
     Double averageRating,
     long reviewCount,
     Double onTimeRate,

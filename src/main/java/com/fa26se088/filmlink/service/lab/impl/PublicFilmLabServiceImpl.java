@@ -161,7 +161,8 @@ public class PublicFilmLabServiceImpl implements PublicFilmLabService {
         filmLabOpeningHourRepository.findByFilmLabIdOrderByDayOfWeek(lab.getId()),
         images,
         packages,
-        printPriceService.getPublicPrintPrices(lab.getId()));
+        printPriceService.getPublicPrintPrices(lab.getId()),
+        expressCommitmentWorkingDays(lab));
   }
 
   /**
@@ -191,9 +192,6 @@ public class PublicFilmLabServiceImpl implements PublicFilmLabService {
       throw labNotFound();
     }
     Map<Long, LabPerformance> performance = labPerformanceReader.read(ids);
-    int expressDefault =
-        systemParameterService.getInteger(SystemParameterKey.EXPRESS_COMMITMENT_WORKING_DAYS);
-
     List<FilmLabComparisonItemResponse> items =
         labs.stream()
             .map(
@@ -214,9 +212,9 @@ public class PublicFilmLabServiceImpl implements PublicFilmLabService {
                       !printPriceService.getPublicPrintPrices(lab.getId()).isEmpty(),
                       labOffers.minTurnaroundDays(),
                       labOffers.maxTurnaroundDays(),
-                      lab.getExpressCommitmentWorkingDays() == null
-                          ? expressDefault
-                          : lab.getExpressCommitmentWorkingDays().intValue(),
+                      expressCommitmentWorkingDays(lab),
+                      lab.isExpressOffered(),
+                      lab.getExpressSurchargePercent(),
                       stats.averageRating(),
                       stats.reviewCount(),
                       stats.onTimeRate(),
@@ -224,6 +222,13 @@ public class PublicFilmLabServiceImpl implements PublicFilmLabService {
                 })
             .toList();
     return new FilmLabComparisonResponse(items);
+  }
+
+  /** BR-61: cam kết Express riêng của lab, không có thì mặc định nền tảng. */
+  private int expressCommitmentWorkingDays(FilmLab lab) {
+    return lab.getExpressCommitmentWorkingDays() == null
+        ? systemParameterService.getInteger(SystemParameterKey.EXPRESS_COMMITMENT_WORKING_DAYS)
+        : lab.getExpressCommitmentWorkingDays();
   }
 
   /**
