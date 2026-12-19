@@ -190,6 +190,8 @@ public enum ErrorCode {
   CONSIGNMENT_LISTING_UNAVAILABLE(HttpStatus.CONFLICT, null),
   CONSIGNMENT_SELF_PURCHASE_FORBIDDEN(HttpStatus.UNPROCESSABLE_CONTENT, null),
   CONSIGNMENT_SALE_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  CONSIGNMENT_OFFER_EXPIRED(HttpStatus.CONFLICT, null),
+  CONSIGNMENT_OFFER_MAX_ROUNDS_EXCEEDED(HttpStatus.CONFLICT, "MSG35"),
 
   // --- community (UC37, UC38, UC39, UC43, UC44) ---
   /** Đơn chưa có đánh giá, hoặc đánh giá không thuộc người gọi (không lộ là có tồn tại). */

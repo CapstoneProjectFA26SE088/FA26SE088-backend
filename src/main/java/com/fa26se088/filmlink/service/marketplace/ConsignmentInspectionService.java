@@ -1,5 +1,6 @@
 package com.fa26se088.filmlink.service.marketplace;
 
+import com.fa26se088.filmlink.dto.marketplace.request.CancelConsignmentRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.CreateConsignmentBookingRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.RecordConditionReportRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.UpdateConsignmentSettingsRequest;
@@ -38,4 +39,14 @@ public interface ConsignmentInspectionService {
       RecordConditionReportRequest request,
       List<MultipartFile> photos,
       AuthenticatedAccount ownerAccount);
+
+  /** Người bán huỷ lịch hẹn ký gửi đang ở trạng thái {@code BOOKED} (UH-43, P-13). */
+  ConsignmentBookingResponse cancelBooking(
+      Long bookingId, CancelConsignmentRequest request, AuthenticatedAccount sellerAccount);
+
+  /**
+   * UH-43, P-13: lịch hẹn {@code BOOKED} quá {@code slot_end_at + CONSIGNMENT_NO_SHOW_HOURS} chuyển
+   * {@code MISSED}, thiết bị sang {@code CANCELLED} ({@code BOOKING_MISSED}). Idempotent.
+   */
+  int markMissedBookings();
 }

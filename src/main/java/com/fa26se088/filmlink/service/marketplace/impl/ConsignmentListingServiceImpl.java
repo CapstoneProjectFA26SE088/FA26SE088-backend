@@ -216,6 +216,7 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
     }
 
     Instant now = clock.instant();
+    requireOfferNotExpired(offer, now);
     offer.setStatus(PriceOfferStatus.ACCEPTED);
     offer.setRespondedAt(now);
     PriceOffer savedOffer = priceOfferRepository.save(offer);
@@ -281,6 +282,13 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
     }
 
     Instant now = clock.instant();
+    requireOfferNotExpired(offer, now);
+    int maxRounds = intParam(SystemParameterKey.PRICE_OFFER_MAX_ROUNDS, MAX_NEGOTIATION_ROUNDS);
+    if (offer.getRoundNumber() > maxRounds) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_OFFER_MAX_ROUNDS_EXCEEDED,
+          "Đã vượt quá số vòng thương lượng giá tối đa (" + maxRounds + " vòng).");
+    }
     int responseHours =
         intParam(SystemParameterKey.PRICE_OFFER_RESPONSE_HOURS, DEFAULT_OFFER_RESPONSE_HOURS);
 
@@ -365,14 +373,17 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
     }
 
     Instant now = clock.instant();
+    requireOfferNotExpired(offer, now);
     offer.setStatus(PriceOfferStatus.REJECTED);
     offer.setRespondedAt(now);
     PriceOffer savedOffer = priceOfferRepository.save(offer);
 
     ConsignmentItemStatus beforeStatus = item.getStatus();
+    int collectionDays =
+        intParam(SystemParameterKey.CONSIGNMENT_COLLECTION_DAYS, COLLECTION_WINDOW_DAYS);
     item.setStatus(ConsignmentItemStatus.AWAITING_COLLECTION);
     item.setClosingReason(ConsignmentClosingReason.NEGOTIATION_FAILED);
-    item.setCollectionDueAt(now.plus(Duration.ofDays(COLLECTION_WINDOW_DAYS)));
+    item.setCollectionDueAt(now.plus(Duration.ofDays(collectionDays)));
     ConsignmentItem savedItem = itemRepository.save(item);
 
     String reasonText = request != null && request.reason() != null ? request.reason().strip() : "";
@@ -429,6 +440,7 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
     }
 
     Instant now = clock.instant();
+    requireOfferNotExpired(offer, now);
     offer.setStatus(PriceOfferStatus.ACCEPTED);
     offer.setRespondedAt(now);
     PriceOffer savedOffer = priceOfferRepository.save(offer);
@@ -487,10 +499,16 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
           ErrorCode.CONSIGNMENT_STATUS_CONFLICT,
           "Đề xuất giá không ở trạng thái cho phép Film Lab phản đề xuất.");
     }
-    if (offer.getRoundNumber() >= MAX_NEGOTIATION_ROUNDS) {
+    Instant now = clock.instant();
+    requireOfferNotExpired(offer, now);
+
+    int maxRounds = intParam(SystemParameterKey.PRICE_OFFER_MAX_ROUNDS, MAX_NEGOTIATION_ROUNDS);
+    if (offer.getRoundNumber() >= maxRounds) {
       throw new BusinessException(
-          ErrorCode.CONSIGNMENT_STATUS_CONFLICT,
-          "Đã đạt tối đa 3 vòng thương lượng giá. Vui lòng chấp nhận hoặc từ chối đề xuất này.");
+          ErrorCode.CONSIGNMENT_OFFER_MAX_ROUNDS_EXCEEDED,
+          "Đã đạt tối đa "
+              + maxRounds
+              + " vòng thương lượng giá. Vui lòng chấp nhận hoặc từ chối đề xuất này.");
     }
 
     short nextRound = (short) (offer.getRoundNumber() + 1);
@@ -501,8 +519,6 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
       throw new BusinessException(
           ErrorCode.CONSIGNMENT_STATUS_CONFLICT, "Lab đã gửi đề xuất cho vòng thương lượng này.");
     }
-
-    Instant now = clock.instant();
     int responseHours =
         intParam(SystemParameterKey.PRICE_OFFER_RESPONSE_HOURS, DEFAULT_OFFER_RESPONSE_HOURS);
 
@@ -577,13 +593,16 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
     }
 
     Instant now = clock.instant();
+    requireOfferNotExpired(offer, now);
     offer.setStatus(PriceOfferStatus.REJECTED);
     offer.setRespondedAt(now);
     PriceOffer savedOffer = priceOfferRepository.save(offer);
 
+    int collectionDays =
+        intParam(SystemParameterKey.CONSIGNMENT_COLLECTION_DAYS, COLLECTION_WINDOW_DAYS);
     item.setStatus(ConsignmentItemStatus.AWAITING_COLLECTION);
     item.setClosingReason(ConsignmentClosingReason.NEGOTIATION_FAILED);
-    item.setCollectionDueAt(now.plus(Duration.ofDays(COLLECTION_WINDOW_DAYS)));
+    item.setCollectionDueAt(now.plus(Duration.ofDays(collectionDays)));
     ConsignmentItem savedItem = itemRepository.save(item);
 
     String reasonText = request != null && request.reason() != null ? request.reason().strip() : "";
@@ -681,6 +700,81 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
   private static boolean isNegotiableItemStatus(ConsignmentItemStatus status) {
     return status == ConsignmentItemStatus.AWAITING_SELLER_CONFIRMATION
         || status == ConsignmentItemStatus.NEGOTIATING;
+  }
+
+  private static void requireOfferNotExpired(PriceOffer offer, Instant now) {
+    if (offer.getResponseDueAt() != null && !offer.getResponseDueAt().isAfter(now)) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_OFFER_EXPIRED,
+          "Đề xuất giá đã quá hạn phản hồi và không thể thao tác thêm.");
+    }
+  }
+
+  /**
+   * UC47, UH-45: các đề xuất giá {@code PENDING} quá hạn {@code response_due_at} (72 giờ) chuyển
+   * sang {@code EXPIRED}, thiết bị sang {@code AWAITING_COLLECTION} ({@code EXPIRED_NO_RESPONSE}).
+   */
+  @Override
+  @Transactional
+  public int expireOverdueOffers() {
+    Instant now = clock.instant();
+    int collectionDays =
+        intParam(SystemParameterKey.CONSIGNMENT_COLLECTION_DAYS, COLLECTION_WINDOW_DAYS);
+    List<PriceOffer> overdue =
+        priceOfferRepository.findOverduePendingForUpdate(PriceOfferStatus.PENDING, now);
+    int expiredCount = 0;
+    for (PriceOffer offer : overdue) {
+      offer.setStatus(PriceOfferStatus.EXPIRED);
+      offer.setRespondedAt(now);
+      priceOfferRepository.save(offer);
+      expiredCount++;
+
+      ConsignmentItem item =
+          itemRepository.findByIdWithBooking(offer.getConsignmentItemId()).orElse(null);
+      if (item == null || !isNegotiableItemStatus(item.getStatus())) {
+        continue;
+      }
+
+      ConsignmentItemStatus beforeStatus = item.getStatus();
+      item.setStatus(ConsignmentItemStatus.AWAITING_COLLECTION);
+      item.setClosingReason(ConsignmentClosingReason.EXPIRED_NO_RESPONSE);
+      item.setCollectionDueAt(now.plus(Duration.ofDays(collectionDays)));
+      ConsignmentItem savedItem = itemRepository.save(item);
+
+      auditLogService.recordSuccess(
+          new AuditEntry(
+              AuditAction.CONSIGNMENT_OFFER_EXPIRED,
+              AuditTargetType.PRICE_OFFER,
+              offer.getId(),
+              "Đề xuất giá #" + offer.getId() + " quá hạn phản hồi cho thiết bị #" + item.getId(),
+              Map.of(
+                  "offerStatus", PriceOfferStatus.PENDING.name(),
+                  "itemStatus", beforeStatus.name()),
+              Map.of(
+                  "offerStatus", PriceOfferStatus.EXPIRED.name(),
+                  "itemStatus", savedItem.getStatus().name(),
+                  "closingReason", savedItem.getClosingReason().name())));
+
+      eventPublisher.publishEvent(
+          new NotificationEvent(
+              item.getBooking().getSellerAccountId(),
+              NotificationType.MARKETPLACE,
+              "Đề xuất giá cho " + item.getItemName() + " đã hết hạn",
+              "Đề xuất giá đã quá hạn phản hồi. Thiết bị chuyển sang trạng thái chờ nhận lại tại Lab.",
+              null));
+
+      Long labOwnerId =
+          filmLabService.getLabForOrdering(item.getBooking().getFilmLabId()).ownerAccountId();
+      eventPublisher.publishEvent(
+          new NotificationEvent(
+              labOwnerId,
+              NotificationType.MARKETPLACE,
+              "Đề xuất giá cho " + item.getItemName() + " đã hết hạn",
+              "Đề xuất giá #" + offer.getId() + " quá hạn 72 giờ; thiết bị chuyển sang chờ hoàn trả.",
+              null));
+    }
+    log.info("[ConsignmentListingService] Hết hạn {} đề xuất giá ký gửi quá hạn.", expiredCount);
+    return expiredCount;
   }
 
   /**

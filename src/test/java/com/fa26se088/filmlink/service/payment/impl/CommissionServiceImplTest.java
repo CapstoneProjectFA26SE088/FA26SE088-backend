@@ -1,6 +1,7 @@
 package com.fa26se088.filmlink.service.payment.impl;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -283,5 +284,59 @@ class CommissionServiceImplTest {
     commissionService.recordForClosedOrder(command(104L, "ONLINE", 100_000L));
 
     verify(commissionRepository, never()).save(any());
+  }
+
+  // -------------------------------------------------------------------------
+  // Additional Unit Test Matrix Cases (Func04)
+  // -------------------------------------------------------------------------
+
+  @Test
+  @DisplayName("Func04-UTCID08 recordForClosedOrder boundary serviceValueVnd=0 records 0 VND commission")
+  void recordForClosedOrder_zeroServiceValue_recordsZeroCommission() {
+    when(commissionRepository.existsByServiceOrderIdAndKind(109L, CommissionKind.ORDER))
+        .thenReturn(false);
+    when(systemParameterService.getDecimal(SystemParameterKey.DEFAULT_COMMISSION_RATE))
+        .thenReturn(new BigDecimal("10.00"));
+    when(commissionRepository.save(any(Commission.class))).thenAnswer(i -> i.getArgument(0));
+
+    commissionService.recordForClosedOrder(command(109L, "ONLINE", 0L));
+
+    Commission saved = captureSaved();
+    assertEquals(0L, saved.getBaseAmountVnd());
+    assertEquals(0L, saved.getAmountVnd());
+  }
+
+  @Test
+  @DisplayName("Func04-UTCID09 recordForClosedOrder negative serviceValueVnd clamped to 0 VND")
+  void recordForClosedOrder_negativeServiceValue_clampedToZero() {
+    when(commissionRepository.existsByServiceOrderIdAndKind(110L, CommissionKind.ORDER))
+        .thenReturn(false);
+    when(systemParameterService.getDecimal(SystemParameterKey.DEFAULT_COMMISSION_RATE))
+        .thenReturn(new BigDecimal("10.00"));
+    when(commissionRepository.save(any(Commission.class))).thenAnswer(i -> i.getArgument(0));
+
+    commissionService.recordForClosedOrder(command(110L, "PAY_AT_LAB", -50_000L));
+
+    Commission saved = captureSaved();
+    assertEquals(0L, saved.getBaseAmountVnd());
+    assertEquals(0L, saved.getAmountVnd());
+  }
+
+  @Test
+  @DisplayName("Func04-UTCID10 recordForClosedOrder null DEFAULT_COMMISSION_RATE and null closedAt uses 10% fallback and clock")
+  void recordForClosedOrder_nullDefaultRateAndNullClosedAt_usesFallback() {
+    when(commissionRepository.existsByServiceOrderIdAndKind(111L, CommissionKind.ORDER))
+        .thenReturn(false);
+    when(systemParameterService.getDecimal(SystemParameterKey.DEFAULT_COMMISSION_RATE))
+        .thenReturn(null);
+    when(commissionRepository.save(any(Commission.class))).thenAnswer(i -> i.getArgument(0));
+
+    commissionService.recordForClosedOrder(
+        new ClosedOrderCommission(111L, 1L, List.of(), "ONLINE", 100_000L, null));
+
+    Commission saved = captureSaved();
+    assertEquals(0, new BigDecimal("10.00").compareTo(saved.getRatePercent()));
+    assertEquals(10_000L, saved.getAmountVnd());
+    assertNotNull(saved.getEligibleAt());
   }
 }

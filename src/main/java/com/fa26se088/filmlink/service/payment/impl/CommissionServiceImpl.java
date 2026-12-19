@@ -152,6 +152,12 @@ public class CommissionServiceImpl implements CommissionService {
       return;
     }
 
+    boolean isOnline =
+        command.paymentMethod() == null || PAYMENT_METHOD_ONLINE.equals(command.paymentMethod());
+    CommissionCollectionMode mode =
+        isOnline ? CommissionCollectionMode.DEDUCTED : CommissionCollectionMode.DEBT;
+    CommissionStatus status = isOnline ? CommissionStatus.SETTLED : CommissionStatus.OPEN;
+
     Commission commission = new Commission();
     commission.setKind(CommissionKind.SALE);
     commission.setFilmLabId(command.filmLabId());
@@ -159,8 +165,8 @@ public class CommissionServiceImpl implements CommissionService {
     commission.setBaseAmountVnd(Math.max(0, command.itemPriceVnd()));
     commission.setRatePercent(command.commissionRate());
     commission.setAmountVnd(Math.max(0, command.commissionVnd()));
-    commission.setCollectionMode(CommissionCollectionMode.DEDUCTED);
-    commission.setStatus(CommissionStatus.SETTLED);
+    commission.setCollectionMode(mode);
+    commission.setStatus(status);
     commission.setEligibleAt(
         command.returnWindowEndsAt() != null ? command.returnWindowEndsAt() : clock.instant());
 
@@ -173,7 +179,10 @@ public class CommissionServiceImpl implements CommissionService {
             "Ghi nhận hoa hồng ký gửi "
                 + saved.getAmountVnd()
                 + " VND cho giao dịch #"
-                + saleId,
+                + saleId
+                + " ("
+                + mode
+                + ")",
             null,
             null));
   }

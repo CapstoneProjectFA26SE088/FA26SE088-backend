@@ -172,6 +172,8 @@ class ConsignmentHappyPathScenarioIntegrationTest {
 
             jdbcTemplate.update(
                 "DELETE FROM payout_items WHERE consignment_sale_id IN (" + saleIds + ")");
+            jdbcTemplate.update("DELETE FROM payouts WHERE film_lab_id = ?", id);
+            jdbcTemplate.update("DELETE FROM payout_accounts WHERE film_lab_id = ?", id);
             if (seller != null) {
               jdbcTemplate.update(
                   "DELETE FROM payouts WHERE recipient_account_id = ?", seller.getId());
@@ -650,8 +652,24 @@ class ConsignmentHappyPathScenarioIntegrationTest {
         .andExpect(jsonPath("$.totalElements").value(0));
 
     // =========================================================================
-    // S12: Sau hạn đổi trả 7 ngày -> Job sinh Payout PENDING -> Admin chuyển khoản & tải biên lai
+    // S12: Sau hạn đổi trả 7 ngày -> Job sinh Payout PENDING (cả SELLER 85% và FILM_LAB 10%)
+    //      -> Admin chuyển khoản & tải biên lai cho cả 2 đợt
     // =========================================================================
+    mockMvc
+        .perform(
+            put("/api/v1/film-labs/me/payout-account")
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """
+                    {
+                      "bankName": "Vietcombank",
+                      "bankAccountNumber": "0071000888999",
+                      "accountHolderName": "TRAN CHU LAB B"
+                    }
+                    """))
+        .andExpect(status().isOk());
+
     jdbcTemplate.update(
         "UPDATE consignment_sales SET handed_over_at = ?, return_window_ends_at = ? WHERE id = ?",
         Timestamp.from(Instant.now().minus(Duration.ofDays(8))),
@@ -659,17 +677,24 @@ class ConsignmentHappyPathScenarioIntegrationTest {
         saleId);
 
     payoutGenerationJob.run();
-    // Chạy lại job lần 2 để kiểm tra idempotent (uq_payout_items_sale)
+    // Chạy lại job lần 2 để kiểm tra idempotent (uq_payout_items_sale_recipient)
     payoutGenerationJob.run();
 
     Long payoutCount =
         jdbcTemplate.queryForObject(
             "SELECT COUNT(*) FROM payout_items WHERE consignment_sale_id = ?", Long.class, saleId);
-    assertThat(payoutCount).isEqualTo(1L);
+    assertThat(payoutCount).isEqualTo(2L);
 
     long payoutId =
         jdbcTemplate.queryForObject(
-            "SELECT payout_id FROM payout_items WHERE consignment_sale_id = ?", Long.class, saleId);
+            "SELECT payout_id FROM payout_items WHERE consignment_sale_id = ? AND recipient_type = 'SELLER'",
+            Long.class,
+            saleId);
+    long labPayoutId =
+        jdbcTemplate.queryForObject(
+            "SELECT payout_id FROM payout_items WHERE consignment_sale_id = ? AND recipient_type = 'FILM_LAB'",
+            Long.class,
+            saleId);
 
     mockMvc
         .perform(get("/api/v1/me/payouts").header(HttpHeaders.AUTHORIZATION, bearer(seller)))
@@ -679,7 +704,17 @@ class ConsignmentHappyPathScenarioIntegrationTest {
         .andExpect(jsonPath("$.content[0].status").value("PENDING"))
         .andExpect(jsonPath("$.content[0].amountVnd").value(2_550_000));
 
-    // Admin ghi nhận đã chuyển khoản giải ngân kèm biên lai (BR-31)
+    // Lab Owner thấy payout phí ký gửi 10% (300,000 VND) ở trạng thái PENDING
+    mockMvc
+        .perform(
+            get("/api/v1/film-labs/me/payouts").header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.totalElements").value(1))
+        .andExpect(jsonPath("$.content[0].id").value(labPayoutId))
+        .andExpect(jsonPath("$.content[0].status").value("PENDING"))
+        .andExpect(jsonPath("$.content[0].amountVnd").value(300_000));
+
+    // Admin ghi nhận đã chuyển khoản giải ngân kèm biên lai cho Seller và Lab (BR-31, BR-54)
     mockMvc
         .perform(
             multipart("/api/v1/admin/payouts/" + payoutId + "/paid")
@@ -691,7 +726,20 @@ class ConsignmentHappyPathScenarioIntegrationTest {
         .andExpect(jsonPath("$.receiptUrl", notNullValue()));
 
     mockMvc
+        .perform(
+            multipart("/api/v1/admin/payouts/" + labPayoutId + "/paid")
+                .file(new MockMultipartFile("receipt", "unc-lab.jpg", "image/jpeg", sampleJpeg(78)))
+                .header(HttpHeaders.AUTHORIZATION, bearer(admin)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("PAID"))
+        .andExpect(jsonPath("$.amountVnd").value(300_000));
+
+    mockMvc
         .perform(get("/api/v1/me/payouts").header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(jsonPath("$.content[0].status").value("PAID"));
+    mockMvc
+        .perform(
+            get("/api/v1/film-labs/me/payouts").header(HttpHeaders.AUTHORIZATION, bearer(owner)))
         .andExpect(jsonPath("$.content[0].status").value("PAID"));
     mockMvc
         .perform(

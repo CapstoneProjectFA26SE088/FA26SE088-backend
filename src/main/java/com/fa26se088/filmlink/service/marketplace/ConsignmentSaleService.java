@@ -1,7 +1,9 @@
 package com.fa26se088.filmlink.service.marketplace;
 
+import com.fa26se088.filmlink.dto.marketplace.request.CancelConsignmentRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.CreateConsignmentPurchaseRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.RecordConsignmentHandoverRequest;
+import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentSaleResponse;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import java.util.List;
@@ -36,4 +38,19 @@ public interface ConsignmentSaleService {
    * giao dịch đã xử lý.
    */
   int expireUnpaidSales();
+
+  /** P-13: người mua huỷ giao dịch ở trạng thái {@code AWAITING_HANDOVER}; hoàn tiền nếu ONLINE. */
+  ConsignmentSaleResponse cancelSaleByBuyer(
+      Long saleId, CancelConsignmentRequest request, AuthenticatedAccount buyerAccount);
+
+  /** P-13: chủ Lab huỷ giao dịch ở trạng thái {@code AWAITING_HANDOVER}; hoàn tiền nếu ONLINE. */
+  ConsignmentSaleResponse cancelSaleByLab(
+      Long saleId, CancelConsignmentRequest request, AuthenticatedAccount ownerAccount);
+
+  /**
+   * BR-50, P-13: chủ Lab báo thiết bị bị mất hoặc hư hỏng tại Lab -> {@code LOST_OR_DAMAGED}; gỡ
+   * tin đăng (nếu có) và huỷ + hoàn tiền giao dịch đang mở (nếu có).
+   */
+  ConsignmentItemResponse markItemLostOrDamaged(
+      Long itemId, CancelConsignmentRequest request, AuthenticatedAccount ownerAccount);
 }

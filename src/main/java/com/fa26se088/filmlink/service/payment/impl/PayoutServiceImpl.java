@@ -162,7 +162,13 @@ public class PayoutServiceImpl implements PayoutService {
     }
     Map<Long, PayoutStatus> result = new HashMap<>();
     for (PayoutItem item : payoutItemRepository.findByConsignmentSaleIdIn(consignmentSaleIds)) {
-      result.put(item.getConsignmentSaleId(), item.getPayout().getStatus());
+      PayoutRecipientType itemRecipient =
+          item.getRecipientType() != null
+              ? item.getRecipientType()
+              : item.getPayout().getRecipientType();
+      if (itemRecipient == PayoutRecipientType.SELLER) {
+        result.put(item.getConsignmentSaleId(), item.getPayout().getStatus());
+      }
     }
     return result;
   }
@@ -202,7 +208,9 @@ public class PayoutServiceImpl implements PayoutService {
   @Transactional
   public boolean createSellerPayoutIfAbsent(
       Long sellerAccountId, Long consignmentSaleId, long amountVnd) {
-    if (amountVnd <= 0 || payoutItemRepository.existsByConsignmentSaleId(consignmentSaleId)) {
+    if (amountVnd <= 0
+        || payoutItemRepository.existsByConsignmentSaleIdAndRecipientType(
+            consignmentSaleId, PayoutRecipientType.SELLER)) {
       return false;
     }
 
@@ -218,6 +226,7 @@ public class PayoutServiceImpl implements PayoutService {
     PayoutItem item = new PayoutItem();
     item.setPayout(saved);
     item.setConsignmentSaleId(consignmentSaleId);
+    item.setRecipientType(PayoutRecipientType.SELLER);
     item.setAmountVnd(amountVnd);
     payoutItemRepository.save(item);
 
@@ -235,6 +244,55 @@ public class PayoutServiceImpl implements PayoutService {
                 + " VND",
             null,
             Map.of("status", saved.getStatus().name(), "amountVnd", amountVnd)));
+    return true;
+  }
+
+  /**
+   * UC64, BR-54: tạo đợt chi trả {@code PENDING} phí ký gửi cho Film Lab đối với giao dịch ký gửi
+   * {@code ONLINE} sau khi hết hạn đổi trả. Idempotent theo {@code (consignmentSaleId, FILM_LAB)}.
+   */
+  @Override
+  @Transactional
+  public boolean createLabConsignmentFeePayoutIfAbsent(
+      Long filmLabId, Long consignmentSaleId, long consignmentFeeVnd) {
+    if (consignmentFeeVnd <= 0
+        || payoutItemRepository.existsByConsignmentSaleIdAndRecipientType(
+            consignmentSaleId, PayoutRecipientType.FILM_LAB)) {
+      return false;
+    }
+
+    Payout payout = new Payout();
+    payout.setPayoutCode("PO" + generateCode(10));
+    payout.setRecipientType(PayoutRecipientType.FILM_LAB);
+    payout.setFilmLabId(filmLabId);
+    payout.setAmountVnd(consignmentFeeVnd);
+    payout.setStatus(PayoutStatus.PENDING);
+    copyBankDetails(payout);
+    Payout saved = payoutRepository.save(payout);
+
+    PayoutItem item = new PayoutItem();
+    item.setPayout(saved);
+    item.setConsignmentSaleId(consignmentSaleId);
+    item.setRecipientType(PayoutRecipientType.FILM_LAB);
+    item.setAmountVnd(consignmentFeeVnd);
+    payoutItemRepository.save(item);
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.PAYOUT_CREATED,
+            AuditTargetType.PAYOUT,
+            saved.getId(),
+            "Tạo payout phí ký gửi "
+                + saved.getPayoutCode()
+                + " cho lab #"
+                + filmLabId
+                + " từ giao dịch #"
+                + consignmentSaleId
+                + ": "
+                + consignmentFeeVnd
+                + " VND",
+            null,
+            Map.of("status", saved.getStatus().name(), "amountVnd", consignmentFeeVnd)));
     return true;
   }
 
@@ -702,6 +760,7 @@ public class PayoutServiceImpl implements PayoutService {
       }
       PayoutItem item = new PayoutItem();
       item.setServiceOrderId(commission.getServiceOrderId());
+      item.setRecipientType(PayoutRecipientType.FILM_LAB);
       item.setAmountVnd(amount);
       items.add(item);
       total += amount;

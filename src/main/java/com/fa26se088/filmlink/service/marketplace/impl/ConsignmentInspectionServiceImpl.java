@@ -6,6 +6,7 @@ import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabOpeningHourResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabProfileResponse;
 import com.fa26se088.filmlink.dto.lab.response.OrderingFilmLabResponse;
+import com.fa26se088.filmlink.dto.marketplace.request.CancelConsignmentRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.ConditionCheckItemRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.CreateConsignmentBookingRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.CreateConsignmentItemRequest;
@@ -86,6 +87,7 @@ public class ConsignmentInspectionServiceImpl implements ConsignmentInspectionSe
   private static final int MAX_INSPECTION_PHOTOS = 20;
   private static final int DEFAULT_MAX_PENDING_BOOKINGS = 5;
   private static final int DEFAULT_COLLECTION_DAYS = 7;
+  private static final int DEFAULT_NO_SHOW_HOURS = 24;
   private static final List<ConsignmentBookingStatus> ACTIVE_SLOT_STATUSES =
       List.of(ConsignmentBookingStatus.BOOKED, ConsignmentBookingStatus.CHECKED_IN);
 
@@ -439,6 +441,126 @@ public class ConsignmentInspectionServiceImpl implements ConsignmentInspectionSe
             null));
 
     return consignmentMapper.toReportResponse(savedReport, item, savedChecks, savedPhotos);
+  }
+
+  /**
+   * UH-43, P-13: người bán huỷ lịch hẹn ký gửi khi đang ở trạng thái {@code BOOKED}; lịch hẹn sang
+   * {@code CANCELLED} và thiết bị sang {@code CANCELLED} ({@code WITHDRAWN_BY_SELLER}).
+   */
+  @Override
+  @Transactional
+  public ConsignmentBookingResponse cancelBooking(
+      Long bookingId, CancelConsignmentRequest request, AuthenticatedAccount sellerAccount) {
+    ConsignmentBooking booking =
+        bookingRepository
+            .findById(bookingId)
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.CONSIGNMENT_BOOKING_NOT_FOUND,
+                        "Không tìm thấy lịch hẹn ký gửi."));
+    if (!Objects.equals(booking.getSellerAccountId(), sellerAccount.id())) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_BOOKING_NOT_FOUND, "Không tìm thấy lịch hẹn ký gửi.");
+    }
+    if (booking.getStatus() != ConsignmentBookingStatus.BOOKED) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_STATUS_CONFLICT,
+          "Chỉ được huỷ lịch hẹn ký gửi đang ở trạng thái BOOKED.");
+    }
+
+    ConsignmentItem item =
+        itemRepository
+            .findByBookingId(booking.getId())
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.CONSIGNMENT_ITEM_NOT_FOUND,
+                        "Không tìm thấy thiết bị của lịch hẹn."));
+
+    Instant now = clock.instant();
+    String reason = request != null ? blankToNull(request.reason()) : null;
+    booking.setStatus(ConsignmentBookingStatus.CANCELLED);
+    booking.setCancelledAt(now);
+    booking.setCancellationReason(reason);
+    ConsignmentBooking savedBooking = bookingRepository.save(booking);
+
+    item.setStatus(ConsignmentItemStatus.CANCELLED);
+    item.setClosingReason(ConsignmentClosingReason.WITHDRAWN_BY_SELLER);
+    ConsignmentItem savedItem = itemRepository.save(item);
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.CONSIGNMENT_BOOKING_CANCELLED,
+            AuditTargetType.CONSIGNMENT_BOOKING,
+            savedBooking.getId(),
+            "Người bán huỷ lịch hẹn ký gửi " + savedBooking.getBookingCode(),
+            Map.of("status", ConsignmentBookingStatus.BOOKED.name()),
+            Map.of(
+                "status", savedBooking.getStatus().name(),
+                "itemStatus", savedItem.getStatus().name(),
+                "closingReason", savedItem.getClosingReason().name())));
+
+    Long labOwnerId =
+        filmLabService.getLabForOrdering(savedBooking.getFilmLabId()).ownerAccountId();
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            labOwnerId,
+            NotificationType.MARKETPLACE,
+            "Lịch hẹn ký gửi " + savedBooking.getBookingCode() + " đã bị huỷ",
+            "Người bán đã huỷ lịch hẹn mang thiết bị " + savedItem.getItemName() + " tới Lab.",
+            null));
+
+    return consignmentMapper.toBookingResponse(savedBooking, savedItem);
+  }
+
+  /**
+   * UH-43, P-13: các lịch hẹn {@code BOOKED} quá {@code slot_end_at + CONSIGNMENT_NO_SHOW_HOURS}
+   * chuyển {@code MISSED}, thiết bị sang {@code CANCELLED} ({@code BOOKING_MISSED}) và trả lại chỗ.
+   */
+  @Override
+  @Transactional
+  public int markMissedBookings() {
+    Instant now = clock.instant();
+    int noShowHours = intParam(SystemParameterKey.CONSIGNMENT_NO_SHOW_HOURS, DEFAULT_NO_SHOW_HOURS);
+    Instant cutoff = now.minus(Duration.ofHours(noShowHours));
+
+    List<ConsignmentBooking> overdue =
+        bookingRepository.findOverdueBookedForUpdate(ConsignmentBookingStatus.BOOKED, cutoff);
+    int missedCount = 0;
+    for (ConsignmentBooking booking : overdue) {
+      booking.setStatus(ConsignmentBookingStatus.MISSED);
+      bookingRepository.save(booking);
+      missedCount++;
+
+      ConsignmentItem item = itemRepository.findByBookingId(booking.getId()).orElse(null);
+      if (item != null && item.getStatus() == ConsignmentItemStatus.AWAITING_DROP_OFF) {
+        item.setStatus(ConsignmentItemStatus.CANCELLED);
+        item.setClosingReason(ConsignmentClosingReason.BOOKING_MISSED);
+        itemRepository.save(item);
+      }
+
+      auditLogService.recordSuccess(
+          new AuditEntry(
+              AuditAction.CONSIGNMENT_BOOKING_MISSED,
+              AuditTargetType.CONSIGNMENT_BOOKING,
+              booking.getId(),
+              "Lịch hẹn ký gửi " + booking.getBookingCode() + " quá hạn không tới (MISSED)",
+              Map.of("status", ConsignmentBookingStatus.BOOKED.name()),
+              Map.of("status", ConsignmentBookingStatus.MISSED.name())));
+
+      eventPublisher.publishEvent(
+          new NotificationEvent(
+              booking.getSellerAccountId(),
+              NotificationType.MARKETPLACE,
+              "Lịch hẹn ký gửi " + booking.getBookingCode() + " đã bị đánh dấu vắng mặt",
+              "Bạn không mang thiết bị tới Lab trong vòng "
+                  + noShowHours
+                  + " giờ sau khung giờ hẹn.",
+              null));
+    }
+    log.info("[ConsignmentInspectionService] Đánh dấu MISSED {} lịch hẹn ký gửi.", missedCount);
+    return missedCount;
   }
 
   private void validateConditionReportInput(
