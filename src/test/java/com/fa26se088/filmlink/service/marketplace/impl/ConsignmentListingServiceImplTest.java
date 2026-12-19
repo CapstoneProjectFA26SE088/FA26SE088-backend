@@ -8,6 +8,7 @@ import static org.mockito.Mockito.when;
 import com.fa26se088.filmlink.client.storage.StorageClient;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
 import com.fa26se088.filmlink.dto.lab.response.OrderingFilmLabResponse;
+import com.fa26se088.filmlink.dto.marketplace.request.CounterPriceOfferRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.CreatePriceOfferRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.PublishConsignmentListingRequest;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentListingDetailResponse;
@@ -27,6 +28,7 @@ import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentListingStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.PriceOfferParty;
 import com.fa26se088.filmlink.entity.marketplace.enums.PriceOfferPurpose;
 import com.fa26se088.filmlink.entity.marketplace.enums.PriceOfferStatus;
+import com.fa26se088.filmlink.entity.masterdata.enums.SystemParameterKey;
 import com.fa26se088.filmlink.exception.BusinessException;
 import com.fa26se088.filmlink.exception.ErrorCode;
 import com.fa26se088.filmlink.mapper.marketplace.ConsignmentMapper;
@@ -244,6 +246,232 @@ class ConsignmentListingServiceImplTest {
         .isInstanceOfSatisfying(
             BusinessException.class,
             ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_STATUS_CONFLICT));
+  }
+
+  // -------------------------------------------------------------------------
+  // Additional Unit Test Matrix Cases (Func12: counterOfferBySeller)
+  // -------------------------------------------------------------------------
+
+  private PriceOffer pendingLabOffer(long id, short round, Instant dueAt) {
+    PriceOffer offer = new PriceOffer();
+    ReflectionTestUtils.setField(offer, "id", id);
+    offer.setConsignmentItemId(200L);
+    offer.setPurpose(PriceOfferPurpose.INITIAL);
+    offer.setRoundNumber(round);
+    offer.setOfferedByParty(PriceOfferParty.LAB);
+    offer.setPriceVnd(3_000_000L);
+    offer.setStatus(PriceOfferStatus.PENDING);
+    offer.setResponseDueAt(dueAt);
+    return offer;
+  }
+
+  @Test
+  @DisplayName("Func12-UTCID01 counterOfferBySeller round 1 counters lab offer and sets item NEGOTIATING")
+  void counterOfferBySeller_round1_createsSellerCounterAndSetsNegotiating() {
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.AWAITING_SELLER_CONFIRMATION);
+    PriceOffer labOffer = pendingLabOffer(401L, (short) 1, NOW.plusSeconds(3600));
+
+    when(priceOfferRepository.findById(401L)).thenReturn(Optional.of(labOffer));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(priceOfferRepository.existsByConsignmentItemIdAndPurposeAndRoundNumberAndOfferedByParty(
+            200L, PriceOfferPurpose.INITIAL, (short) 1, PriceOfferParty.SELLER))
+        .thenReturn(false);
+    when(systemParameterService.getInteger(SystemParameterKey.PRICE_OFFER_MAX_ROUNDS)).thenReturn(3);
+    when(systemParameterService.getInteger(SystemParameterKey.PRICE_OFFER_RESPONSE_HOURS))
+        .thenReturn(72);
+    when(priceOfferRepository.save(any(PriceOffer.class)))
+        .thenAnswer(
+            i -> {
+              PriceOffer p = i.getArgument(0);
+              if (p.getId() == null) {
+                ReflectionTestUtils.setField(p, "id", 402L);
+              }
+              return p;
+            });
+    when(itemRepository.save(any(ConsignmentItem.class))).thenAnswer(i -> i.getArgument(0));
+    when(filmLabService.getLabForOrdering(LAB_ID))
+        .thenReturn(new OrderingFilmLabResponse(LAB_ID, OWNER_ID, "Lab B", true));
+
+    PriceOfferResponse res =
+        service.counterOfferBySeller(
+            401L, new CounterPriceOfferRequest(3_400_000L, "Máy còn rất mới, kèm dây đeo zin."), sellerAuth);
+
+    assertThat(labOffer.getStatus()).isEqualTo(PriceOfferStatus.COUNTERED);
+    assertThat(res.offeredByParty()).isEqualTo(PriceOfferParty.SELLER);
+    assertThat(res.priceVnd()).isEqualTo(3_400_000L);
+    assertThat(res.itemStatus()).isEqualTo(ConsignmentItemStatus.NEGOTIATING);
+  }
+
+  @Test
+  @DisplayName("Func12-UTCID02 counterOfferBySeller boundary round 3 (== maxRounds) succeeds")
+  void counterOfferBySeller_round3AtMaxBoundary_succeeds() {
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.NEGOTIATING);
+    PriceOffer labOffer = pendingLabOffer(403L, (short) 3, NOW.plusSeconds(3600));
+
+    when(priceOfferRepository.findById(403L)).thenReturn(Optional.of(labOffer));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(priceOfferRepository.existsByConsignmentItemIdAndPurposeAndRoundNumberAndOfferedByParty(
+            200L, PriceOfferPurpose.INITIAL, (short) 3, PriceOfferParty.SELLER))
+        .thenReturn(false);
+    when(systemParameterService.getInteger(SystemParameterKey.PRICE_OFFER_MAX_ROUNDS)).thenReturn(3);
+    when(systemParameterService.getInteger(SystemParameterKey.PRICE_OFFER_RESPONSE_HOURS))
+        .thenReturn(72);
+    when(priceOfferRepository.save(any(PriceOffer.class)))
+        .thenAnswer(
+            i -> {
+              PriceOffer p = i.getArgument(0);
+              if (p.getId() == null) {
+                ReflectionTestUtils.setField(p, "id", 404L);
+              }
+              return p;
+            });
+    when(itemRepository.save(any(ConsignmentItem.class))).thenAnswer(i -> i.getArgument(0));
+    when(filmLabService.getLabForOrdering(LAB_ID))
+        .thenReturn(new OrderingFilmLabResponse(LAB_ID, OWNER_ID, "Lab B", true));
+
+    PriceOfferResponse res =
+        service.counterOfferBySeller(
+            403L, new CounterPriceOfferRequest(3_200_000L, "Giá chốt cuối cùng vòng 3."), sellerAuth);
+
+    assertThat(res.roundNumber()).isEqualTo((short) 3);
+    assertThat(res.status()).isEqualTo(PriceOfferStatus.PENDING);
+  }
+
+  @Test
+  @DisplayName("Func12-UTCID03 counterOfferBySeller boundary round 4 (> maxRounds) throws CONSIGNMENT_OFFER_MAX_ROUNDS_EXCEEDED")
+  void counterOfferBySeller_exceedsMaxRounds_rejected() {
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.NEGOTIATING);
+    PriceOffer labOffer = pendingLabOffer(405L, (short) 4, NOW.plusSeconds(3600));
+
+    when(priceOfferRepository.findById(405L)).thenReturn(Optional.of(labOffer));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(priceOfferRepository.existsByConsignmentItemIdAndPurposeAndRoundNumberAndOfferedByParty(
+            200L, PriceOfferPurpose.INITIAL, (short) 4, PriceOfferParty.SELLER))
+        .thenReturn(false);
+    when(systemParameterService.getInteger(SystemParameterKey.PRICE_OFFER_MAX_ROUNDS)).thenReturn(3);
+
+    assertThatThrownBy(
+            () ->
+                service.counterOfferBySeller(
+                    405L, new CounterPriceOfferRequest(3_200_000L, "Thử vòng 4."), sellerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex ->
+                assertThat(ex.getErrorCode())
+                    .isEqualTo(ErrorCode.CONSIGNMENT_OFFER_MAX_ROUNDS_EXCEEDED));
+  }
+
+  @Test
+  @DisplayName("Func12-UTCID04 counterOfferBySeller boundary expired offer (responseDueAt == now) throws CONSIGNMENT_OFFER_EXPIRED")
+  void counterOfferBySeller_expiredAtExactNow_rejected() {
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.AWAITING_SELLER_CONFIRMATION);
+    PriceOffer labOffer = pendingLabOffer(406L, (short) 1, NOW);
+
+    when(priceOfferRepository.findById(406L)).thenReturn(Optional.of(labOffer));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(priceOfferRepository.existsByConsignmentItemIdAndPurposeAndRoundNumberAndOfferedByParty(
+            200L, PriceOfferPurpose.INITIAL, (short) 1, PriceOfferParty.SELLER))
+        .thenReturn(false);
+
+    assertThatThrownBy(
+            () ->
+                service.counterOfferBySeller(
+                    406L, new CounterPriceOfferRequest(3_200_000L, "Đã hết hạn."), sellerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_OFFER_EXPIRED));
+  }
+
+  @Test
+  @DisplayName("Func12-UTCID05 counterOfferBySeller offer not found throws CONSIGNMENT_OFFER_NOT_FOUND")
+  void counterOfferBySeller_offerNotFound_rejected() {
+    when(priceOfferRepository.findById(999L)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(
+            () ->
+                service.counterOfferBySeller(
+                    999L, new CounterPriceOfferRequest(3_200_000L, "Lý do hợp lệ."), sellerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_OFFER_NOT_FOUND));
+  }
+
+  @Test
+  @DisplayName("Func12-UTCID06 counterOfferBySeller by non-owner seller throws CONSIGNMENT_OFFER_NOT_FOUND")
+  void counterOfferBySeller_wrongSeller_rejected() {
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.AWAITING_SELLER_CONFIRMATION);
+    PriceOffer labOffer = pendingLabOffer(407L, (short) 1, NOW.plusSeconds(3600));
+    AuthenticatedAccount otherSeller =
+        new AuthenticatedAccount(999L, "other@test.com", UserAccountRole.PHOTOGRAPHER);
+
+    when(priceOfferRepository.findById(407L)).thenReturn(Optional.of(labOffer));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+
+    assertThatThrownBy(
+            () ->
+                service.counterOfferBySeller(
+                    407L, new CounterPriceOfferRequest(3_200_000L, "Lý do hợp lệ."), otherSeller))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_OFFER_NOT_FOUND));
+  }
+
+  @Test
+  @DisplayName("Func12-UTCID07 counterOfferBySeller on SELLER-owned offer throws CONSIGNMENT_STATUS_CONFLICT")
+  void counterOfferBySeller_wrongPartyOffer_rejected() {
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.NEGOTIATING);
+    PriceOffer sellerOffer = pendingLabOffer(408L, (short) 1, NOW.plusSeconds(3600));
+    sellerOffer.setOfferedByParty(PriceOfferParty.SELLER);
+
+    when(priceOfferRepository.findById(408L)).thenReturn(Optional.of(sellerOffer));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+
+    assertThatThrownBy(
+            () ->
+                service.counterOfferBySeller(
+                    408L, new CounterPriceOfferRequest(3_200_000L, "Lý do hợp lệ."), sellerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_STATUS_CONFLICT));
+  }
+
+  @Test
+  @DisplayName("Func12-UTCID08 counterOfferBySeller duplicate counter in same round throws CONSIGNMENT_STATUS_CONFLICT")
+  void counterOfferBySeller_duplicateRoundCounter_rejected() {
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.NEGOTIATING);
+    PriceOffer labOffer = pendingLabOffer(409L, (short) 1, NOW.plusSeconds(3600));
+
+    when(priceOfferRepository.findById(409L)).thenReturn(Optional.of(labOffer));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(priceOfferRepository.existsByConsignmentItemIdAndPurposeAndRoundNumberAndOfferedByParty(
+            200L, PriceOfferPurpose.INITIAL, (short) 1, PriceOfferParty.SELLER))
+        .thenReturn(true);
+
+    assertThatThrownBy(
+            () ->
+                service.counterOfferBySeller(
+                    409L, new CounterPriceOfferRequest(3_200_000L, "Lý do hợp lệ."), sellerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_STATUS_CONFLICT));
+  }
+
+  @Test
+  @DisplayName("Func12-UTCID09 counterOfferBySeller blank justification throws VALIDATION_ERROR")
+  void counterOfferBySeller_blankJustification_rejected() {
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.AWAITING_SELLER_CONFIRMATION);
+    PriceOffer labOffer = pendingLabOffer(410L, (short) 1, NOW.plusSeconds(3600));
+
+    when(priceOfferRepository.findById(410L)).thenReturn(Optional.of(labOffer));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+
+    assertThatThrownBy(
+            () ->
+                service.counterOfferBySeller(
+                    410L, new CounterPriceOfferRequest(3_200_000L, "   "), sellerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
   }
 
   private static ConsignmentItem sampleItem(ConsignmentItemStatus status) {

@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -13,6 +14,7 @@ import com.fa26se088.filmlink.client.storage.StorageClient;
 import com.fa26se088.filmlink.client.storage.StoragePurpose;
 import com.fa26se088.filmlink.dto.lab.response.OrderingFilmLabResponse;
 import com.fa26se088.filmlink.dto.marketplace.request.CreateConsignmentPurchaseRequest;
+import com.fa26se088.filmlink.dto.marketplace.request.RecordConsignmentHandoverRequest;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentSaleResponse;
 import com.fa26se088.filmlink.dto.payment.CompletedSaleCommission;
 import com.fa26se088.filmlink.dto.payment.response.PaymentLink;
@@ -279,6 +281,682 @@ class ConsignmentSaleServiceImplTest {
             ex ->
                 assertThat(ex.getErrorCode())
                     .isEqualTo(ErrorCode.CONSIGNMENT_LISTING_UNAVAILABLE));
+  }
+
+  // -------------------------------------------------------------------------
+  // Additional Unit Test Matrix Cases (Func13, Func14, Func15)
+  // -------------------------------------------------------------------------
+
+  @Test
+  @DisplayName("Func13-UTCID02 createPurchase PAY_AT_LAB skips payment link and sets AWAITING_HANDOVER")
+  void createPurchase_payAtLab_setsAwaitingHandoverAndNotifies() {
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.ON_SALE);
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.LISTED);
+    when(saleRepository.findByBuyerAccountIdAndIdempotencyKey(eq(BUYER_ID), any()))
+        .thenReturn(Optional.empty());
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(settingsRepository.findById(LAB_ID)).thenReturn(Optional.empty());
+    when(systemParameterService.getDecimal(SystemParameterKey.CONSIGNMENT_FEE_RATE))
+        .thenReturn(new BigDecimal("10.00"));
+    when(systemParameterService.getDecimal(SystemParameterKey.CONSIGNMENT_COMMISSION_RATE))
+        .thenReturn(new BigDecimal("5.00"));
+    when(saleRepository.save(any(ConsignmentSale.class)))
+        .thenAnswer(
+            i -> {
+              ConsignmentSale s = i.getArgument(0);
+              ReflectionTestUtils.setField(s, "id", 601L);
+              return s;
+            });
+    when(filmLabService.getLabForOrdering(LAB_ID))
+        .thenReturn(new OrderingFilmLabResponse(LAB_ID, OWNER_ID, "Lab B", true));
+
+    ConsignmentSaleResponse res =
+        service.createPurchase(
+            500L,
+            new CreateConsignmentPurchaseRequest(
+                UUID.randomUUID(),
+                ConsignmentPaymentMethod.PAY_AT_LAB,
+                ConsignmentHandoverMethod.PICKUP_AT_LAB),
+            "127.0.0.1",
+            buyerAuth);
+
+    assertThat(res.status()).isEqualTo(ConsignmentSaleStatus.AWAITING_HANDOVER);
+    assertThat(res.paymentLink()).isNull();
+    assertThat(res.sellerPayoutVnd()).isEqualTo(2_550_000L);
+    verify(paymentService, never()).createSalePayment(anyLong(), anyLong(), anyLong(), anyString());
+  }
+
+  @Test
+  @DisplayName("Func13-UTCID03 createPurchase idempotent replay by idempotencyKey returns existing sale")
+  void createPurchase_idempotentKey_returnsExistingSale() {
+    UUID key = UUID.randomUUID();
+    ConsignmentSale existing = sampleSale(ConsignmentSaleStatus.AWAITING_HANDOVER);
+    existing.setIdempotencyKey(key);
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.LOCKED);
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.LISTED);
+
+    when(saleRepository.findByBuyerAccountIdAndIdempotencyKey(BUYER_ID, key))
+        .thenReturn(Optional.of(existing));
+    when(listingRepository.findById(500L)).thenReturn(Optional.of(listing));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+
+    ConsignmentSaleResponse res =
+        service.createPurchase(
+            500L,
+            new CreateConsignmentPurchaseRequest(
+                key, ConsignmentPaymentMethod.PAY_AT_LAB, ConsignmentHandoverMethod.PICKUP_AT_LAB),
+            "127.0.0.1",
+            buyerAuth);
+
+    assertThat(res.id()).isEqualTo(600L);
+    verify(listingRepository, never()).findByIdForUpdate(anyLong());
+  }
+
+  @Test
+  @DisplayName("Func13-UTCID04 createPurchase with custom lab consignmentFeeRate (12%) calculates 12/5/83 split")
+  void createPurchase_customLabFeeRate_calculatesCustomSplit() {
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.ON_SALE);
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.LISTED);
+    ConsignmentLabSettings customSettings = new ConsignmentLabSettings();
+    customSettings.setFilmLabId(LAB_ID);
+    customSettings.setConsignmentFeeRate(new BigDecimal("12.00"));
+
+    when(saleRepository.findByBuyerAccountIdAndIdempotencyKey(eq(BUYER_ID), any()))
+        .thenReturn(Optional.empty());
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(settingsRepository.findById(LAB_ID)).thenReturn(Optional.of(customSettings));
+    when(systemParameterService.getDecimal(SystemParameterKey.CONSIGNMENT_COMMISSION_RATE))
+        .thenReturn(new BigDecimal("5.00"));
+    when(saleRepository.save(any(ConsignmentSale.class)))
+        .thenAnswer(
+            i -> {
+              ConsignmentSale s = i.getArgument(0);
+              ReflectionTestUtils.setField(s, "id", 602L);
+              return s;
+            });
+    when(paymentService.createSalePayment(eq(602L), eq(BUYER_ID), eq(3_000_000L), anyString()))
+        .thenReturn(new PaymentLink(901L, "TXN901", "https://vnpay/901", NOW.plusSeconds(900)));
+
+    ConsignmentSaleResponse res =
+        service.createPurchase(
+            500L,
+            new CreateConsignmentPurchaseRequest(
+                UUID.randomUUID(),
+                ConsignmentPaymentMethod.ONLINE,
+                ConsignmentHandoverMethod.PICKUP_AT_LAB),
+            "127.0.0.1",
+            buyerAuth);
+
+    assertThat(res.consignmentFeeVnd()).isEqualTo(360_000L);
+    assertThat(res.commissionVnd()).isEqualTo(150_000L);
+    assertThat(res.sellerPayoutVnd()).isEqualTo(2_490_000L);
+  }
+
+  @Test
+  @DisplayName("Func13-UTCID05 createPurchase boundary odd price rounds HALF_UP cleanly")
+  void createPurchase_oddPrice_roundsHalfUp() {
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.ON_SALE);
+    listing.setPriceVnd(1_000_005L);
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.LISTED);
+
+    when(saleRepository.findByBuyerAccountIdAndIdempotencyKey(eq(BUYER_ID), any()))
+        .thenReturn(Optional.empty());
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(settingsRepository.findById(LAB_ID)).thenReturn(Optional.empty());
+    when(systemParameterService.getDecimal(SystemParameterKey.CONSIGNMENT_FEE_RATE))
+        .thenReturn(new BigDecimal("10.00"));
+    when(systemParameterService.getDecimal(SystemParameterKey.CONSIGNMENT_COMMISSION_RATE))
+        .thenReturn(new BigDecimal("5.00"));
+    when(saleRepository.save(any(ConsignmentSale.class)))
+        .thenAnswer(
+            i -> {
+              ConsignmentSale s = i.getArgument(0);
+              ReflectionTestUtils.setField(s, "id", 603L);
+              return s;
+            });
+    when(paymentService.createSalePayment(eq(603L), eq(BUYER_ID), eq(1_000_005L), anyString()))
+        .thenReturn(new PaymentLink(902L, "TXN902", "https://vnpay/902", NOW.plusSeconds(900)));
+
+    ConsignmentSaleResponse res =
+        service.createPurchase(
+            500L,
+            new CreateConsignmentPurchaseRequest(
+                UUID.randomUUID(),
+                ConsignmentPaymentMethod.ONLINE,
+                ConsignmentHandoverMethod.PICKUP_AT_LAB),
+            "127.0.0.1",
+            buyerAuth);
+
+    assertThat(res.consignmentFeeVnd()).isEqualTo(100_001L);
+    assertThat(res.commissionVnd()).isEqualTo(50_000L);
+    assertThat(res.sellerPayoutVnd()).isEqualTo(850_004L);
+  }
+
+  @Test
+  @DisplayName("Func13-UTCID06 createPurchase boundary null CONSIGNMENT_COMMISSION_RATE defaults to 5%")
+  void createPurchase_nullCommissionRateParam_defaultsTo5Percent() {
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.ON_SALE);
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.LISTED);
+
+    when(saleRepository.findByBuyerAccountIdAndIdempotencyKey(eq(BUYER_ID), any()))
+        .thenReturn(Optional.empty());
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(settingsRepository.findById(LAB_ID)).thenReturn(Optional.empty());
+    when(systemParameterService.getDecimal(SystemParameterKey.CONSIGNMENT_FEE_RATE))
+        .thenReturn(new BigDecimal("10.00"));
+    when(systemParameterService.getDecimal(SystemParameterKey.CONSIGNMENT_COMMISSION_RATE))
+        .thenReturn(null);
+    when(saleRepository.save(any(ConsignmentSale.class)))
+        .thenAnswer(
+            i -> {
+              ConsignmentSale s = i.getArgument(0);
+              ReflectionTestUtils.setField(s, "id", 604L);
+              return s;
+            });
+    when(paymentService.createSalePayment(eq(604L), eq(BUYER_ID), eq(3_000_000L), anyString()))
+        .thenReturn(new PaymentLink(903L, "TXN903", "https://vnpay/903", NOW.plusSeconds(900)));
+
+    ConsignmentSaleResponse res =
+        service.createPurchase(
+            500L,
+            new CreateConsignmentPurchaseRequest(
+                UUID.randomUUID(),
+                ConsignmentPaymentMethod.ONLINE,
+                ConsignmentHandoverMethod.PICKUP_AT_LAB),
+            "127.0.0.1",
+            buyerAuth);
+
+    assertThat(res.commissionVnd()).isEqualTo(150_000L);
+  }
+
+  @Test
+  @DisplayName("Func13-UTCID08 createPurchase PAY_AT_LAB + DELIVERY throws VALIDATION_ERROR")
+  void createPurchase_payAtLabWithDelivery_rejected() {
+    assertThatThrownBy(
+            () ->
+                service.createPurchase(
+                    500L,
+                    new CreateConsignmentPurchaseRequest(
+                        UUID.randomUUID(),
+                        ConsignmentPaymentMethod.PAY_AT_LAB,
+                        ConsignmentHandoverMethod.DELIVERY),
+                    "127.0.0.1",
+                    buyerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+  }
+
+  @Test
+  @DisplayName("Func13-UTCID09 createPurchase ONLINE + DELIVERY (unsupported) throws VALIDATION_ERROR")
+  void createPurchase_onlineWithDelivery_rejected() {
+    assertThatThrownBy(
+            () ->
+                service.createPurchase(
+                    500L,
+                    new CreateConsignmentPurchaseRequest(
+                        UUID.randomUUID(),
+                        ConsignmentPaymentMethod.ONLINE,
+                        ConsignmentHandoverMethod.DELIVERY),
+                    "127.0.0.1",
+                    buyerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+  }
+
+  @Test
+  @DisplayName("Func13-UTCID10 createPurchase listing not found throws CONSIGNMENT_LISTING_NOT_FOUND")
+  void createPurchase_listingNotFound_rejected() {
+    when(saleRepository.findByBuyerAccountIdAndIdempotencyKey(eq(BUYER_ID), any()))
+        .thenReturn(Optional.empty());
+    when(listingRepository.findByIdForUpdate(999L)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(
+            () ->
+                service.createPurchase(
+                    999L,
+                    new CreateConsignmentPurchaseRequest(
+                        UUID.randomUUID(),
+                        ConsignmentPaymentMethod.ONLINE,
+                        ConsignmentHandoverMethod.PICKUP_AT_LAB),
+                    "127.0.0.1",
+                    buyerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_LISTING_NOT_FOUND));
+  }
+
+  @Test
+  @DisplayName("Func13-UTCID11 createPurchase listing pickupAtLab=false throws VALIDATION_ERROR")
+  void createPurchase_pickupAtLabDisabled_rejected() {
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.ON_SALE);
+    listing.setPickupAtLab(false);
+    when(saleRepository.findByBuyerAccountIdAndIdempotencyKey(eq(BUYER_ID), any()))
+        .thenReturn(Optional.empty());
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+
+    assertThatThrownBy(
+            () ->
+                service.createPurchase(
+                    500L,
+                    new CreateConsignmentPurchaseRequest(
+                        UUID.randomUUID(),
+                        ConsignmentPaymentMethod.ONLINE,
+                        ConsignmentHandoverMethod.PICKUP_AT_LAB),
+                    "127.0.0.1",
+                    buyerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+  }
+
+  @Test
+  @DisplayName("Func13-UTCID12 createPurchase seller self-purchase throws CONSIGNMENT_SELF_PURCHASE_FORBIDDEN")
+  void createPurchase_selfPurchase_rejected() {
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.ON_SALE);
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.LISTED);
+    AuthenticatedAccount sellerAsBuyer =
+        new AuthenticatedAccount(SELLER_ID, "seller@test.com", UserAccountRole.PHOTOGRAPHER);
+
+    when(saleRepository.findByBuyerAccountIdAndIdempotencyKey(eq(SELLER_ID), any()))
+        .thenReturn(Optional.empty());
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+
+    assertThatThrownBy(
+            () ->
+                service.createPurchase(
+                    500L,
+                    new CreateConsignmentPurchaseRequest(
+                        UUID.randomUUID(),
+                        ConsignmentPaymentMethod.ONLINE,
+                        ConsignmentHandoverMethod.PICKUP_AT_LAB),
+                    "127.0.0.1",
+                    sellerAsBuyer))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex ->
+                assertThat(ex.getErrorCode())
+                    .isEqualTo(ErrorCode.CONSIGNMENT_SELF_PURCHASE_FORBIDDEN));
+  }
+
+  @Test
+  @DisplayName("Func13-UTCID13 createPurchase SOLD listing throws CONSIGNMENT_LISTING_UNAVAILABLE")
+  void createPurchase_soldListing_rejected() {
+    ConsignmentListing sold = sampleListing(ConsignmentListingStatus.SOLD);
+    when(saleRepository.findByBuyerAccountIdAndIdempotencyKey(eq(BUYER_ID), any()))
+        .thenReturn(Optional.empty());
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(sold));
+
+    assertThatThrownBy(
+            () ->
+                service.createPurchase(
+                    500L,
+                    new CreateConsignmentPurchaseRequest(
+                        UUID.randomUUID(),
+                        ConsignmentPaymentMethod.ONLINE,
+                        ConsignmentHandoverMethod.PICKUP_AT_LAB),
+                    "127.0.0.1",
+                    buyerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex ->
+                assertThat(ex.getErrorCode())
+                    .isEqualTo(ErrorCode.CONSIGNMENT_LISTING_UNAVAILABLE));
+  }
+
+  @Test
+  @DisplayName("Func14-UTCID02 recordHandover PAY_AT_LAB records pay-at-lab collection and completes sale")
+  void recordHandover_payAtLab_recordsCollectionAndCompletes() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+
+    ConsignmentSale sale = sampleSale(ConsignmentSaleStatus.AWAITING_HANDOVER);
+    sale.setPaymentMethod(ConsignmentPaymentMethod.PAY_AT_LAB);
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.LOCKED);
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.LISTED);
+
+    when(saleRepository.findByIdForUpdate(600L)).thenReturn(Optional.of(sale));
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(handoverRepository.save(any(ConsignmentHandover.class)))
+        .thenAnswer(
+            i -> {
+              ConsignmentHandover h = i.getArgument(0);
+              ReflectionTestUtils.setField(h, "id", 701L);
+              return h;
+            });
+    when(handoverPhotoRepository.saveAll(any())).thenAnswer(i -> i.getArgument(0));
+    when(saleRepository.save(any(ConsignmentSale.class))).thenAnswer(i -> i.getArgument(0));
+    when(storageClient.upload(any(), anyString(), any(), anyLong())).thenReturn("p/h.jpg");
+    when(storageClient.signedUrl(anyString())).thenReturn(URI.create("http://localhost:8080/h.jpg"));
+
+    ConsignmentSaleResponse res =
+        service.recordHandover(
+            600L,
+            new RecordConsignmentHandoverRequest("CSL1234567890", "Thu tiền mặt tại quầy"),
+            List.of(new MockMultipartFile("photos", "h1.jpg", "image/jpeg", new byte[] {1})),
+            ownerAuth);
+
+    assertThat(res.status()).isEqualTo(ConsignmentSaleStatus.COMPLETED);
+    verify(paymentService)
+        .recordSalePayAtLabCollection(600L, 3_000_000L, BUYER_ID, OWNER_ID);
+  }
+
+  @Test
+  @DisplayName("Func14-UTCID03 recordHandover matching case-insensitive saleCode succeeds")
+  void recordHandover_matchingLowercaseSaleCode_succeeds() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+
+    ConsignmentSale sale = sampleSale(ConsignmentSaleStatus.AWAITING_HANDOVER);
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.LOCKED);
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.LISTED);
+
+    when(saleRepository.findByIdForUpdate(600L)).thenReturn(Optional.of(sale));
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(handoverRepository.save(any(ConsignmentHandover.class)))
+        .thenAnswer(
+            i -> {
+              ConsignmentHandover h = i.getArgument(0);
+              ReflectionTestUtils.setField(h, "id", 702L);
+              return h;
+            });
+    when(handoverPhotoRepository.saveAll(any())).thenAnswer(i -> i.getArgument(0));
+    when(saleRepository.save(any(ConsignmentSale.class))).thenAnswer(i -> i.getArgument(0));
+    when(storageClient.upload(any(), anyString(), any(), anyLong())).thenReturn("p/h.jpg");
+    when(storageClient.signedUrl(anyString())).thenReturn(URI.create("http://localhost:8080/h.jpg"));
+
+    ConsignmentSaleResponse res =
+        service.recordHandover(
+            600L,
+            new RecordConsignmentHandoverRequest("  csl1234567890 ", null),
+            List.of(new MockMultipartFile("photos", "h1.jpg", "image/jpeg", new byte[] {1})),
+            ownerAuth);
+
+    assertThat(res.status()).isEqualTo(ConsignmentSaleStatus.COMPLETED);
+  }
+
+  @Test
+  @DisplayName("Func14-UTCID04 recordHandover boundary 10 photos (max) succeeds")
+  void recordHandover_tenPhotosMaxBoundary_succeeds() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+
+    ConsignmentSale sale = sampleSale(ConsignmentSaleStatus.AWAITING_HANDOVER);
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.LOCKED);
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.LISTED);
+
+    when(saleRepository.findByIdForUpdate(600L)).thenReturn(Optional.of(sale));
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(handoverRepository.save(any(ConsignmentHandover.class)))
+        .thenAnswer(
+            i -> {
+              ConsignmentHandover h = i.getArgument(0);
+              ReflectionTestUtils.setField(h, "id", 703L);
+              return h;
+            });
+    when(handoverPhotoRepository.saveAll(any())).thenAnswer(i -> i.getArgument(0));
+    when(saleRepository.save(any(ConsignmentSale.class))).thenAnswer(i -> i.getArgument(0));
+    when(storageClient.upload(any(), anyString(), any(), anyLong())).thenReturn("p/h.jpg");
+    when(storageClient.signedUrl(anyString())).thenReturn(URI.create("http://localhost:8080/h.jpg"));
+
+    List<org.springframework.web.multipart.MultipartFile> ten = new java.util.ArrayList<>();
+    for (int i = 0; i < 10; i++) {
+      ten.add(new MockMultipartFile("photos", i + ".jpg", "image/jpeg", new byte[] {1}));
+    }
+
+    ConsignmentSaleResponse res = service.recordHandover(600L, null, ten, ownerAuth);
+    assertThat(res.handover().photos()).hasSize(10);
+  }
+
+  @Test
+  @DisplayName("Func14-UTCID05 recordHandover boundary 0 photos throws VALIDATION_ERROR")
+  void recordHandover_zeroPhotos_rejected() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    when(saleRepository.findByIdForUpdate(600L))
+        .thenReturn(Optional.of(sampleSale(ConsignmentSaleStatus.AWAITING_HANDOVER)));
+
+    assertThatThrownBy(() -> service.recordHandover(600L, null, List.of(), ownerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+  }
+
+  @Test
+  @DisplayName("Func14-UTCID06 recordHandover boundary 11 photos throws VALIDATION_ERROR")
+  void recordHandover_elevenPhotos_rejected() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    when(saleRepository.findByIdForUpdate(600L))
+        .thenReturn(Optional.of(sampleSale(ConsignmentSaleStatus.AWAITING_HANDOVER)));
+
+    List<org.springframework.web.multipart.MultipartFile> eleven = new java.util.ArrayList<>();
+    for (int i = 0; i < 11; i++) {
+      eleven.add(new MockMultipartFile("photos", i + ".jpg", "image/jpeg", new byte[] {1}));
+    }
+
+    assertThatThrownBy(() -> service.recordHandover(600L, null, eleven, ownerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+  }
+
+  @Test
+  @DisplayName("Func14-UTCID07 recordHandover sale not found throws CONSIGNMENT_SALE_NOT_FOUND")
+  void recordHandover_saleNotFound_rejected() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    when(saleRepository.findByIdForUpdate(999L)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> service.recordHandover(999L, null, List.of(), ownerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_SALE_NOT_FOUND));
+  }
+
+  @Test
+  @DisplayName("Func14-UTCID08 recordHandover sale belonging to another lab throws CONSIGNMENT_SALE_NOT_FOUND")
+  void recordHandover_wrongLab_rejected() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", 999L);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    when(saleRepository.findByIdForUpdate(600L))
+        .thenReturn(Optional.of(sampleSale(ConsignmentSaleStatus.AWAITING_HANDOVER)));
+
+    assertThatThrownBy(() -> service.recordHandover(600L, null, List.of(), ownerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_SALE_NOT_FOUND));
+  }
+
+  @Test
+  @DisplayName("Func14-UTCID09 recordHandover status AWAITING_PAYMENT throws CONSIGNMENT_STATUS_CONFLICT")
+  void recordHandover_wrongStatus_rejected() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    when(saleRepository.findByIdForUpdate(600L))
+        .thenReturn(Optional.of(sampleSale(ConsignmentSaleStatus.AWAITING_PAYMENT)));
+
+    assertThatThrownBy(() -> service.recordHandover(600L, null, List.of(), ownerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_STATUS_CONFLICT));
+  }
+
+  @Test
+  @DisplayName("Func14-UTCID10 recordHandover mismatched saleCode throws VALIDATION_ERROR")
+  void recordHandover_mismatchedSaleCode_rejected() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    when(saleRepository.findByIdForUpdate(600L))
+        .thenReturn(Optional.of(sampleSale(ConsignmentSaleStatus.AWAITING_HANDOVER)));
+
+    assertThatThrownBy(
+            () ->
+                service.recordHandover(
+                    600L,
+                    new RecordConsignmentHandoverRequest("WRONG_CODE", null),
+                    List.of(new MockMultipartFile("photos", "h1.jpg", "image/jpeg", new byte[] {1})),
+                    ownerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+  }
+
+  @Test
+  @DisplayName("Func14-UTCID11 recordHandover missing listing throws CONSIGNMENT_LISTING_NOT_FOUND")
+  void recordHandover_listingNotFound_rejected() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    when(saleRepository.findByIdForUpdate(600L))
+        .thenReturn(Optional.of(sampleSale(ConsignmentSaleStatus.AWAITING_HANDOVER)));
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(
+            () ->
+                service.recordHandover(
+                    600L,
+                    null,
+                    List.of(new MockMultipartFile("photos", "h1.jpg", "image/jpeg", new byte[] {1})),
+                    ownerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_LISTING_NOT_FOUND));
+  }
+
+  @Test
+  @DisplayName("Func14-UTCID12 recordHandover only empty MultipartFile throws VALIDATION_ERROR")
+  void recordHandover_onlyEmptyPhoto_rejected() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    when(saleRepository.findByIdForUpdate(600L))
+        .thenReturn(Optional.of(sampleSale(ConsignmentSaleStatus.AWAITING_HANDOVER)));
+
+    assertThatThrownBy(
+            () ->
+                service.recordHandover(
+                    600L,
+                    null,
+                    List.of(new MockMultipartFile("photos", "empty.jpg", "image/jpeg", new byte[0])),
+                    ownerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+  }
+
+  @Test
+  @DisplayName("Func15-UTCID02 generateDueSellerPayouts PAY_AT_LAB creates seller payout only (skips lab fee payout)")
+  void generateDueSellerPayouts_payAtLab_skipsLabFeePayout() {
+    ConsignmentSale sale = sampleSale(ConsignmentSaleStatus.COMPLETED);
+    sale.setPaymentMethod(ConsignmentPaymentMethod.PAY_AT_LAB);
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.SOLD);
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.SOLD);
+
+    when(saleRepository.findByStatusAndReturnWindowEndsAtLessThanEqualOrderByIdAsc(
+            ConsignmentSaleStatus.COMPLETED, NOW))
+        .thenReturn(List.of(sale));
+    when(listingRepository.findById(500L)).thenReturn(Optional.of(listing));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(payoutService.createSellerPayoutIfAbsent(SELLER_ID, 600L, 2_550_000L)).thenReturn(true);
+
+    assertThat(service.generateDueSellerPayouts()).isEqualTo(1);
+    verify(payoutService, never())
+        .createLabConsignmentFeePayoutIfAbsent(anyLong(), anyLong(), anyLong());
+  }
+
+  @Test
+  @DisplayName("Func15-UTCID03 generateDueSellerPayouts boundary empty dueSales returns 0")
+  void generateDueSellerPayouts_noDueSales_returnsZero() {
+    when(saleRepository.findByStatusAndReturnWindowEndsAtLessThanEqualOrderByIdAsc(
+            ConsignmentSaleStatus.COMPLETED, NOW))
+        .thenReturn(List.of());
+
+    assertThat(service.generateDueSellerPayouts()).isZero();
+    verify(payoutService, never()).createSellerPayoutIfAbsent(anyLong(), anyLong(), anyLong());
+  }
+
+  @Test
+  @DisplayName("Func15-UTCID04 generateDueSellerPayouts boundary consignmentFeeVnd=0 skips lab fee payout")
+  void generateDueSellerPayouts_zeroConsignmentFee_skipsLabFeePayout() {
+    ConsignmentSale sale = sampleSale(ConsignmentSaleStatus.COMPLETED);
+    sale.setConsignmentFeeVnd(0L);
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.SOLD);
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.SOLD);
+
+    when(saleRepository.findByStatusAndReturnWindowEndsAtLessThanEqualOrderByIdAsc(
+            ConsignmentSaleStatus.COMPLETED, NOW))
+        .thenReturn(List.of(sale));
+    when(listingRepository.findById(500L)).thenReturn(Optional.of(listing));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(payoutService.createSellerPayoutIfAbsent(SELLER_ID, 600L, 2_550_000L)).thenReturn(true);
+
+    assertThat(service.generateDueSellerPayouts()).isEqualTo(1);
+    verify(payoutService, never())
+        .createLabConsignmentFeePayoutIfAbsent(anyLong(), anyLong(), anyLong());
+  }
+
+  @Test
+  @DisplayName("Func15-UTCID05 generateDueSellerPayouts idempotent duplicate returns 0")
+  void generateDueSellerPayouts_alreadyPaid_returnsZero() {
+    ConsignmentSale sale = sampleSale(ConsignmentSaleStatus.COMPLETED);
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.SOLD);
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.SOLD);
+
+    when(saleRepository.findByStatusAndReturnWindowEndsAtLessThanEqualOrderByIdAsc(
+            ConsignmentSaleStatus.COMPLETED, NOW))
+        .thenReturn(List.of(sale));
+    when(listingRepository.findById(500L)).thenReturn(Optional.of(listing));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(payoutService.createSellerPayoutIfAbsent(SELLER_ID, 600L, 2_550_000L)).thenReturn(false);
+
+    assertThat(service.generateDueSellerPayouts()).isZero();
+  }
+
+  @Test
+  @DisplayName("Func15-UTCID06 generateDueSellerPayouts missing listing skips sale gracefully")
+  void generateDueSellerPayouts_missingListing_skipsGracefully() {
+    ConsignmentSale sale = sampleSale(ConsignmentSaleStatus.COMPLETED);
+    when(saleRepository.findByStatusAndReturnWindowEndsAtLessThanEqualOrderByIdAsc(
+            ConsignmentSaleStatus.COMPLETED, NOW))
+        .thenReturn(List.of(sale));
+    when(listingRepository.findById(500L)).thenReturn(Optional.empty());
+
+    assertThat(service.generateDueSellerPayouts()).isZero();
+    verify(payoutService, never()).createSellerPayoutIfAbsent(anyLong(), anyLong(), anyLong());
+  }
+
+  @Test
+  @DisplayName("Func15-UTCID07 generateDueSellerPayouts missing item skips sale gracefully")
+  void generateDueSellerPayouts_missingItem_skipsGracefully() {
+    ConsignmentSale sale = sampleSale(ConsignmentSaleStatus.COMPLETED);
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.SOLD);
+    when(saleRepository.findByStatusAndReturnWindowEndsAtLessThanEqualOrderByIdAsc(
+            ConsignmentSaleStatus.COMPLETED, NOW))
+        .thenReturn(List.of(sale));
+    when(listingRepository.findById(500L)).thenReturn(Optional.of(listing));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.empty());
+
+    assertThat(service.generateDueSellerPayouts()).isZero();
+    verify(payoutService, never()).createSellerPayoutIfAbsent(anyLong(), anyLong(), anyLong());
   }
 
   private static ConsignmentListing sampleListing(ConsignmentListingStatus status) {

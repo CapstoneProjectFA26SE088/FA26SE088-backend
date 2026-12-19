@@ -324,6 +324,87 @@ class PayoutServiceImplTest {
             ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.PAYOUT_ACCOUNT_REQUIRED));
   }
 
+  // -------------------------------------------------------------------------
+  // Additional Unit Test Matrix Cases (Func07)
+  // -------------------------------------------------------------------------
+
+  @Test
+  @DisplayName("Func07-UTCID02 markPaid for SELLER payout copies personal bank snapshot and notifies seller")
+  void markPaid_sellerPayout_succeedsAndNotifiesSeller() {
+    Payout payout = new Payout();
+    ReflectionTestUtils.setField(payout, "id", 200L);
+    payout.setPayoutCode("POSELLER01");
+    payout.setRecipientType(PayoutRecipientType.SELLER);
+    payout.setRecipientAccountId(77L);
+    payout.setAmountVnd(2_550_000L);
+    payout.setStatus(PayoutStatus.PENDING);
+
+    PayoutAccount bank = new PayoutAccount();
+    bank.setUserAccountId(77L);
+    bank.setBankName("Vietcombank");
+    bank.setBankAccountNumber("0011001234567");
+    bank.setAccountHolderName("NGUYEN VAN SELLER");
+
+    when(payoutRepository.findByIdForUpdate(200L)).thenReturn(Optional.of(payout));
+    when(payoutAccountRepository.findByUserAccountId(77L)).thenReturn(Optional.of(bank));
+    when(storageClient.upload(any(), any(), any(), anyLong())).thenReturn("payouts/seller-200.png");
+    when(payoutRepository.save(any(Payout.class))).thenAnswer(i -> i.getArgument(0));
+    when(payoutItemRepository.findByPayoutId(200L)).thenReturn(List.of());
+
+    PayoutResponse res =
+        payoutService.markPaid(
+            200L,
+            new MockMultipartFile("receipt", "s.png", "image/png", new byte[] {1, 2, 3}),
+            admin);
+
+    assertThat(res.status()).isEqualTo(PayoutStatus.PAID);
+    assertThat(res.bankAccountNumber()).isEqualTo("0011001234567");
+    verify(notificationService).notify(eq(77L), any(), any(), any(), any());
+  }
+
+  @Test
+  @DisplayName("Func07-UTCID03 markPaid boundary empty receipt file (0 bytes) throws PAYOUT_RECEIPT_REQUIRED")
+  void markPaid_emptyReceiptFile_rejected() {
+    MockMultipartFile empty = new MockMultipartFile("receipt", "empty.png", "image/png", new byte[0]);
+    assertThatThrownBy(() -> payoutService.markPaid(100L, empty, admin))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.PAYOUT_RECEIPT_REQUIRED));
+  }
+
+  @Test
+  @DisplayName("Func07-UTCID07 markPaid payoutId not found throws PAYOUT_NOT_FOUND")
+  void markPaid_payoutNotFound_throwsNotFound() {
+    when(payoutRepository.findByIdForUpdate(999L)).thenReturn(Optional.empty());
+    assertThatThrownBy(
+            () ->
+                payoutService.markPaid(
+                    999L,
+                    new MockMultipartFile("receipt", "b.png", "image/png", new byte[2]),
+                    admin))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.PAYOUT_NOT_FOUND));
+  }
+
+  @Test
+  @DisplayName("Func07-UTCID08 markPaid FAILED payout throws PAYOUT_INVALID_STATE")
+  void markPaid_failedStatus_throwsInvalidState() {
+    Payout payout = pendingPayout();
+    payout.setStatus(PayoutStatus.FAILED);
+    when(payoutRepository.findByIdForUpdate(100L)).thenReturn(Optional.of(payout));
+
+    assertThatThrownBy(
+            () ->
+                payoutService.markPaid(
+                    100L,
+                    new MockMultipartFile("receipt", "b.png", "image/png", new byte[2]),
+                    admin))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.PAYOUT_INVALID_STATE));
+  }
+
   private static Payout pendingPayout() {
     Payout payout = new Payout();
     ReflectionTestUtils.setField(payout, "id", 100L);

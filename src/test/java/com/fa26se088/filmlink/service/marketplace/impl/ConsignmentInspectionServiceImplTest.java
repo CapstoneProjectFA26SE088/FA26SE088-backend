@@ -328,6 +328,396 @@ class ConsignmentInspectionServiceImplTest {
                     .isEqualTo(ErrorCode.CONSIGNMENT_CHECK_CODE_INVALID));
   }
 
+  // -------------------------------------------------------------------------
+  // Additional Unit Test Matrix Cases (Func10, Func11)
+  // -------------------------------------------------------------------------
+
+  private static CreateConsignmentBookingRequest validBookingRequest() {
+    return new CreateConsignmentBookingRequest(
+        LAB_ID,
+        SLOT_10_00_VN,
+        new CreateConsignmentItemRequest(
+            ConsignmentItemType.CAMERA_BODY,
+            "Canon AE-1",
+            "Máy phim hoạt động bình thường, cần kiểm định thêm.",
+            2_500_000L));
+  }
+
+  @Test
+  @DisplayName("Func10-UTCID02 createBooking boundary pending == maxPending-1 (4 of 5) succeeds")
+  void createBooking_pendingAtMaxMinusOne_succeeds() {
+    ConsignmentLabSettings settings = acceptingSettings((short) 30, (short) 2);
+    when(filmLabService.getLabForOrdering(LAB_ID))
+        .thenReturn(new OrderingFilmLabResponse(LAB_ID, OWNER_ID, "Lab B", true));
+    when(filmLabService.getMyProfile(OWNER_ID)).thenReturn(emptyHoursProfile());
+    when(settingsRepository.findByFilmLabIdForUpdate(LAB_ID)).thenReturn(Optional.of(settings));
+    when(systemParameterService.getInteger(SystemParameterKey.CONSIGNMENT_MAX_PENDING_BOOKINGS))
+        .thenReturn(5);
+    when(bookingRepository.countBySellerAccountIdAndStatus(SELLER_ID, ConsignmentBookingStatus.BOOKED))
+        .thenReturn(4L);
+    when(bookingRepository.countByFilmLabIdAndSlotStartAtAndStatusIn(eq(LAB_ID), eq(SLOT_10_00_VN), any()))
+        .thenReturn(1L);
+    when(bookingRepository.save(any(ConsignmentBooking.class)))
+        .thenAnswer(
+            i -> {
+              ConsignmentBooking b = i.getArgument(0);
+              ReflectionTestUtils.setField(b, "id", 101L);
+              return b;
+            });
+    when(itemRepository.save(any(ConsignmentItem.class)))
+        .thenAnswer(
+            i -> {
+              ConsignmentItem it = i.getArgument(0);
+              ReflectionTestUtils.setField(it, "id", 202L);
+              return it;
+            });
+
+    ConsignmentBookingResponse res = service.createBooking(validBookingRequest(), sellerAuth);
+
+    assertThat(res.status()).isEqualTo(ConsignmentBookingStatus.BOOKED);
+  }
+
+  @Test
+  @DisplayName("Func10-UTCID03 createBooking boundary pending == maxPending throws CONSIGNMENT_BOOKING_LIMIT_EXCEEDED")
+  void createBooking_pendingAtLimit_rejected() {
+    ConsignmentLabSettings settings = acceptingSettings((short) 30, (short) 2);
+    when(filmLabService.getLabForOrdering(LAB_ID))
+        .thenReturn(new OrderingFilmLabResponse(LAB_ID, OWNER_ID, "Lab B", true));
+    when(settingsRepository.findByFilmLabIdForUpdate(LAB_ID)).thenReturn(Optional.of(settings));
+    when(systemParameterService.getInteger(SystemParameterKey.CONSIGNMENT_MAX_PENDING_BOOKINGS))
+        .thenReturn(5);
+    when(bookingRepository.countBySellerAccountIdAndStatus(SELLER_ID, ConsignmentBookingStatus.BOOKED))
+        .thenReturn(5L);
+
+    assertThatThrownBy(() -> service.createBooking(validBookingRequest(), sellerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex ->
+                assertThat(ex.getErrorCode())
+                    .isEqualTo(ErrorCode.CONSIGNMENT_BOOKING_LIMIT_EXCEEDED));
+  }
+
+  @Test
+  @DisplayName("Func10-UTCID05 createBooking lab owner self-booking throws CONSIGNMENT_NOT_ACCEPTING")
+  void createBooking_ownerSelfBooking_rejected() {
+    when(filmLabService.getLabForOrdering(LAB_ID))
+        .thenReturn(new OrderingFilmLabResponse(LAB_ID, OWNER_ID, "Lab B", true));
+
+    assertThatThrownBy(() -> service.createBooking(validBookingRequest(), ownerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_NOT_ACCEPTING));
+  }
+
+  @Test
+  @DisplayName("Func10-UTCID06 createBooking lab settings missing throws CONSIGNMENT_NOT_ACCEPTING")
+  void createBooking_missingSettings_rejected() {
+    when(filmLabService.getLabForOrdering(LAB_ID))
+        .thenReturn(new OrderingFilmLabResponse(LAB_ID, OWNER_ID, "Lab B", true));
+    when(settingsRepository.findByFilmLabIdForUpdate(LAB_ID)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> service.createBooking(validBookingRequest(), sellerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_NOT_ACCEPTING));
+  }
+
+  @Test
+  @DisplayName("Func10-UTCID07 createBooking lab acceptingConsignments=false throws CONSIGNMENT_NOT_ACCEPTING")
+  void createBooking_notAccepting_rejected() {
+    ConsignmentLabSettings settings = acceptingSettings((short) 30, (short) 2);
+    settings.setAcceptingConsignments(false);
+    when(filmLabService.getLabForOrdering(LAB_ID))
+        .thenReturn(new OrderingFilmLabResponse(LAB_ID, OWNER_ID, "Lab B", true));
+    when(settingsRepository.findByFilmLabIdForUpdate(LAB_ID)).thenReturn(Optional.of(settings));
+
+    assertThatThrownBy(() -> service.createBooking(validBookingRequest(), sellerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_NOT_ACCEPTING));
+  }
+
+  @Test
+  @DisplayName("Func10-UTCID08 createBooking misaligned slot throws CONSIGNMENT_SLOT_INVALID")
+  void createBooking_slotMisaligned_rejected() {
+    ConsignmentLabSettings settings = acceptingSettings((short) 30, (short) 2);
+    when(filmLabService.getLabForOrdering(LAB_ID))
+        .thenReturn(new OrderingFilmLabResponse(LAB_ID, OWNER_ID, "Lab B", true));
+    when(filmLabService.getMyProfile(OWNER_ID)).thenReturn(emptyHoursProfile());
+    when(settingsRepository.findByFilmLabIdForUpdate(LAB_ID)).thenReturn(Optional.of(settings));
+    when(systemParameterService.getInteger(SystemParameterKey.CONSIGNMENT_MAX_PENDING_BOOKINGS))
+        .thenReturn(5);
+    when(bookingRepository.countBySellerAccountIdAndStatus(SELLER_ID, ConsignmentBookingStatus.BOOKED))
+        .thenReturn(0L);
+
+    CreateConsignmentBookingRequest misalignedReq =
+        new CreateConsignmentBookingRequest(
+            LAB_ID,
+            SLOT_10_00_VN.plusSeconds(10 * 60),
+            new CreateConsignmentItemRequest(
+                ConsignmentItemType.CAMERA_BODY,
+                "Canon AE-1",
+                "Máy phim hoạt động bình thường, cần kiểm định thêm.",
+                2_500_000L));
+
+    assertThatThrownBy(() -> service.createBooking(misalignedReq, sellerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_SLOT_INVALID));
+  }
+
+  @Test
+  @DisplayName("Func10-UTCID09 createBooking short sellerDescription (<20 chars) throws VALIDATION_ERROR")
+  void createBooking_shortDescription_rejected() {
+    ConsignmentLabSettings settings = acceptingSettings((short) 30, (short) 2);
+    when(filmLabService.getLabForOrdering(LAB_ID))
+        .thenReturn(new OrderingFilmLabResponse(LAB_ID, OWNER_ID, "Lab B", true));
+    when(filmLabService.getMyProfile(OWNER_ID)).thenReturn(emptyHoursProfile());
+    when(settingsRepository.findByFilmLabIdForUpdate(LAB_ID)).thenReturn(Optional.of(settings));
+    when(systemParameterService.getInteger(SystemParameterKey.CONSIGNMENT_MAX_PENDING_BOOKINGS))
+        .thenReturn(5);
+    when(bookingRepository.countBySellerAccountIdAndStatus(SELLER_ID, ConsignmentBookingStatus.BOOKED))
+        .thenReturn(0L);
+    when(bookingRepository.countByFilmLabIdAndSlotStartAtAndStatusIn(eq(LAB_ID), eq(SLOT_10_00_VN), any()))
+        .thenReturn(0L);
+
+    CreateConsignmentBookingRequest shortDescReq =
+        new CreateConsignmentBookingRequest(
+            LAB_ID,
+            SLOT_10_00_VN,
+            new CreateConsignmentItemRequest(
+                ConsignmentItemType.CAMERA_BODY, "Canon AE-1", "Quá ngắn", 2_500_000L));
+
+    assertThatThrownBy(() -> service.createBooking(shortDescReq, sellerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+  }
+
+  @Test
+  @DisplayName("Func11-UTCID02 recordConditionReport DECLINED transitions item to AWAITING_COLLECTION")
+  void recordConditionReport_declined_transitionsToAwaitingCollection() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+
+    ConsignmentBooking booking = new ConsignmentBooking();
+    booking.setFilmLabId(LAB_ID);
+    booking.setSellerAccountId(SELLER_ID);
+    ConsignmentItem item = new ConsignmentItem();
+    ReflectionTestUtils.setField(item, "id", 205L);
+    item.setBooking(booking);
+    item.setItemType(ConsignmentItemType.CAMERA_BODY);
+    item.setItemName("Canon AE-1");
+    item.setStatus(ConsignmentItemStatus.AWAITING_INSPECTION);
+
+    when(itemRepository.findByIdWithBooking(205L)).thenReturn(Optional.of(item));
+    when(reportRepository.findByConsignmentItemId(205L)).thenReturn(Optional.empty());
+    when(reportRepository.save(any(ConditionReport.class)))
+        .thenAnswer(
+            i -> {
+              ConditionReport r = i.getArgument(0);
+              ReflectionTestUtils.setField(r, "id", 305L);
+              return r;
+            });
+    when(itemPhotoRepository.saveAll(any())).thenAnswer(i -> i.getArgument(0));
+    when(itemRepository.save(any(ConsignmentItem.class))).thenAnswer(i -> i.getArgument(0));
+    when(storageClient.upload(any(), anyString(), any(), anyLong())).thenReturn("p/d.jpg");
+    when(storageClient.signedUrl(anyString())).thenReturn(URI.create("http://localhost:8080/d.jpg"));
+
+    RecordConditionReportRequest req =
+        new RecordConditionReportRequest(
+            null,
+            ConditionConclusion.DECLINED,
+            "Màn trập kẹt hoàn toàn, không đủ điều kiện ký gửi.",
+            null,
+            null,
+            null,
+            List.of());
+
+    ConditionReportResponse res =
+        service.recordConditionReport(205L, req, List.of(photo("1.jpg")), ownerAuth);
+
+    assertThat(res.conclusion()).isEqualTo(ConditionConclusion.DECLINED);
+    assertThat(item.getStatus()).isEqualTo(ConsignmentItemStatus.AWAITING_COLLECTION);
+    assertThat(item.getCollectionDueAt()).isNotNull();
+  }
+
+  @Test
+  @DisplayName("Func11-UTCID03 recordConditionReport boundary 3 photos for ACCEPTED throws VALIDATION_ERROR")
+  void recordConditionReport_acceptedWith3Photos_rejected() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+
+    ConsignmentBooking booking = new ConsignmentBooking();
+    booking.setFilmLabId(LAB_ID);
+    ConsignmentItem item = new ConsignmentItem();
+    ReflectionTestUtils.setField(item, "id", 206L);
+    item.setBooking(booking);
+    item.setItemType(ConsignmentItemType.CAMERA_BODY);
+    item.setStatus(ConsignmentItemStatus.AWAITING_INSPECTION);
+
+    when(itemRepository.findByIdWithBooking(206L)).thenReturn(Optional.of(item));
+    when(reportRepository.findByConsignmentItemId(206L)).thenReturn(Optional.empty());
+
+    RecordConditionReportRequest req =
+        new RecordConditionReportRequest(
+            ConditionGrade.A,
+            ConditionConclusion.ACCEPTED,
+            null,
+            null,
+            null,
+            null,
+            List.of(
+                new ConditionCheckItemRequest(
+                    ConditionCheckCode.SHUTTER, ConditionCheckResult.PASS, null)));
+
+    assertThatThrownBy(
+            () ->
+                service.recordConditionReport(
+                    206L, req, List.of(photo("1.jpg"), photo("2.jpg"), photo("3.jpg")), ownerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+  }
+
+  @Test
+  @DisplayName("Func11-UTCID04 recordConditionReport boundary 21 photos throws VALIDATION_ERROR")
+  void recordConditionReport_21Photos_rejected() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+
+    ConsignmentBooking booking = new ConsignmentBooking();
+    booking.setFilmLabId(LAB_ID);
+    ConsignmentItem item = new ConsignmentItem();
+    ReflectionTestUtils.setField(item, "id", 207L);
+    item.setBooking(booking);
+    item.setItemType(ConsignmentItemType.CAMERA_BODY);
+    item.setStatus(ConsignmentItemStatus.AWAITING_INSPECTION);
+
+    when(itemRepository.findByIdWithBooking(207L)).thenReturn(Optional.of(item));
+    when(reportRepository.findByConsignmentItemId(207L)).thenReturn(Optional.empty());
+
+    List<MultipartFile> twentyOne = new java.util.ArrayList<>();
+    for (int i = 0; i < 21; i++) {
+      twentyOne.add(photo(i + ".jpg"));
+    }
+    RecordConditionReportRequest req =
+        new RecordConditionReportRequest(
+            ConditionGrade.A,
+            ConditionConclusion.ACCEPTED,
+            null,
+            null,
+            null,
+            null,
+            List.of(
+                new ConditionCheckItemRequest(
+                    ConditionCheckCode.SHUTTER, ConditionCheckResult.PASS, null)));
+
+    assertThatThrownBy(() -> service.recordConditionReport(207L, req, twentyOne, ownerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+  }
+
+  @Test
+  @DisplayName("Func11-UTCID05 recordConditionReport item not found throws CONSIGNMENT_ITEM_NOT_FOUND")
+  void recordConditionReport_itemNotFound_rejected() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    when(itemRepository.findByIdWithBooking(999L)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> service.recordConditionReport(999L, null, List.of(), ownerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_ITEM_NOT_FOUND));
+  }
+
+  @Test
+  @DisplayName("Func11-UTCID06 recordConditionReport item belonging to another lab throws CONSIGNMENT_ITEM_NOT_FOUND")
+  void recordConditionReport_wrongLab_rejected() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+
+    ConsignmentBooking otherBooking = new ConsignmentBooking();
+    otherBooking.setFilmLabId(999L);
+    ConsignmentItem item = new ConsignmentItem();
+    ReflectionTestUtils.setField(item, "id", 208L);
+    item.setBooking(otherBooking);
+    when(itemRepository.findByIdWithBooking(208L)).thenReturn(Optional.of(item));
+
+    assertThatThrownBy(() -> service.recordConditionReport(208L, null, List.of(), ownerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_ITEM_NOT_FOUND));
+  }
+
+  @Test
+  @DisplayName("Func11-UTCID07 recordConditionReport wrong item status throws CONSIGNMENT_STATUS_CONFLICT")
+  void recordConditionReport_wrongStatus_rejected() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+
+    ConsignmentBooking booking = new ConsignmentBooking();
+    booking.setFilmLabId(LAB_ID);
+    ConsignmentItem item = new ConsignmentItem();
+    ReflectionTestUtils.setField(item, "id", 209L);
+    item.setBooking(booking);
+    item.setStatus(ConsignmentItemStatus.AWAITING_DROP_OFF);
+    when(itemRepository.findByIdWithBooking(209L)).thenReturn(Optional.of(item));
+
+    assertThatThrownBy(() -> service.recordConditionReport(209L, null, List.of(), ownerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_STATUS_CONFLICT));
+  }
+
+  @Test
+  @DisplayName("Func11-UTCID08 recordConditionReport ACCEPTED without overallGrade throws VALIDATION_ERROR")
+  void recordConditionReport_acceptedWithoutGrade_rejected() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+
+    ConsignmentBooking booking = new ConsignmentBooking();
+    booking.setFilmLabId(LAB_ID);
+    ConsignmentItem item = new ConsignmentItem();
+    ReflectionTestUtils.setField(item, "id", 210L);
+    item.setBooking(booking);
+    item.setItemType(ConsignmentItemType.CAMERA_BODY);
+    item.setStatus(ConsignmentItemStatus.AWAITING_INSPECTION);
+    when(itemRepository.findByIdWithBooking(210L)).thenReturn(Optional.of(item));
+    when(reportRepository.findByConsignmentItemId(210L)).thenReturn(Optional.empty());
+
+    RecordConditionReportRequest req =
+        new RecordConditionReportRequest(
+            null,
+            ConditionConclusion.ACCEPTED,
+            null,
+            null,
+            null,
+            null,
+            List.of(
+                new ConditionCheckItemRequest(
+                    ConditionCheckCode.SHUTTER, ConditionCheckResult.PASS, null)));
+
+    assertThatThrownBy(
+            () ->
+                service.recordConditionReport(
+                    210L,
+                    req,
+                    List.of(photo("1.jpg"), photo("2.jpg"), photo("3.jpg"), photo("4.jpg")),
+                    ownerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+  }
+
   private static ConsignmentLabSettings acceptingSettings(short slotMinutes, short capacity) {
     ConsignmentLabSettings s = new ConsignmentLabSettings();
     s.setFilmLabId(LAB_ID);
