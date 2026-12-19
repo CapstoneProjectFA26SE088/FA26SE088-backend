@@ -24,11 +24,14 @@ import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
 import com.fa26se088.filmlink.entity.account.UserAccount;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.repository.account.UserAccountRepository;
+import com.fa26se088.filmlink.scheduler.ConsignmentBookingMissedJob;
 import com.fa26se088.filmlink.scheduler.PayoutGenerationJob;
+import com.fa26se088.filmlink.scheduler.PriceOfferExpiryJob;
 import com.fa26se088.filmlink.security.JwtTokenProvider;
 import com.fa26se088.filmlink.service.lab.impl.FilmLabFixture;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentSaleService;
 import com.fa26se088.filmlink.service.notification.NotificationService;
+import com.fa26se088.filmlink.service.payment.CommissionDebtService;
 import com.jayway.jsonpath.JsonPath;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
@@ -83,6 +86,9 @@ class ConsignmentMarketplaceIntegrationTest {
   @Autowired private TransactionTemplate transactionTemplate;
   @Autowired private StorageClient storageClient;
   @Autowired private PayoutGenerationJob payoutGenerationJob;
+  @Autowired private PriceOfferExpiryJob priceOfferExpiryJob;
+  @Autowired private ConsignmentBookingMissedJob consignmentBookingMissedJob;
+  @Autowired private CommissionDebtService commissionDebtService;
   @Autowired private ConsignmentSaleService consignmentSaleService;
 
   @MockitoBean private NotificationService notificationService;
@@ -164,6 +170,8 @@ class ConsignmentMarketplaceIntegrationTest {
 
             jdbcTemplate.update(
                 "DELETE FROM payout_items WHERE consignment_sale_id IN (" + saleIds + ")");
+            jdbcTemplate.update("DELETE FROM payouts WHERE film_lab_id = ?", id);
+            jdbcTemplate.update("DELETE FROM payout_accounts WHERE film_lab_id = ?", id);
             if (seller != null) {
               jdbcTemplate.update(
                   "DELETE FROM payouts WHERE recipient_account_id = ?", seller.getId());
@@ -565,13 +573,26 @@ class ConsignmentMarketplaceIntegrationTest {
             SELECT p.recipient_type, p.status, p.amount_vnd, p.bank_account_number
             FROM payouts p
             JOIN payout_items pi ON pi.payout_id = p.id
-            WHERE pi.consignment_sale_id = ?
+            WHERE pi.consignment_sale_id = ? AND pi.recipient_type = 'SELLER'
             """,
             saleId);
     assertThat(sellerPayout.get("recipient_type")).isEqualTo("SELLER");
     assertThat(sellerPayout.get("status")).isEqualTo("PENDING");
     assertThat(((Number) sellerPayout.get("amount_vnd")).longValue()).isEqualTo(2_550_000L);
     assertThat(sellerPayout.get("bank_account_number")).isEqualTo("1903999888777");
+
+    Map<String, Object> labPayout =
+        jdbcTemplate.queryForMap(
+            """
+            SELECT p.recipient_type, p.status, p.amount_vnd
+            FROM payouts p
+            JOIN payout_items pi ON pi.payout_id = p.id
+            WHERE pi.consignment_sale_id = ? AND pi.recipient_type = 'FILM_LAB'
+            """,
+            saleId);
+    assertThat(labPayout.get("recipient_type")).isEqualTo("FILM_LAB");
+    assertThat(labPayout.get("status")).isEqualTo("PENDING");
+    assertThat(((Number) labPayout.get("amount_vnd")).longValue()).isEqualTo(300_000L);
 
     // 7. Seller thấy payout PENDING ở danh sách payout và danh sách giao dịch của mình
     mockMvc
@@ -593,7 +614,9 @@ class ConsignmentMarketplaceIntegrationTest {
     UserAccount admin = fixture.createAccount(UserAccountRole.ADMIN);
     long payoutId =
         jdbcTemplate.queryForObject(
-            "SELECT payout_id FROM payout_items WHERE consignment_sale_id = ?", Long.class, saleId);
+            "SELECT payout_id FROM payout_items WHERE consignment_sale_id = ? AND recipient_type = 'SELLER'",
+            Long.class,
+            saleId);
     mockMvc
         .perform(
             multipart("/api/v1/admin/payouts/" + payoutId + "/paid")
@@ -1468,6 +1491,511 @@ class ConsignmentMarketplaceIntegrationTest {
                   "isDeliveryAvailable": false
                 }
                 """));
+  }
+
+  @Test
+  @DisplayName(
+      "TC-F21-02 & TC-SM13-09 vượt 3 vòng trả 422 MSG35; quá hạn 72h trước cron bị chặn 409; job hết hạn chuyển EXPIRED & AWAITING_COLLECTION")
+  void tcF2102_round4RefusedAndPreCronExpiryAndExpiryJob() throws Exception {
+    enableLabConsignment();
+    LocalDate day = LocalDate.now(VIETNAM_ZONE).plusDays(3);
+    long itemId = createInspectedItemAt(day, LocalTime.of(9, 0));
+
+    // Vòng 1: Lab -> Seller counter
+    long labR1 =
+        ((Number) JsonPath.read(offerPrice(itemId, 2_500_000L).andReturn().getResponse().getContentAsString(), "$.id"))
+            .longValue();
+    long sellerR1 =
+        ((Number)
+                JsonPath.read(
+                    mockMvc
+                        .perform(
+                            post("/api/v1/consignments/offers/" + labR1 + "/counter")
+                                .header(HttpHeaders.AUTHORIZATION, bearer(seller))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                    """
+                                    {"priceVnd": 3100000, "justification": "Máy giữ kỹ, có dây đeo zin."}
+                                    """))
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(),
+                    "$.id"))
+            .longValue();
+
+    // Vòng 2: Lab counter -> Seller counter
+    long labR2 =
+        ((Number)
+                JsonPath.read(
+                    mockMvc
+                        .perform(
+                            post("/api/v1/lab/consignments/offers/" + sellerR1 + "/counter")
+                                .header(HttpHeaders.AUTHORIZATION, bearer(owner))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                    """
+                                    {"priceVnd": 2800000, "justification": "Thị trường hiện tại giá máy hạng B quanh mức 2.8 triệu đồng."}
+                                    """))
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(),
+                    "$.id"))
+            .longValue();
+    long sellerR2 =
+        ((Number)
+                JsonPath.read(
+                    mockMvc
+                        .perform(
+                            post("/api/v1/consignments/offers/" + labR2 + "/counter")
+                                .header(HttpHeaders.AUTHORIZATION, bearer(seller))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                    """
+                                    {"priceVnd": 3000000, "justification": "Mong chốt tròn 3 triệu."}
+                                    """))
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(),
+                    "$.id"))
+            .longValue();
+
+    // Vòng 3: Lab counter -> Seller counter
+    long labR3 =
+        ((Number)
+                JsonPath.read(
+                    mockMvc
+                        .perform(
+                            post("/api/v1/lab/consignments/offers/" + sellerR2 + "/counter")
+                                .header(HttpHeaders.AUTHORIZATION, bearer(owner))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                    """
+                                    {"priceVnd": 2900000, "justification": "Mức giá cuối cùng Lab có thể hỗ trợ đăng bán nhanh trong 60 ngày."}
+                                    """))
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(),
+                    "$.id"))
+            .longValue();
+    long sellerR3 =
+        ((Number)
+                JsonPath.read(
+                    mockMvc
+                        .perform(
+                            post("/api/v1/consignments/offers/" + labR3 + "/counter")
+                                .header(HttpHeaders.AUTHORIZATION, bearer(seller))
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                    """
+                                    {"priceVnd": 2950000, "justification": "Giá cuối vòng 3 từ người bán."}
+                                    """))
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(),
+                    "$.id"))
+            .longValue();
+
+    // Vòng 4 bị từ chối với 409 CONSIGNMENT_OFFER_MAX_ROUNDS_EXCEEDED (MSG35)
+    mockMvc
+        .perform(
+            post("/api/v1/lab/consignments/offers/" + sellerR3 + "/counter")
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """
+                    {"priceVnd": 2920000, "justification": "Đề xuất thử vòng 4 vượt giới hạn tối đa ba vòng thương lượng."}
+                    """))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.errorCode").value("CONSIGNMENT_OFFER_MAX_ROUNDS_EXCEEDED"))
+        .andExpect(jsonPath("$.messageCode").value("MSG35"));
+
+    // Tạo thêm một thiết bị đã kiểm định với đề xuất giá quá hạn 72h (chưa chạy cron)
+    long expiredItemId = createInspectedItemAt(day, LocalTime.of(10, 0));
+    jdbcTemplate.update(
+        "UPDATE consignment_items SET status = 'AWAITING_SELLER_CONFIRMATION' WHERE id = ?",
+        expiredItemId);
+    long overdueOfferId =
+        jdbcTemplate.queryForObject(
+            """
+            INSERT INTO price_offers (
+              consignment_item_id, purpose, round_number, offered_by_party, offered_by_account_id,
+              price_vnd, justification, status, response_due_at
+            ) VALUES (?, 'INITIAL', 1, 'LAB', ?, 2800000,
+                      'Đề xuất giá kiểm thử hết hạn phản hồi quá 72 giờ trước khi cron chạy.',
+                      'PENDING', ?)
+            RETURNING id
+            """,
+            Long.class,
+            expiredItemId,
+            owner.getId(),
+            Timestamp.from(Instant.now().minus(Duration.ofHours(1))));
+
+    // Thao tác accept hoặc counter trước khi cron chạy phải bị chặn 409 CONSIGNMENT_OFFER_EXPIRED
+    mockMvc
+        .perform(
+            post("/api/v1/consignments/offers/" + overdueOfferId + "/accept")
+                .header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.errorCode").value("CONSIGNMENT_OFFER_EXPIRED"));
+
+    mockMvc
+        .perform(
+            post("/api/v1/consignments/offers/" + overdueOfferId + "/counter")
+                .header(HttpHeaders.AUTHORIZATION, bearer(seller))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"priceVnd\": 2950000, \"justification\": \"Thử counter sau 72h\"}"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.errorCode").value("CONSIGNMENT_OFFER_EXPIRED"));
+
+    // Chạy job hết hạn 72h -> offer EXPIRED, item AWAITING_COLLECTION (EXPIRED_NO_RESPONSE)
+    priceOfferExpiryJob.run();
+    priceOfferExpiryJob.run();
+
+    String offerStatus =
+        jdbcTemplate.queryForObject(
+            "SELECT status FROM price_offers WHERE id = ?", String.class, overdueOfferId);
+    Map<String, Object> itemRow =
+        jdbcTemplate.queryForMap(
+            "SELECT status, closing_reason FROM consignment_items WHERE id = ?", expiredItemId);
+    assertThat(offerStatus).isEqualTo("EXPIRED");
+    assertThat(itemRow.get("status")).isEqualTo("AWAITING_COLLECTION");
+    assertThat(itemRow.get("closing_reason")).isEqualTo("EXPIRED_NO_RESPONSE");
+  }
+
+  @Test
+  @DisplayName(
+      "TC-SM13-03 người bán huỷ lịch BOOKED -> CANCELLED; lịch quá 24h không tới -> job đánh dấu MISSED & trả slot")
+  void tcSm1303_cancelBookingAndMissedBookingJob() throws Exception {
+    enableLabConsignment();
+    LocalDate day = LocalDate.now(VIETNAM_ZONE).plusDays(4);
+
+    // 1. Seller huỷ lịch BOOKED
+    String bookingJson =
+        bookAt(day, LocalTime.of(9, 0))
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    long bookingId = ((Number) JsonPath.read(bookingJson, "$.id")).longValue();
+
+    mockMvc
+        .perform(
+            post("/api/v1/consignments/bookings/" + bookingId + "/cancel")
+                .header(HttpHeaders.AUTHORIZATION, bearer(seller))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"reason\":\"Bận việc đột xuất\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("CANCELLED"))
+        .andExpect(jsonPath("$.item.status").value("CANCELLED"));
+
+    // 2. Tạo lịch mới và đẩy slot_end_at quá 25 giờ -> job đánh dấu MISSED
+    String overdueJson =
+        bookAt(day, LocalTime.of(10, 0))
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    long overdueBookingId = ((Number) JsonPath.read(overdueJson, "$.id")).longValue();
+    long overdueItemId = ((Number) JsonPath.read(overdueJson, "$.item.id")).longValue();
+
+    Instant pastStart = Instant.now().minus(Duration.ofHours(26));
+    Instant pastEnd = Instant.now().minus(Duration.ofHours(25));
+    jdbcTemplate.update(
+        "UPDATE consignment_bookings SET slot_start_at = ?, slot_end_at = ? WHERE id = ?",
+        Timestamp.from(pastStart),
+        Timestamp.from(pastEnd),
+        overdueBookingId);
+
+    consignmentBookingMissedJob.run();
+    consignmentBookingMissedJob.run();
+
+    String bookingStatus =
+        jdbcTemplate.queryForObject(
+            "SELECT status FROM consignment_bookings WHERE id = ?", String.class, overdueBookingId);
+    Map<String, Object> itemRow =
+        jdbcTemplate.queryForMap(
+            "SELECT status, closing_reason FROM consignment_items WHERE id = ?", overdueItemId);
+    assertThat(bookingStatus).isEqualTo("MISSED");
+    assertThat(itemRow.get("status")).isEqualTo("CANCELLED");
+    assertThat(itemRow.get("closing_reason")).isEqualTo("BOOKING_MISSED");
+  }
+
+  @Test
+  @DisplayName(
+      "TC-SM16-02 mua PAY_AT_LAB -> AWAITING_HANDOVER, bàn giao ghi thu tại quầy + Commission DEBT vào công nợ tháng, chỉ tạo SELLER payout")
+  void tcSm1602_payAtLabSale_recordsDebtCommissionAndSellerPayoutOnly() throws Exception {
+    enableLabConsignment();
+    LocalDate day = LocalDate.now(VIETNAM_ZONE).plusDays(5);
+    long itemId = createInspectedItemAt(day, LocalTime.of(9, 0));
+    long offerId =
+        ((Number)
+                JsonPath.read(
+                    offerPrice(itemId, 3_000_000L).andReturn().getResponse().getContentAsString(),
+                    "$.id"))
+            .longValue();
+    mockMvc
+        .perform(
+            post("/api/v1/consignments/offers/" + offerId + "/accept")
+                .header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(status().isOk());
+    long listingId =
+        ((Number)
+                JsonPath.read(
+                    publishListing(itemId).andReturn().getResponse().getContentAsString(), "$.id"))
+            .longValue();
+
+    // Buyer đặt mua PAY_AT_LAB + PICKUP_AT_LAB -> vào thẳng AWAITING_HANDOVER, không có link VNPay
+    String saleJson =
+        mockMvc
+            .perform(
+                post("/api/v1/consignment-listings/" + listingId + "/purchases")
+                    .header(HttpHeaders.AUTHORIZATION, bearer(buyer))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(
+                        """
+                        {
+                          "idempotencyKey": "%s",
+                          "paymentMethod": "PAY_AT_LAB",
+                          "handoverMethod": "PICKUP_AT_LAB"
+                        }
+                        """
+                            .formatted(UUID.randomUUID())))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.status").value("AWAITING_HANDOVER"))
+            .andExpect(jsonPath("$.paymentMethod").value("PAY_AT_LAB"))
+            .andExpect(jsonPath("$.paymentLink").doesNotExist())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    long saleId = ((Number) JsonPath.read(saleJson, "$.id")).longValue();
+
+    // Lab bàn giao kèm 2 ảnh -> ghi nhận thu PAY_AT_LAB SUCCEEDED + Commission DEBT OPEN
+    mockMvc
+        .perform(
+            multipart("/api/v1/lab/consignments/sales/" + saleId + "/handover")
+                .file(new MockMultipartFile("photos", "h1.jpg", "image/jpeg", sampleJpeg(41)))
+                .file(new MockMultipartFile("photos", "h2.jpg", "image/jpeg", sampleJpeg(42)))
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("COMPLETED"))
+        .andExpect(jsonPath("$.consignmentFeeVnd").value(300_000))
+        .andExpect(jsonPath("$.commissionVnd").value(150_000))
+        .andExpect(jsonPath("$.sellerPayoutVnd").value(2_550_000));
+
+    Map<String, Object> paymentRow =
+        jdbcTemplate.queryForMap(
+            "SELECT method, status, amount_vnd FROM payments WHERE consignment_sale_id = ?",
+            saleId);
+    assertThat(paymentRow.get("method")).isEqualTo("PAY_AT_LAB");
+    assertThat(paymentRow.get("status")).isEqualTo("SUCCEEDED");
+    assertThat(((Number) paymentRow.get("amount_vnd")).longValue()).isEqualTo(3_000_000L);
+
+    Map<String, Object> commRow =
+        jdbcTemplate.queryForMap(
+            "SELECT kind, collection_mode, status, amount_vnd FROM commissions WHERE consignment_sale_id = ?",
+            saleId);
+    assertThat(commRow.get("kind")).isEqualTo("SALE");
+    assertThat(commRow.get("collection_mode")).isEqualTo("DEBT");
+    assertThat(commRow.get("status")).isEqualTo("OPEN");
+    assertThat(((Number) commRow.get("amount_vnd")).longValue()).isEqualTo(150_000L);
+
+    // Đẩy eligible_at vào tháng trước để chốt kỳ nợ hoa hồng tháng
+    LocalDate prevMonth = LocalDate.now(VIETNAM_ZONE).minusMonths(1).withDayOfMonth(1);
+    Instant eligibleInPrevMonth =
+        prevMonth.plusDays(5).atStartOfDay(VIETNAM_ZONE).toInstant();
+    jdbcTemplate.update(
+        "UPDATE commissions SET eligible_at = ? WHERE consignment_sale_id = ?",
+        Timestamp.from(eligibleInPrevMonth),
+        saleId);
+
+    var debt = commissionDebtService.generateMonthlyDebt(labId, prevMonth);
+    assertThat(debt).isNotNull();
+    assertThat(debt.totalAmountVnd()).isEqualTo(150_000L);
+
+    // Sau hạn đổi trả 7 ngày: chỉ tạo SELLER payout (2,550,000 VND), KHÔNG tạo FILM_LAB payout
+    jdbcTemplate.update(
+        "UPDATE consignment_sales SET handed_over_at = ?, return_window_ends_at = ? WHERE id = ?",
+        Timestamp.from(Instant.now().minus(Duration.ofDays(8))),
+        Timestamp.from(Instant.now().minus(Duration.ofDays(1))),
+        saleId);
+    payoutGenerationJob.run();
+
+    List<String> recipientTypes =
+        jdbcTemplate.queryForList(
+            "SELECT recipient_type FROM payout_items WHERE consignment_sale_id = ?",
+            String.class,
+            saleId);
+    assertThat(recipientTypes).containsExactly("SELLER");
+
+    // Dọn dẹp commission_debts riêng của test này
+    jdbcTemplate.update(
+        "UPDATE commissions SET status = 'OPEN', commission_debt_id = NULL WHERE film_lab_id = ?",
+        labId);
+    jdbcTemplate.update("DELETE FROM commission_debts WHERE film_lab_id = ?", labId);
+  }
+
+  @Test
+  @DisplayName(
+      "TC-SM16-07, TC-SM16-10, TC-SM13-15, TC-SM13-16 huỷ giao dịch hoàn tiền, chặn huỷ COMPLETED, báo mất hàng gỡ tin & hoàn tiền")
+  void tcSm1607AndSm1315_cancelSaleRefundAndLostOrDamaged() throws Exception {
+    when(paymentGatewayClient.refund(anyString(), any(), anyLong(), any())).thenReturn(true);
+    enableLabConsignment();
+    LocalDate day = LocalDate.now(VIETNAM_ZONE).plusDays(6);
+    long itemId = createInspectedItemAt(day, LocalTime.of(9, 0));
+    long offerId =
+        ((Number)
+                JsonPath.read(
+                    offerPrice(itemId, 3_000_000L).andReturn().getResponse().getContentAsString(),
+                    "$.id"))
+            .longValue();
+    mockMvc
+        .perform(
+            post("/api/v1/consignments/offers/" + offerId + "/accept")
+                .header(HttpHeaders.AUTHORIZATION, bearer(seller)))
+        .andExpect(status().isOk());
+    long listingId =
+        ((Number)
+                JsonPath.read(
+                    publishListing(itemId).andReturn().getResponse().getContentAsString(), "$.id"))
+            .longValue();
+
+    // Buyer mua ONLINE + IPN thành công -> AWAITING_HANDOVER
+    String saleJson =
+        mockMvc
+            .perform(
+                post("/api/v1/consignment-listings/" + listingId + "/purchases")
+                    .header(HttpHeaders.AUTHORIZATION, bearer(buyer))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(
+                        """
+                        {
+                          "idempotencyKey": "%s",
+                          "paymentMethod": "ONLINE",
+                          "handoverMethod": "PICKUP_AT_LAB"
+                        }
+                        """
+                            .formatted(UUID.randomUUID())))
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    long saleId = ((Number) JsonPath.read(saleJson, "$.id")).longValue();
+    String txnCode = JsonPath.read(saleJson, "$.paymentLink.transactionCode");
+
+    mockMvc
+        .perform(
+            get("/api/v1/payments/vnpay/ipn")
+                .param("vnp_TxnRef", txnCode)
+                .param("vnp_Amount", "300000000")
+                .param("vnp_ResponseCode", "00")
+                .param("vnp_TransactionStatus", "00")
+                .param("vnp_TransactionNo", "VNP_CANCEL_1")
+                .param("vnp_BankCode", "NCB")
+                .param("vnp_SecureHash", "valid"))
+        .andExpect(status().isOk());
+
+    // TC-SM16-07: Người mua huỷ giao dịch -> CANCELLED, tin đăng quay lại ON_SALE, tạo SALE_REFUND
+    mockMvc
+        .perform(
+            post("/api/v1/consignment-sales/" + saleId + "/cancel")
+                .header(HttpHeaders.AUTHORIZATION, bearer(buyer))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"reason\":\"Đổi ý không mua nữa\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("CANCELLED"))
+        .andExpect(jsonPath("$.listingStatus").value("ON_SALE"));
+
+    Long refundCount =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM payments WHERE consignment_sale_id = ? AND purpose = 'SALE_REFUND' AND direction = 'OUT'",
+            Long.class,
+            saleId);
+    assertThat(refundCount).isEqualTo(1L);
+
+    // Người mua đặt lại ONLINE + IPN -> Lab báo thiết bị mất/hư hỏng (TC-SM13-16)
+    String sale2Json =
+        mockMvc
+            .perform(
+                post("/api/v1/consignment-listings/" + listingId + "/purchases")
+                    .header(HttpHeaders.AUTHORIZATION, bearer(buyer))
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(
+                        """
+                        {
+                          "idempotencyKey": "%s",
+                          "paymentMethod": "ONLINE",
+                          "handoverMethod": "PICKUP_AT_LAB"
+                        }
+                        """
+                            .formatted(UUID.randomUUID())))
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    long sale2Id = ((Number) JsonPath.read(sale2Json, "$.id")).longValue();
+    String txnCode2 = JsonPath.read(sale2Json, "$.paymentLink.transactionCode");
+    mockMvc
+        .perform(
+            get("/api/v1/payments/vnpay/ipn")
+                .param("vnp_TxnRef", txnCode2)
+                .param("vnp_Amount", "300000000")
+                .param("vnp_ResponseCode", "00")
+                .param("vnp_TransactionStatus", "00")
+                .param("vnp_TransactionNo", "VNP_LOST_2")
+                .param("vnp_BankCode", "NCB")
+                .param("vnp_SecureHash", "valid"))
+        .andExpect(status().isOk());
+
+    mockMvc
+        .perform(
+            post("/api/v1/lab/consignments/items/" + itemId + "/lost-or-damaged")
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"reason\":\"Rơi vỡ trong kho bảo quản tại Lab\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.status").value("LOST_OR_DAMAGED"));
+
+    String listingStatus =
+        jdbcTemplate.queryForObject(
+            "SELECT status FROM consignment_listings WHERE id = ?", String.class, listingId);
+    String sale2Status =
+        jdbcTemplate.queryForObject(
+            "SELECT status FROM consignment_sales WHERE id = ?", String.class, sale2Id);
+    Long sale2RefundCount =
+        jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM payments WHERE consignment_sale_id = ? AND purpose = 'SALE_REFUND'",
+            Long.class,
+            sale2Id);
+    assertThat(listingStatus).isEqualTo("REMOVED");
+    assertThat(sale2Status).isEqualTo("CANCELLED");
+    assertThat(sale2RefundCount).isEqualTo(1L);
+
+    // TC-SM16-10: Huỷ lại giao dịch đã kết thúc/huỷ bị từ chối 409
+    mockMvc
+        .perform(
+            post("/api/v1/lab/consignments/sales/" + sale2Id + "/cancel")
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.errorCode").value("CONSIGNMENT_STATUS_CONFLICT"));
+  }
+
+  private long createInspectedItemAt(LocalDate day, LocalTime time) throws Exception {
+    String bookingJson =
+        bookAt(day, time)
+            .andExpect(status().isCreated())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    long bookingId = ((Number) JsonPath.read(bookingJson, "$.id")).longValue();
+    long itemId = ((Number) JsonPath.read(bookingJson, "$.item.id")).longValue();
+    checkIn(bookingId).andExpect(status().isOk());
+    inspectGradeB5Checks4Photos(itemId).andExpect(status().isCreated());
+    return itemId;
   }
 
   private String bearer(UserAccount account) {

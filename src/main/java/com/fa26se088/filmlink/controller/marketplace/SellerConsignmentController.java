@@ -1,6 +1,7 @@
 package com.fa26se088.filmlink.controller.marketplace;
 
 import com.fa26se088.filmlink.dto.common.PageResponse;
+import com.fa26se088.filmlink.dto.marketplace.request.CancelConsignmentRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.CounterPriceOfferRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.CreateConsignmentBookingRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.RejectPriceOfferRequest;
@@ -50,6 +51,16 @@ public class SellerConsignmentController {
       @AuthenticationPrincipal AuthenticatedAccount seller) {
     return ResponseEntity.status(HttpStatus.CREATED)
         .body(inspectionService.createBooking(request, seller));
+  }
+
+  /** Người bán huỷ lịch hẹn ký gửi khi đang ở trạng thái BOOKED (UH-43, P-13). */
+  @PostMapping("/bookings/{id}/cancel")
+  @PreAuthorize("hasRole('PHOTOGRAPHER')")
+  public ResponseEntity<ConsignmentBookingResponse> cancelBooking(
+      @PathVariable("id") Long bookingId,
+      @Valid @RequestBody(required = false) CancelConsignmentRequest request,
+      @AuthenticationPrincipal AuthenticatedAccount seller) {
+    return ResponseEntity.ok(inspectionService.cancelBooking(bookingId, request, seller));
   }
 
   /** Người bán chấp nhận mức giá đề xuất của Film Lab. */

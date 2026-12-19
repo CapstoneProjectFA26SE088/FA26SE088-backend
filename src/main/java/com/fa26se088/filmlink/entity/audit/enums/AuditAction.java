@@ -237,6 +237,11 @@ public enum AuditAction {
   CONSIGNMENT_OFFER_COUNTERED,
   CONSIGNMENT_OFFER_REJECTED,
   CONSIGNMENT_ITEM_COLLECTED,
+  CONSIGNMENT_OFFER_EXPIRED,
+  CONSIGNMENT_BOOKING_CANCELLED,
+  CONSIGNMENT_BOOKING_MISSED,
+  CONSIGNMENT_SALE_CANCELLED,
+  CONSIGNMENT_ITEM_LOST_OR_DAMAGED,
 
   // --- community ---
   /** UC37: Photographer đánh giá lab; after ghi đơn, lab, số sao, số ảnh (không ghi nội dung). */

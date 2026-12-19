@@ -30,6 +30,19 @@ public interface PaymentService {
   /** BR-18/BR-38/BR-39: purpose ORDER_REFUND (direction OUT). */
   void createOrderRefund(Long serviceOrderId, long amountVnd, String reason);
 
+  /**
+   * P-13, BR-50: hoàn tiền cho giao dịch mua ký gửi đã thanh toán trực tuyến ({@code SALE_REFUND},
+   * chiều {@code OUT}). Lỗi cổng hoàn tiền sẽ chuyển {@code AWAITING_MANUAL} cho Admin xử lý.
+   */
+  void createSaleRefund(Long consignmentSaleId, long amountVnd, String reason);
+
+  /**
+   * P-14, BR-14, BR-55: ghi nhận Lab đã thu tiền mặt / chuyển khoản tại quầy cho giao dịch ký gửi
+   * {@code PAY_AT_LAB} ({@code SALE_PAYMENT}, {@code IN}, {@code SUCCEEDED}). Idempotent.
+   */
+  void recordSalePayAtLabCollection(
+      Long consignmentSaleId, long amountVnd, Long buyerAccountId, Long labOwnerAccountId);
+
   /** UC62: purpose SALE_PAYMENT. */
   PaymentLink createSalePayment(
       Long consignmentSaleId, Long buyerAccountId, long amountVnd, String clientIp);

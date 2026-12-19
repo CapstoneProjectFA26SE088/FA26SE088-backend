@@ -243,14 +243,17 @@ class ConsignmentSaleServiceImplTest {
     verify(commissionService).recordForCompletedSale(commCaptor.capture());
     assertThat(commCaptor.getValue().commissionVnd()).isEqualTo(150_000L);
 
-    // Sau hạn đổi trả: job sinh seller payout PENDING 2,550,000 VND
+    // Sau hạn đổi trả: job sinh seller payout PENDING 2,550,000 VND và lab fee payout 300,000 VND
     when(saleRepository.findByStatusAndReturnWindowEndsAtLessThanEqualOrderByIdAsc(
             ConsignmentSaleStatus.COMPLETED, NOW))
         .thenReturn(List.of(sale));
     when(listingRepository.findById(500L)).thenReturn(Optional.of(listing));
     when(payoutService.createSellerPayoutIfAbsent(SELLER_ID, 600L, 2_550_000L)).thenReturn(true);
+    when(payoutService.createLabConsignmentFeePayoutIfAbsent(LAB_ID, 600L, 300_000L))
+        .thenReturn(true);
 
     assertThat(service.generateDueSellerPayouts()).isEqualTo(1);
+    verify(payoutService).createLabConsignmentFeePayoutIfAbsent(LAB_ID, 600L, 300_000L);
   }
 
   @Test

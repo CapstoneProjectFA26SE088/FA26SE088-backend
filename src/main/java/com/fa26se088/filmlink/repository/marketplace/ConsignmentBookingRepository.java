@@ -2,12 +2,16 @@ package com.fa26se088.filmlink.repository.marketplace;
 
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentBooking;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentBookingStatus;
+import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 /** Repository cho {@link ConsignmentBooking}. */
@@ -42,4 +46,12 @@ public interface ConsignmentBookingRepository extends JpaRepository<ConsignmentB
       Collection<ConsignmentBookingStatus> statuses,
       Instant rangeStart,
       Instant rangeEnd);
+
+  /** Lịch hẹn BOOKED đã quá hạn không tới (UH-43), khoá bi quan để job đánh dấu MISSED. */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query(
+      "SELECT b FROM ConsignmentBooking b WHERE b.status = :status AND b.slotEndAt <= :cutoff"
+          + " ORDER BY b.id")
+  List<ConsignmentBooking> findOverdueBookedForUpdate(
+      @Param("status") ConsignmentBookingStatus status, @Param("cutoff") Instant cutoff);
 }

@@ -23,6 +23,14 @@ public interface PayoutService {
   boolean createSellerPayoutIfAbsent(
       Long sellerAccountId, Long consignmentSaleId, long amountVnd);
 
+  /**
+   * UC64, BR-54: tạo đợt chi trả {@code PENDING} cho Film Lab đối với khoản phí ký gửi ({@code
+   * consignment_fee_vnd}) của giao dịch ký gửi thanh toán {@code ONLINE} sau khi hết hạn đổi trả.
+   * Idempotent theo {@code (consignmentSaleId, FILM_LAB)}.
+   */
+  boolean createLabConsignmentFeePayoutIfAbsent(
+      Long filmLabId, Long consignmentSaleId, long consignmentFeeVnd);
+
   /** Tài khoản ngân hàng nhận tiền cá nhân của người bán ký gửi (UC64). */
   PayoutAccountResponse getMyPersonalPayoutAccount(AuthenticatedAccount account);
 

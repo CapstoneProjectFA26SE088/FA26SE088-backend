@@ -12,4 +12,24 @@ public record CompletedSaleCommission(
     long itemPriceVnd,
     BigDecimal commissionRate,
     long commissionVnd,
-    Instant returnWindowEndsAt) {}
+    Instant returnWindowEndsAt,
+    String paymentMethod) {
+
+  /** Constructor tương thích ngược mặc định {@code ONLINE}. */
+  public CompletedSaleCommission(
+      Long consignmentSaleId,
+      Long filmLabId,
+      long itemPriceVnd,
+      BigDecimal commissionRate,
+      long commissionVnd,
+      Instant returnWindowEndsAt) {
+    this(
+        consignmentSaleId,
+        filmLabId,
+        itemPriceVnd,
+        commissionRate,
+        commissionVnd,
+        returnWindowEndsAt,
+        "ONLINE");
+  }
+}

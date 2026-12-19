@@ -1,6 +1,7 @@
 package com.fa26se088.filmlink.controller.marketplace;
 
 import com.fa26se088.filmlink.dto.common.PageResponse;
+import com.fa26se088.filmlink.dto.marketplace.request.CancelConsignmentRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.CreatePriceOfferRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.PublishConsignmentListingRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.RecordConditionReportRequest;
@@ -132,6 +133,16 @@ public class LabConsignmentController {
     return ResponseEntity.ok(listingService.markItemCollected(itemId, owner));
   }
 
+  /** Film Lab báo thiết bị ký gửi bị mất hoặc hư hỏng tại Lab -> LOST_OR_DAMAGED (BR-50, P-13). */
+  @PostMapping("/items/{id}/lost-or-damaged")
+  @PreAuthorize("hasRole('FILM_LAB_OWNER')")
+  public ResponseEntity<ConsignmentItemResponse> markItemLostOrDamaged(
+      @PathVariable("id") Long itemId,
+      @Valid @RequestBody(required = false) CancelConsignmentRequest request,
+      @AuthenticationPrincipal AuthenticatedAccount owner) {
+    return ResponseEntity.ok(saleService.markItemLostOrDamaged(itemId, request, owner));
+  }
+
   /** Xuất bản tin đăng bán công khai cho thiết bị đã thống nhất giá với người bán. */
   @PostMapping("/items/{id}/listing")
   @PreAuthorize("hasRole('FILM_LAB_OWNER')")
@@ -152,6 +163,16 @@ public class LabConsignmentController {
       @RequestPart(value = "photos", required = false) List<MultipartFile> photos,
       @AuthenticationPrincipal AuthenticatedAccount owner) {
     return ResponseEntity.ok(saleService.recordHandover(saleId, data, photos, owner));
+  }
+
+  /** Film Lab huỷ giao dịch đang chờ bàn giao (AWAITING_HANDOVER); hoàn tiền nếu đã trả ONLINE. */
+  @PostMapping("/sales/{id}/cancel")
+  @PreAuthorize("hasRole('FILM_LAB_OWNER')")
+  public ResponseEntity<ConsignmentSaleResponse> cancelSale(
+      @PathVariable("id") Long saleId,
+      @Valid @RequestBody(required = false) CancelConsignmentRequest request,
+      @AuthenticationPrincipal AuthenticatedAccount owner) {
+    return ResponseEntity.ok(saleService.cancelSaleByLab(saleId, request, owner));
   }
 
   @GetMapping("/bookings")
