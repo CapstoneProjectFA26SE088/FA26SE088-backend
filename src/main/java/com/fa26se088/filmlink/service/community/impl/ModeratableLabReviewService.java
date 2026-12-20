@@ -95,6 +95,8 @@ class ModeratableLabReviewService extends AbstractModeratableContentService<LabR
                         review.getFilmLabId(),
                         labs.get(review.getFilmLabId()).name(),
                         review.getRating(),
-                        review.getLabReply())));
+                        review.getLabReply(),
+                        null,
+                        null)));
   }
 }

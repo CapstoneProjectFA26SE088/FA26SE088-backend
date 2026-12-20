@@ -268,6 +268,12 @@ public enum AuditAction {
   /** UC44: Moderator rút bài khỏi Knowledge Base; before/after ghi {@code kbStatus}. */
   EXPERT_ARTICLE_KB_WITHDRAWN,
 
+  /** UC41: Moderator khoá thread Forum, kèm lý do; before/after ghi {@code locked}. */
+  FORUM_THREAD_LOCKED,
+
+  /** UC41: Moderator mở khoá thread Forum; before/after ghi {@code locked}. */
+  FORUM_THREAD_UNLOCKED,
+
   // --- moderation (UC50) ---
   /**
    * UC50: Moderator giữ nội dung. Target là nội dung; before/after ghi {@code status}, after thêm

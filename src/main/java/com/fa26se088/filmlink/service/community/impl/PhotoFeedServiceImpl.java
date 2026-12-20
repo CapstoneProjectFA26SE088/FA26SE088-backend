@@ -165,6 +165,16 @@ public class PhotoFeedServiceImpl implements PhotoFeedService {
   }
 
   @Override
+  @Transactional(readOnly = true)
+  public PageResponse<FeedPostResponse> getPostsByAuthor(
+      Long viewerId, Long authorId, Pageable pageable) {
+    return toPage(
+        postRepository.findByAuthorAndStatus(
+            authorId, ContentStatus.VISIBLE, PageableUtils.unsorted(pageable)),
+        viewerId);
+  }
+
+  @Override
   @Transactional
   public FeedLikeResponse like(Long accountId, Long postId) {
     requireVisible(postRepository.findById(postId).orElseThrow(PhotoFeedServiceImpl::postNotFound));
@@ -304,7 +314,8 @@ public class PhotoFeedServiceImpl implements PhotoFeedService {
               return photoFeedMapper.toPostResponse(
                   post,
                   lab != null && lab.ownerAccountId().equals(post.getAuthorAccountId()),
-                  new FeedAuthorResponse(author.displayName(), author.avatarUrl(), author.role()),
+                  new FeedAuthorResponse(
+                      author.id(), author.displayName(), author.avatarUrl(), author.role()),
                   lab == null ? null : new FeedLabResponse(lab.id(), lab.name()),
                   post.getFilmStockId() == null ? null : filmStocks.get(post.getFilmStockId()),
                   images.getOrDefault(post.getId(), List.of()),

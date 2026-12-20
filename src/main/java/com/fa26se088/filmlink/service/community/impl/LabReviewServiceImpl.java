@@ -462,7 +462,10 @@ public class LabReviewServiceImpl implements LabReviewService {
                   orderCodes.get(review.getServiceOrderId()),
                   labs.get(review.getFilmLabId()).name(),
                   new LabReviewAuthorResponse(
-                      publicView ? null : author.id(), author.displayName(), author.avatarUrl()),
+                      publicView ? null : author.id(),
+                      author.id(),
+                      author.displayName(),
+                      author.avatarUrl()),
                   photos.getOrDefault(review.getId(), List.of()),
                   review.getCreatedAt().plus(editWindow));
             })

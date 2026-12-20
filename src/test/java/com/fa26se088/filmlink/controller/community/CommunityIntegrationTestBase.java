@@ -82,6 +82,16 @@ abstract class CommunityIntegrationTestBase {
 
   @AfterEach
   void cleanUpCommunity() {
+    Long[] ids = accountIds.toArray(Long[]::new);
+    jdbcTemplate.update(
+        "UPDATE forum_threads SET accepted_answer_id = NULL WHERE author_account_id = ANY (?)",
+        (Object) ids);
+    jdbcTemplate.update(
+        "DELETE FROM forum_answers a USING forum_threads t WHERE t.id = a.forum_thread_id"
+            + " AND t.author_account_id = ANY (?)",
+        (Object) ids);
+    jdbcTemplate.update(
+        "DELETE FROM forum_threads WHERE author_account_id = ANY (?)", (Object) ids);
     for (Long accountId : accountIds) {
       deleteBlobs(
           "SELECT p.blob_key FROM lab_review_photos p JOIN lab_reviews r ON r.id = p.lab_review_id"

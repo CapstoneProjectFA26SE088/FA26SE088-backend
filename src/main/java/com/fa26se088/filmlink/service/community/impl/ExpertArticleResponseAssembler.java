@@ -53,6 +53,7 @@ class ExpertArticleResponseAssembler {
     return expertArticleMapper.toResponse(
         article,
         new ExpertArticleAuthorResponse(
+            author.id(),
             author.displayName(),
             author.avatarUrl(),
             author.role() == UserAccountRole.PHOTOGRAPHY_EXPERT),

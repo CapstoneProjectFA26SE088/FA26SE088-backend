@@ -217,6 +217,20 @@ public enum ErrorCode {
    * rút bài không ở trong Knowledge Base.
    */
   ARTICLE_KB_REVIEW_INVALID(HttpStatus.CONFLICT, null),
+  /** UC41: thread không tồn tại, không hiển thị, hoặc không phải của người gọi (sửa, gỡ). */
+  FORUM_THREAD_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** UC41: câu trả lời không tồn tại, không hiển thị, hoặc không phải của người gọi. */
+  FORUM_ANSWER_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** UC41: tác giả sửa thread hoặc câu trả lời của mình đang bị Moderator ẩn. */
+  FORUM_CONTENT_NOT_VISIBLE(HttpStatus.CONFLICT, null),
+  /** UC41: trả lời hoặc sửa khi thread đã bị khoá. */
+  FORUM_THREAD_LOCKED(HttpStatus.CONFLICT, null),
+  /** UC41: khoá thread đã khoá, hoặc mở khoá thread chưa khoá. */
+  FORUM_THREAD_LOCK_INVALID(HttpStatus.CONFLICT, null),
+  /** UC41: câu chọn là hay nhất không thuộc thread, không hiển thị, hoặc của chính tác giả. */
+  FORUM_ANSWER_NOT_ACCEPTABLE(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** LI-01: tài khoản không có trang cá nhân công khai; không nói lý do. */
+  PUBLIC_PROFILE_NOT_FOUND(HttpStatus.NOT_FOUND, null),
 
   // --- moderation (UC49, UC50) ---
   /** UC49, UC50: loại nội dung chưa hỗ trợ báo cáo / kiểm duyệt (forum, tin ký gửi). */
