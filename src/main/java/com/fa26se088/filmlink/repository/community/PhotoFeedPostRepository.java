@@ -28,6 +28,15 @@ public interface PhotoFeedPostRepository extends JpaRepository<PhotoFeedPost, Lo
           + " order by p.createdAt desc, p.id desc")
   Page<PhotoFeedPost> findByAuthor(@Param("accountId") Long accountId, Pageable pageable);
 
+  /** LI-01: bài của một tác giả theo trạng thái, mới nhất trước. */
+  @Query(
+      "select p from PhotoFeedPost p where p.authorAccountId = :accountId and p.status = :status"
+          + " order by p.createdAt desc, p.id desc")
+  Page<PhotoFeedPost> findByAuthorAndStatus(
+      @Param("accountId") Long accountId,
+      @Param("status") ContentStatus status,
+      Pageable pageable);
+
   /**
    * UC39: feed mới nhất trước; tham số null = không lọc. {@code labPost} true = chỉ bài PR của lab
    * (tác giả là chủ của lab gắn với bài), false = chỉ bài người dùng.
