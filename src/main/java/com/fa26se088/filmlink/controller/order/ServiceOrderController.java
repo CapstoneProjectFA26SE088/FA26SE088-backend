@@ -6,20 +6,27 @@ import com.fa26se088.filmlink.dto.order.request.CancelServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.request.CreateServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.request.SearchServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.response.CancellationQuoteResponse;
+import com.fa26se088.filmlink.dto.order.response.PhotographerOrderProgressResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderCreationResult;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderDetailResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderQuoteResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderSummaryResponse;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
+import com.fa26se088.filmlink.service.order.PhotographerOrderProgressService;
 import com.fa26se088.filmlink.service.order.ServiceOrderService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.ExampleObject;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -46,7 +53,48 @@ import org.springframework.web.bind.annotation.RestController;
     description = "Photographer báo giá, tạo đơn tráng / scan, trả lời thay đổi lịch (UC20, UC72)")
 public class ServiceOrderController {
 
+  /** Rút gọn: {@code steps} thật luôn đủ chín bước. */
+  private static final String PROGRESS_EXAMPLE =
+      """
+      {
+        "orderId": 112,
+        "orderCode": "SO261210ABCDEF",
+        "status": "IN_PROCESSING",
+        "currentStep": "PROCESSING",
+        "blocked": null,
+        "steps": [
+          {
+            "code": "PROCESSING",
+            "label": "Đang xử lý",
+            "state": "CURRENT",
+            "at": null,
+            "dueAt": "2026-12-15T10:00:00Z",
+            "overdue": false,
+            "note": null,
+            "children": [
+              {
+                "code": "RECEIVED",
+                "label": "Đã nhận phim",
+                "state": "CURRENT",
+                "at": "2026-12-11T02:00:00Z"
+              }
+            ]
+          }
+        ],
+        "rolls": [
+          {
+            "displayName": "Kodak Portra 400 · 120 · C-41",
+            "status": "RECEIVED",
+            "previewCount": 0
+          }
+        ],
+        "actions": [],
+        "generatedAt": "2026-12-11T03:00:00Z"
+      }
+      """;
+
   private final ServiceOrderService serviceOrderService;
+  private final PhotographerOrderProgressService photographerOrderProgressService;
 
   @GetMapping
   @Operation(
@@ -77,11 +125,40 @@ public class ServiceOrderController {
     return serviceOrderService.getMyOrder(account.id(), id);
   }
 
+  @GetMapping("/{id}/progress")
+  @Operation(
+      summary = "Cây tiến trình đơn của tôi: 9 bước, 6 công đoạn, cuộn phim (UC25)",
+      description =
+          "N-10. Chỉ đọc. Mã bước và trạng thái giống GET /api/v1/lab/orders/{id}/progress; nhãn và"
+              + " ghi chú viết theo góc nhìn khách. actions luôn rỗng. rolls[] theo thứ tự cuộn"
+              + " trong đơn, chỉ có displayName, status, previewCount; link file gốc lấy ở Digital"
+              + " Film Archive (BR-18). Đơn không tồn tại hoặc của người khác → 404"
+              + " ORDER_NOT_FOUND.",
+      responses =
+          @ApiResponse(
+              responseCode = "200",
+              content =
+                  @Content(
+                      mediaType = MediaType.APPLICATION_JSON_VALUE,
+                      schema = @Schema(implementation = PhotographerOrderProgressResponse.class),
+                      examples = @ExampleObject(PROGRESS_EXAMPLE))))
+  public PhotographerOrderProgressResponse getMyOrderProgress(
+      @AuthenticationPrincipal AuthenticatedAccount account, @PathVariable Long id) {
+    return photographerOrderProgressService.getProgress(account.id(), id);
+  }
+
   @PostMapping("/quote")
   @Operation(
       summary = "Báo giá từng cuộn, dòng in, tổng tạm tính và ngày dự kiến trả; không ghi DB",
       description =
-          "printLines (tuỳ chọn, tối đa 20): mỗi dòng printSizeId, quantity 1..500,"
+          "serviceTier EXPRESS (BR-61, BR-63): phụ phí mỗi cuộn = % của lab × (giá gói + scan +"
+              + " push/pull), làm tròn nửa lên; giả định: dòng in KHÔNG chịu phụ phí Express."
+              + " expectedReturnAt = thời điểm gửi + số ngày làm việc cam kết của lab. Lab không nhận"
+              + " Express → 422 ORDER_EXPRESS_NOT_OFFERED; hết suất trong khoảng cam kết → 409"
+              + " ORDER_EXPRESS_FULL kèm expressAvailableFrom (yyyy-MM-dd, có thể không có):"
+              + " ngày xử lý cuối dự kiến của giỏ nếu vẫn đặt bây giờ, dùng để báo lịch Express kín"
+              + " tới khoảng ngày nào. Không giữ suất trước. "
+              + "printLines (tuỳ chọn, tối đa 20): mỗi dòng printSizeId, quantity 1..500,"
               + " rollSequence (1-based theo thứ tự rolls; null = in cả đơn). Đơn giá in = bậc có"
               + " minQuantity lớn nhất ≤ quantity trong bảng giá in của lab (BR-63); amount ="
               + " quantity × đơn giá. rollSequence vượt số cuộn → 400; khổ không ACTIVE hoặc lab"
@@ -103,7 +180,14 @@ public class ServiceOrderController {
   @Operation(
       summary = "Tạo đơn (201); gửi lại cùng idempotencyKey thì trả đơn đã có (200)",
       description =
-          "ONLINE → AWAITING_PAYMENT kèm link thanh toán VNPay trong trường payment; PAY_AT_LAB →"
+          "serviceTier EXPRESS (BR-61, BR-63): phụ phí mỗi cuộn = % của lab × (giá gói + scan +"
+              + " push/pull), làm tròn nửa lên; giả định: dòng in KHÔNG chịu phụ phí Express."
+              + " expectedReturnAt = thời điểm gửi + số ngày làm việc cam kết của lab. Lab không nhận"
+              + " Express → 422 ORDER_EXPRESS_NOT_OFFERED; hết suất trong khoảng cam kết → 409"
+              + " ORDER_EXPRESS_FULL kèm expressAvailableFrom (yyyy-MM-dd, có thể không có):"
+              + " ngày xử lý cuối dự kiến của giỏ nếu vẫn đặt bây giờ, dùng để báo lịch Express kín"
+              + " tới khoảng ngày nào. Không giữ suất trước. "
+              + "ONLINE → AWAITING_PAYMENT kèm link thanh toán VNPay trong trường payment; PAY_AT_LAB →"
               + " AWAITING_LAB_CONFIRMATION (payment = null). "
               + "printLines (tuỳ chọn, tối đa 20): mỗi dòng printSizeId, quantity 1..500,"
               + " rollSequence (1-based theo thứ tự rolls; null = in cả đơn). Đơn giá in = bậc có"

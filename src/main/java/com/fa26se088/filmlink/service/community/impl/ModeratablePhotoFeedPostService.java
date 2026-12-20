@@ -105,6 +105,8 @@ class ModeratablePhotoFeedPostService extends AbstractModeratableContentService<
                       labPost ? lab.id() : null,
                       labPost ? lab.name() : null,
                       null,
+                      null,
+                      null,
                       null);
                 }));
   }

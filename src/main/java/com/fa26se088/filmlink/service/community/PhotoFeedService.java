@@ -39,6 +39,9 @@ public interface PhotoFeedService {
   /** Bài của mình, mọi trạng thái, mới nhất trước. */
   PageResponse<FeedPostResponse> getMyPosts(Long accountId, Pageable pageable);
 
+  /** Bài đang hiển thị của một tác giả, mới nhất trước (LI-01). */
+  PageResponse<FeedPostResponse> getPostsByAuthor(Long viewerId, Long authorId, Pageable pageable);
+
   /** Thích bài; gọi lại không đổi kết quả. */
   FeedLikeResponse like(Long accountId, Long postId);
 

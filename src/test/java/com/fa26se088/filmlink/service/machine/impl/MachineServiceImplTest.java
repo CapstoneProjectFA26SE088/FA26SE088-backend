@@ -388,7 +388,7 @@ class MachineServiceImplTest {
     lab.setExpressCommitmentWorkingDays(null);
     when(labAccessService.requireOwnedLab(100L)).thenReturn(lab);
 
-    UpdateSchedulingSettingsRequest request = new UpdateSchedulingSettingsRequest((short) 6, (short) 25, (short) 1);
+    UpdateSchedulingSettingsRequest request = new UpdateSchedulingSettingsRequest((short) 6, (short) 25, (short) 1, (short) 20);
 
     SchedulingSettingsResponse response = machineService.updateSchedulingSettings(100L, request);
 
@@ -396,6 +396,7 @@ class MachineServiceImplTest {
     assertThat(response.qcBufferHours()).isEqualTo((short) 6);
     assertThat(response.expressDailyCapPercent()).isEqualTo((short) 25);
     assertThat(response.expressCommitmentWorkingDays()).isEqualTo((short) 1);
+    assertThat(response.expressSurchargePercent()).isEqualTo((short) 20);
 
     assertThat(lab.getQcBufferHours()).isEqualTo((short) 6);
     assertThat(lab.getExpressDailyCapPercent()).isEqualTo((short) 25);

@@ -3,8 +3,11 @@ package com.fa26se088.filmlink.service.payment.impl;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -24,6 +27,8 @@ import com.fa26se088.filmlink.entity.payment.enums.CommissionStatus;
 import com.fa26se088.filmlink.entity.payment.enums.PaymentConfirmationStatus;
 import com.fa26se088.filmlink.entity.payment.enums.PaymentMethod;
 import com.fa26se088.filmlink.entity.payment.enums.PaymentStatus;
+import com.fa26se088.filmlink.exception.BusinessException;
+import com.fa26se088.filmlink.exception.ErrorCode;
 import com.fa26se088.filmlink.mapper.payment.CommissionDebtMapper;
 import com.fa26se088.filmlink.repository.payment.CommissionDebtRepository;
 import com.fa26se088.filmlink.repository.payment.CommissionRepository;
@@ -32,6 +37,7 @@ import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
+import com.fa26se088.filmlink.service.payment.LabSanctionService;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -251,5 +257,225 @@ class CommissionDebtServiceImplTest {
     verify(auditLogService).recordSuccess(audit.capture());
     assertEquals(AuditAction.COMMISSION_DEBT_SETTLED, audit.getValue().action());
     assertEquals(100L, audit.getValue().targetId());
+  }
+
+  // -------------------------------------------------------------------------
+  // Additional Unit Test Matrix Cases (Func05, Func06)
+  // -------------------------------------------------------------------------
+
+  @Test
+  @DisplayName("Func05-UTCID04 generateMonthlyDebt idempotent hit returns existing debt without saving")
+  void generateMonthlyDebt_existingPeriod_returnsExistingIdempotent() {
+    LocalDate period = LocalDate.of(2026, 10, 1);
+    CommissionDebt existing = new CommissionDebt();
+    ReflectionTestUtils.setField(existing, "id", 55L);
+    existing.setFilmLabId(1L);
+    existing.setBillingPeriod(period);
+    existing.setTotalAmountVnd(80_000L);
+    existing.setPaidAmountVnd(0L);
+    existing.setStatus(CommissionDebtStatus.UNPAID);
+
+    when(debtRepository.findByFilmLabIdAndBillingPeriod(1L, period))
+        .thenReturn(Optional.of(existing));
+
+    CommissionDebtResponse res = debtService.generateMonthlyDebt(1L, LocalDate.of(2026, 10, 15));
+
+    assertNotNull(res);
+    assertEquals(55L, res.id());
+    verify(debtRepository, never()).save(any());
+  }
+
+  @Test
+  @DisplayName("Func05-UTCID05 generateMonthlyDebt boundary BILLING_DUE_DAY_OF_MONTH=1 sets dueDate day 1")
+  void generateMonthlyDebt_dueDayMinBoundary1_setsFirstOfNextMonth() {
+    LocalDate period = LocalDate.of(2026, 10, 1);
+    Commission c = new Commission();
+    c.setAmountVnd(20_000L);
+    c.setStatus(CommissionStatus.DEFERRED);
+
+    when(debtRepository.findByFilmLabIdAndBillingPeriod(1L, period)).thenReturn(Optional.empty());
+    when(commissionRepository.findByFilmLabIdAndCollectionModeAndStatusInAndEligibleAtBefore(
+            eq(1L), eq(CommissionCollectionMode.DEBT), any(), any()))
+        .thenReturn(List.of(c));
+    when(systemParameterService.getInteger(SystemParameterKey.BILLING_DUE_DAY_OF_MONTH))
+        .thenReturn(1);
+    when(debtRepository.save(any(CommissionDebt.class)))
+        .thenAnswer(
+            i -> {
+              CommissionDebt d = i.getArgument(0);
+              ReflectionTestUtils.setField(d, "id", 101L);
+              return d;
+            });
+
+    CommissionDebtResponse res = debtService.generateMonthlyDebt(1L, period);
+
+    assertEquals(LocalDate.of(2026, 11, 1), res.dueDate());
+  }
+
+  @Test
+  @DisplayName("Func05-UTCID06 generateMonthlyDebt boundary BILLING_DUE_DAY_OF_MONTH=28 sets dueDate day 28")
+  void generateMonthlyDebt_dueDayMaxBoundary28_sets28thOfNextMonth() {
+    LocalDate period = LocalDate.of(2026, 10, 1);
+    Commission c = new Commission();
+    c.setAmountVnd(30_000L);
+    c.setStatus(CommissionStatus.OPEN);
+
+    when(debtRepository.findByFilmLabIdAndBillingPeriod(1L, period)).thenReturn(Optional.empty());
+    when(commissionRepository.findByFilmLabIdAndCollectionModeAndStatusInAndEligibleAtBefore(
+            eq(1L), eq(CommissionCollectionMode.DEBT), any(), any()))
+        .thenReturn(List.of(c));
+    when(systemParameterService.getInteger(SystemParameterKey.BILLING_DUE_DAY_OF_MONTH))
+        .thenReturn(28);
+    when(debtRepository.save(any(CommissionDebt.class)))
+        .thenAnswer(
+            i -> {
+              CommissionDebt d = i.getArgument(0);
+              ReflectionTestUtils.setField(d, "id", 102L);
+              return d;
+            });
+
+    CommissionDebtResponse res = debtService.generateMonthlyDebt(1L, period);
+
+    assertEquals(LocalDate.of(2026, 11, 28), res.dueDate());
+  }
+
+  @Test
+  @DisplayName("Func05-UTCID07 generateMonthlyDebt invalid BILLING_DUE_DAY_OF_MONTH=31 falls back to day 10")
+  void generateMonthlyDebt_dueDayOutOfRange31_fallsBackTo10() {
+    LocalDate period = LocalDate.of(2026, 10, 1);
+    Commission c = new Commission();
+    c.setAmountVnd(40_000L);
+    c.setStatus(CommissionStatus.OPEN);
+
+    when(debtRepository.findByFilmLabIdAndBillingPeriod(1L, period)).thenReturn(Optional.empty());
+    when(commissionRepository.findByFilmLabIdAndCollectionModeAndStatusInAndEligibleAtBefore(
+            eq(1L), eq(CommissionCollectionMode.DEBT), any(), any()))
+        .thenReturn(List.of(c));
+    when(systemParameterService.getInteger(SystemParameterKey.BILLING_DUE_DAY_OF_MONTH))
+        .thenReturn(31);
+    when(debtRepository.save(any(CommissionDebt.class)))
+        .thenAnswer(
+            i -> {
+              CommissionDebt d = i.getArgument(0);
+              ReflectionTestUtils.setField(d, "id", 103L);
+              return d;
+            });
+
+    CommissionDebtResponse res = debtService.generateMonthlyDebt(1L, period);
+
+    assertEquals(LocalDate.of(2026, 11, 10), res.dueDate());
+  }
+
+  @Test
+  @DisplayName("Func05-UTCID08 generateMonthlyDebt all zero-amount commissions returns null")
+  void generateMonthlyDebt_zeroTotalAmount_returnsNull() {
+    LocalDate period = LocalDate.of(2026, 10, 1);
+    Commission zero = new Commission();
+    zero.setAmountVnd(0L);
+    zero.setStatus(CommissionStatus.OPEN);
+
+    when(debtRepository.findByFilmLabIdAndBillingPeriod(1L, period)).thenReturn(Optional.empty());
+    when(commissionRepository.findByFilmLabIdAndCollectionModeAndStatusInAndEligibleAtBefore(
+            eq(1L), eq(CommissionCollectionMode.DEBT), any(), any()))
+        .thenReturn(List.of(zero));
+
+    assertNull(debtService.generateMonthlyDebt(1L, period));
+    verify(debtRepository, never()).save(any());
+  }
+
+  @Test
+  @DisplayName("Func06-UTCID02 confirmDebtPayment lifts active lab sanction when LabSanctionService present")
+  void confirmDebtPayment_withSanctionService_liftsOverdueSanction() {
+    LabSanctionService sanctionService = mock(LabSanctionService.class);
+    CommissionDebtServiceImpl fullService =
+        new CommissionDebtServiceImpl(
+            debtRepository,
+            commissionRepository,
+            paymentRepository,
+            debtMapper,
+            labAccessService,
+            auditLogService,
+            systemParameterService,
+            clock,
+            null,
+            null,
+            sanctionService,
+            null,
+            null,
+            null);
+
+    CommissionDebt debt = new CommissionDebt();
+    ReflectionTestUtils.setField(debt, "id", 200L);
+    debt.setFilmLabId(9L);
+    debt.setTotalAmountVnd(120_000L);
+    debt.setPaidAmountVnd(0L);
+    debt.setStatus(CommissionDebtStatus.UNPAID);
+
+    when(debtRepository.findById(200L)).thenReturn(Optional.of(debt));
+    when(paymentRepository.findByCommissionDebtIdAndStatus(200L, PaymentStatus.PENDING))
+        .thenReturn(List.of());
+    when(debtRepository.save(any(CommissionDebt.class))).thenAnswer(i -> i.getArgument(0));
+
+    CommissionDebtResponse res = fullService.confirmDebtPayment(200L, adminAccount);
+
+    assertEquals(CommissionDebtStatus.PAID, res.status());
+    verify(sanctionService).liftIfNoOverdueDebts(9L);
+  }
+
+  @Test
+  @DisplayName("Func06-UTCID03 confirmDebtPayment already PAID is idempotent no-op")
+  void confirmDebtPayment_alreadyPaid_idempotentNoOp() {
+    CommissionDebt debt = new CommissionDebt();
+    ReflectionTestUtils.setField(debt, "id", 100L);
+    debt.setFilmLabId(1L);
+    debt.setTotalAmountVnd(50_000L);
+    debt.setPaidAmountVnd(50_000L);
+    debt.setStatus(CommissionDebtStatus.PAID);
+
+    when(debtRepository.findById(100L)).thenReturn(Optional.of(debt));
+
+    CommissionDebtResponse res = debtService.confirmDebtPayment(100L, adminAccount);
+
+    assertEquals(CommissionDebtStatus.PAID, res.status());
+    verify(debtRepository, never()).save(any());
+    verify(auditLogService, never()).recordSuccess(any());
+  }
+
+  @Test
+  @DisplayName("Func06-UTCID04 confirmDebtPayment null account throws ACCESS_DENIED")
+  void confirmDebtPayment_nullAccount_throwsAccessDenied() {
+    BusinessException ex =
+        assertThrows(BusinessException.class, () -> debtService.confirmDebtPayment(100L, null));
+    assertEquals(ErrorCode.ACCESS_DENIED, ex.getErrorCode());
+  }
+
+  @Test
+  @DisplayName("Func06-UTCID05 confirmDebtPayment by Film Lab Owner throws ACCESS_DENIED")
+  void confirmDebtPayment_byLabOwner_throwsAccessDenied() {
+    BusinessException ex =
+        assertThrows(
+            BusinessException.class, () -> debtService.confirmDebtPayment(100L, labOwnerAccount));
+    assertEquals(ErrorCode.ACCESS_DENIED, ex.getErrorCode());
+  }
+
+  @Test
+  @DisplayName("Func06-UTCID06 confirmDebtPayment by Photographer throws ACCESS_DENIED")
+  void confirmDebtPayment_byPhotographer_throwsAccessDenied() {
+    AuthenticatedAccount photographer =
+        new AuthenticatedAccount(30L, "photo@test.com", UserAccountRole.PHOTOGRAPHER);
+    BusinessException ex =
+        assertThrows(
+            BusinessException.class, () -> debtService.confirmDebtPayment(100L, photographer));
+    assertEquals(ErrorCode.ACCESS_DENIED, ex.getErrorCode());
+  }
+
+  @Test
+  @DisplayName("Func06-UTCID07 confirmDebtPayment debtId not found throws RESOURCE_NOT_FOUND")
+  void confirmDebtPayment_debtNotFound_throwsResourceNotFound() {
+    when(debtRepository.findById(999L)).thenReturn(Optional.empty());
+    BusinessException ex =
+        assertThrows(
+            BusinessException.class, () -> debtService.confirmDebtPayment(999L, adminAccount));
+    assertEquals(ErrorCode.RESOURCE_NOT_FOUND, ex.getErrorCode());
   }
 }

@@ -3,6 +3,7 @@ package com.fa26se088.filmlink.controller.lab;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -116,6 +117,34 @@ class FilmLabControllerIntegrationTest {
         .andExpect(jsonPath("$.qcBufferHours").value(4))
         .andExpect(jsonPath("$.openingHours", hasSize(0)))
         .andExpect(jsonPath("$.images", hasSize(0)));
+  }
+
+  @Test
+  @DisplayName("UC13 BR-61 BR-63 GET hồ sơ lab trả đủ 3 trường cấu hình Express đã lưu")
+  void getProfile_returnsExpressSettings() throws Exception {
+    mockMvc
+        .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.expressDailyCapPercent").value(nullValue()))
+        .andExpect(jsonPath("$.expressCommitmentWorkingDays").value(nullValue()))
+        .andExpect(jsonPath("$.expressSurchargePercent").value(0));
+
+    mockMvc
+        .perform(
+            put(PATH + "/scheduling-settings")
+                .header(HttpHeaders.AUTHORIZATION, bearer(owner))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    "{\"qcBufferHours\":4,\"expressDailyCapPercent\":25,"
+                        + "\"expressCommitmentWorkingDays\":1,\"expressSurchargePercent\":20}"))
+        .andExpect(status().isOk());
+
+    mockMvc
+        .perform(get(PATH).header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.expressDailyCapPercent").value(25))
+        .andExpect(jsonPath("$.expressCommitmentWorkingDays").value(1))
+        .andExpect(jsonPath("$.expressSurchargePercent").value(20));
   }
 
   @Test

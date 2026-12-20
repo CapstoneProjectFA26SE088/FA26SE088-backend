@@ -186,17 +186,39 @@ public enum AuditAction {
    */
   ARCHIVE_ACCESS_DENIED,
 
+  // --- archive (UC74, UC75) ---
+  /** UC74, BR-66: Photographer cho lab dùng một khung làm ảnh mẫu; after ghi {@code filmLabId}. */
+  SCAN_CONSENT_GRANTED,
+
+  /** UC74, BR-66: Photographer thu hồi consent của một khung; after ghi {@code filmLabId}. */
+  SCAN_CONSENT_REVOKED,
+
+  /**
+   * UC75, BR-65: Film Lab Owner xác nhận đã xoá bản sao scan của một đơn; reason là ghi chú, after
+   * ghi {@code dueAt}, {@code confirmedAt}.
+   */
+  SCAN_COPY_DELETION_CONFIRMED,
+
   // --- payment ---
   PAYMENT_CREATED,
   PAYMENT_SUCCEEDED,
   PAYMENT_FAILED,
   PAYMENT_REFUNDED,
+  PAYMENT_MANUAL_REFUND_COMPLETED,
   PAYMENT_CANCELLED,
   COMMISSION_RECORDED,
+  COMMISSION_RATE_RULE_CREATED,
+  COMMISSION_RATE_RULE_UPDATED,
+  COMMISSION_RATE_RULE_DELETED,
   COMMISSION_DEBT_CREATED,
   COMMISSION_DEBT_SETTLED,
+  COMMISSION_DEBT_REMINDER_RECORDED,
+  LAB_SANCTION_APPLIED,
+  LAB_SANCTION_LIFTED,
   PAYOUT_CREATED,
   PAYOUT_EXECUTED,
+  PAYOUT_FAILED,
+  PAYOUT_RETRIED,
   PAYOUT_ACCOUNT_UPDATED,
   PAYMENT_EXPIRED,
 
@@ -215,6 +237,11 @@ public enum AuditAction {
   CONSIGNMENT_OFFER_COUNTERED,
   CONSIGNMENT_OFFER_REJECTED,
   CONSIGNMENT_ITEM_COLLECTED,
+  CONSIGNMENT_OFFER_EXPIRED,
+  CONSIGNMENT_BOOKING_CANCELLED,
+  CONSIGNMENT_BOOKING_MISSED,
+  CONSIGNMENT_SALE_CANCELLED,
+  CONSIGNMENT_ITEM_LOST_OR_DAMAGED,
 
   // --- community ---
   /** UC37: Photographer đánh giá lab; after ghi đơn, lab, số sao, số ảnh (không ghi nội dung). */
@@ -240,6 +267,12 @@ public enum AuditAction {
 
   /** UC44: Moderator rút bài khỏi Knowledge Base; before/after ghi {@code kbStatus}. */
   EXPERT_ARTICLE_KB_WITHDRAWN,
+
+  /** UC41: Moderator khoá thread Forum, kèm lý do; before/after ghi {@code locked}. */
+  FORUM_THREAD_LOCKED,
+
+  /** UC41: Moderator mở khoá thread Forum; before/after ghi {@code locked}. */
+  FORUM_THREAD_UNLOCKED,
 
   // --- moderation (UC50) ---
   /**

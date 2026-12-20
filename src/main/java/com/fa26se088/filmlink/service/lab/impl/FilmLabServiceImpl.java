@@ -309,7 +309,11 @@ public class FilmLabServiceImpl implements FilmLabService {
             .orElseThrow(
                 () -> new BusinessException(ErrorCode.LAB_NOT_FOUND, "Không tìm thấy Film Lab."));
     return new OrderingFilmLabResponse(
-        lab.getId(), lab.getOwnerAccountId(), lab.getLabName(), lab.isAcceptingOrders());
+        lab.getId(),
+        lab.getOwnerAccountId(),
+        lab.getLabName(),
+        lab.isAcceptingOrders(),
+        lab.getExpressSurchargePercent());
   }
 
   @Override

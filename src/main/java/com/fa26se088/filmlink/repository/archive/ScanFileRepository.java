@@ -1,9 +1,11 @@
 package com.fa26se088.filmlink.repository.archive;
 
 import com.fa26se088.filmlink.entity.archive.ScanFile;
+import jakarta.persistence.LockModeType;
 import java.util.Collection;
 import java.util.List;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -18,6 +20,14 @@ public interface ScanFileRepository extends JpaRepository<ScanFile, Long> {
   /** UC40: ảnh xem trước hiện hành của nhiều cuộn trong một query. */
   @Query("select s from ScanFile s where s.filmRollId in :filmRollIds and s.current = true")
   List<ScanFile> findCurrentByFilmRollIds(@Param("filmRollIds") Collection<Long> filmRollIds);
+
+  /** UC74: khoá các khung hiện hành trước khi đổi consent; {@code id} tăng dần để không deadlock. */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("select s from ScanFile s where s.id in :ids and s.current = true order by s.id")
+  List<ScanFile> findCurrentByIdsForUpdate(@Param("ids") Collection<Long> ids);
+
+  /** UC74: các khung theo cuộn rồi số khung. */
+  List<ScanFile> findByIdInOrderByFilmRollIdAscFrameNumberAscIdAsc(Collection<Long> ids);
 
   /** Số ảnh hiện hành của một cuộn (giới hạn 100 ảnh mỗi cuộn). */
   @Query("select count(s) from ScanFile s where s.filmRollId = :filmRollId and s.current = true")

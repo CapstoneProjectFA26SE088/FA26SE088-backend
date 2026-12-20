@@ -89,7 +89,8 @@ public class CommentServiceImpl implements CommentService {
   private FeedCommentResponse toResponse(Comment comment, AuthorProfile author, Long viewerId) {
     return photoFeedMapper.toCommentResponse(
         comment,
-        new FeedAuthorResponse(author.displayName(), author.avatarUrl(), author.role()),
+        new FeedAuthorResponse(
+            author.id(), author.displayName(), author.avatarUrl(), author.role()),
         viewerId);
   }
 

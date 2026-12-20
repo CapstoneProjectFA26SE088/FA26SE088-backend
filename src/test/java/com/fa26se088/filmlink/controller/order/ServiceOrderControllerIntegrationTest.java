@@ -392,14 +392,14 @@ class ServiceOrderControllerIntegrationTest {
   }
 
   @Test
-  void codExpressParcel_return422NotSupported() throws Exception {
+  void codExpressParcel_return422() throws Exception {
     createOrder(orderJson(UUID.randomUUID(), "COD", "SELF_DROP_OFF", "STANDARD", rolls(1)))
         .andExpect(status().isUnprocessableContent())
         .andExpect(jsonPath("$.errorCode").value("ORDER_OPTION_NOT_SUPPORTED"))
         .andExpect(jsonPath("$.errors[0].field").value("paymentMethod"));
     createOrder(orderJson(UUID.randomUUID(), "ONLINE", "SELF_DROP_OFF", "EXPRESS", rolls(1)))
         .andExpect(status().isUnprocessableContent())
-        .andExpect(jsonPath("$.errorCode").value("ORDER_OPTION_NOT_SUPPORTED"))
+        .andExpect(jsonPath("$.errorCode").value("ORDER_EXPRESS_NOT_OFFERED"))
         .andExpect(jsonPath("$.errors[0].field").value("serviceTier"));
     createOrder(orderJson(UUID.randomUUID(), "ONLINE", "PARCEL_SHIPPING", "STANDARD", rolls(1)))
         .andExpect(status().isUnprocessableContent())

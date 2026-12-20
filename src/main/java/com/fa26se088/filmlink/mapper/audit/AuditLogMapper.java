@@ -9,10 +9,15 @@ import org.springframework.stereotype.Component;
 public class AuditLogMapper {
 
   public AuditLogResponse toResponse(AuditLog log) {
+    return toResponse(log, null);
+  }
+
+  public AuditLogResponse toResponse(AuditLog log, String actorEmail) {
     return new AuditLogResponse(
         log.getId(),
         log.getOccurredAt(),
         log.getActorAccountId(),
+        actorEmail,
         log.getActorRole(),
         log.getAction(),
         log.getTargetType(),

@@ -4,9 +4,11 @@ import com.fa26se088.filmlink.client.storage.StorageClient;
 import com.fa26se088.filmlink.client.storage.StoragePurpose;
 import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
 import com.fa26se088.filmlink.dto.lab.response.OrderingFilmLabResponse;
+import com.fa26se088.filmlink.dto.marketplace.request.CancelConsignmentRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.CreateConsignmentPurchaseRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.RecordConsignmentHandoverRequest;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentHandoverResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentSaleResponse;
 import com.fa26se088.filmlink.dto.payment.CompletedSaleCommission;
 import com.fa26se088.filmlink.dto.payment.response.PaymentLink;
@@ -19,6 +21,7 @@ import com.fa26se088.filmlink.entity.marketplace.ConsignmentItem;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentLabSettings;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentListing;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentSale;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentClosingReason;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentHandoverMethod;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentItemStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentListingStatus;
@@ -115,11 +118,16 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
       CreateConsignmentPurchaseRequest request,
       String clientIp,
       AuthenticatedAccount buyerAccount) {
-    if (request.paymentMethod() != ConsignmentPaymentMethod.ONLINE
-        || request.handoverMethod() != ConsignmentHandoverMethod.PICKUP_AT_LAB) {
+    if (request.paymentMethod() == ConsignmentPaymentMethod.PAY_AT_LAB
+        && request.handoverMethod() == ConsignmentHandoverMethod.DELIVERY) {
       throw new BusinessException(
           ErrorCode.VALIDATION_ERROR,
-          "Giai đoạn hiện tại chỉ hỗ trợ thanh toán ONLINE và nhận tại Lab (PICKUP_AT_LAB).");
+          "Thanh toán tại Lab (PAY_AT_LAB) chỉ áp dụng khi nhận thiết bị tại Lab (PICKUP_AT_LAB).");
+    }
+    if (request.handoverMethod() != ConsignmentHandoverMethod.PICKUP_AT_LAB) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR,
+          "Giai đoạn hiện tại chỉ hỗ trợ nhận thiết bị tại Lab (PICKUP_AT_LAB).");
     }
 
     Optional<ConsignmentSale> idempotent =
@@ -174,19 +182,22 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
     listing.setStatus(ConsignmentListingStatus.LOCKED);
     listingRepository.save(listing);
 
+    boolean isOnline = request.paymentMethod() == ConsignmentPaymentMethod.ONLINE;
+
     ConsignmentSale sale = new ConsignmentSale();
     sale.setSaleCode(generateUniqueSaleCode());
     sale.setIdempotencyKey(request.idempotencyKey());
     sale.setConsignmentListingId(listing.getId());
     sale.setFilmLabId(listing.getFilmLabId());
     sale.setBuyerAccountId(buyerAccount.id());
-    sale.setPaymentMethod(ConsignmentPaymentMethod.ONLINE);
+    sale.setPaymentMethod(request.paymentMethod());
     sale.setHandoverMethod(ConsignmentHandoverMethod.PICKUP_AT_LAB);
-    sale.setStatus(ConsignmentSaleStatus.AWAITING_PAYMENT);
+    sale.setStatus(
+        isOnline ? ConsignmentSaleStatus.AWAITING_PAYMENT : ConsignmentSaleStatus.AWAITING_HANDOVER);
     sale.setItemPriceVnd(itemPrice);
     sale.setShippingFeeVnd(0L);
     sale.setTotalVnd(itemPrice);
-    sale.setPaymentDueAt(now.plus(Duration.ofMinutes(ttlMinutes)));
+    sale.setPaymentDueAt(isOnline ? now.plus(Duration.ofMinutes(ttlMinutes)) : null);
     sale.setConsignmentFeeRate(feeRate);
     sale.setConsignmentFeeVnd(feeVnd);
     sale.setCommissionRate(commRate);
@@ -195,12 +206,32 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
 
     ConsignmentSale savedSale = saleRepository.save(sale);
     PaymentLink link =
-        createSaleLink(
-            savedSale.getId(),
-            buyerAccount.id(),
-            savedSale.getTotalVnd(),
-            clientIp,
-            request.returnUrl());
+        isOnline
+            ? createSaleLink(
+                savedSale.getId(),
+                buyerAccount.id(),
+                savedSale.getTotalVnd(),
+                clientIp,
+                request.returnUrl())
+            : null;
+
+    if (!isOnline) {
+      OrderingFilmLabResponse lab = filmLabService.getLabForOrdering(savedSale.getFilmLabId());
+      eventPublisher.publishEvent(
+          new NotificationEvent(
+              lab.ownerAccountId(),
+              NotificationType.MARKETPLACE,
+              "Đơn ký gửi " + savedSale.getSaleCode() + " chờ bàn giao tại Lab",
+              "Người mua đã đặt mua thiết bị với hình thức thanh toán tại Lab (PAY_AT_LAB).",
+              null));
+      eventPublisher.publishEvent(
+          new NotificationEvent(
+              item.getBooking().getSellerAccountId(),
+              NotificationType.MARKETPLACE,
+              "Thiết bị " + item.getItemName() + " đã có người đặt mua",
+              "Đơn mua " + savedSale.getSaleCode() + " (PAY_AT_LAB) đang chờ bàn giao tại Lab.",
+              null));
+    }
 
     auditLogService.recordSuccess(
         new AuditEntry(
@@ -364,6 +395,9 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
     handover.setConsignmentSaleId(sale.getId());
     handover.setHandoverMethod(ConsignmentHandoverMethod.PICKUP_AT_LAB);
     handover.setRecipientCodeVerified(true);
+    if (sale.getPaymentMethod() == ConsignmentPaymentMethod.PAY_AT_LAB) {
+      handover.setAmountCollectedVnd(sale.getTotalVnd());
+    }
     handover.setNote(request != null ? blankToNull(request.note()) : null);
     handover.setPerformedByAccountId(ownerAccount.id());
     handover.setOccurredAt(now);
@@ -371,6 +405,11 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
 
     final List<ConsignmentHandoverPhoto> savedPhotos =
         uploadHandoverPhotos(savedHandover.getId(), nonEmptyPhotos, now);
+
+    if (sale.getPaymentMethod() == ConsignmentPaymentMethod.PAY_AT_LAB) {
+      paymentService.recordSalePayAtLabCollection(
+          sale.getId(), sale.getTotalVnd(), sale.getBuyerAccountId(), ownerAccount.id());
+    }
 
     sale.setStatus(ConsignmentSaleStatus.COMPLETED);
     sale.setHandedOverAt(now);
@@ -390,7 +429,8 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
             savedSale.getItemPriceVnd(),
             savedSale.getCommissionRate(),
             savedSale.getCommissionVnd(),
-            returnWindowEndsAt));
+            returnWindowEndsAt,
+            savedSale.getPaymentMethod().name()));
 
     auditLogService.recordSuccess(
         new AuditEntry(
@@ -444,6 +484,13 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
           sellerAccountId, sale.getId(), sale.getSellerPayoutVnd())) {
         created++;
       }
+      // BR-54: với giao dịch ONLINE, sàn đang giữ toàn bộ tiền nên giải ngân thêm phí ký gửi (10%) cho Lab.
+      if (sale.getPaymentMethod() == ConsignmentPaymentMethod.ONLINE
+          && sale.getConsignmentFeeVnd() != null
+          && sale.getConsignmentFeeVnd() > 0) {
+        payoutService.createLabConsignmentFeePayoutIfAbsent(
+            sale.getFilmLabId(), sale.getId(), sale.getConsignmentFeeVnd());
+      }
     }
     log.info(
         "[ConsignmentSaleService] Quét {} giao dịch đủ hạn đổi trả, tạo {} đợt payout người bán.",
@@ -496,6 +543,233 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
     }
     log.info("[ConsignmentSaleService] Hết hạn thanh toán {} giao dịch ký gửi.", overdue.size());
     return overdue.size();
+  }
+
+  /** P-13: người mua huỷ giao dịch ở trạng thái {@code AWAITING_HANDOVER}; hoàn tiền nếu ONLINE. */
+  @Override
+  @Transactional
+  public ConsignmentSaleResponse cancelSaleByBuyer(
+      Long saleId, CancelConsignmentRequest request, AuthenticatedAccount buyerAccount) {
+    ConsignmentSale sale =
+        saleRepository
+            .findByIdForUpdate(saleId)
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.CONSIGNMENT_SALE_NOT_FOUND,
+                        "Không tìm thấy giao dịch mua ký gửi."));
+    if (!Objects.equals(sale.getBuyerAccountId(), buyerAccount.id())) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_SALE_NOT_FOUND, "Không tìm thấy giao dịch mua ký gửi.");
+    }
+    return cancelAwaitingHandoverSale(
+        sale,
+        request != null ? blankToNull(request.reason()) : null,
+        "Người mua huỷ giao dịch ký gửi " + sale.getSaleCode());
+  }
+
+  /** P-13: chủ Lab huỷ giao dịch ở trạng thái {@code AWAITING_HANDOVER}; hoàn tiền nếu ONLINE. */
+  @Override
+  @Transactional
+  public ConsignmentSaleResponse cancelSaleByLab(
+      Long saleId, CancelConsignmentRequest request, AuthenticatedAccount ownerAccount) {
+    FilmLab lab = labAccessService.requireOwnedLab(ownerAccount.id());
+    ConsignmentSale sale =
+        saleRepository
+            .findByIdForUpdate(saleId)
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.CONSIGNMENT_SALE_NOT_FOUND,
+                        "Không tìm thấy giao dịch mua ký gửi."));
+    if (!Objects.equals(sale.getFilmLabId(), lab.getId())) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_SALE_NOT_FOUND, "Không tìm thấy giao dịch mua ký gửi.");
+    }
+    return cancelAwaitingHandoverSale(
+        sale,
+        request != null ? blankToNull(request.reason()) : null,
+        "Lab huỷ giao dịch ký gửi " + sale.getSaleCode());
+  }
+
+  private ConsignmentSaleResponse cancelAwaitingHandoverSale(
+      ConsignmentSale sale, String customReason, String defaultDescription) {
+    if (sale.getStatus() != ConsignmentSaleStatus.AWAITING_HANDOVER) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_STATUS_CONFLICT,
+          "Chỉ được huỷ giao dịch ký gửi đang ở trạng thái AWAITING_HANDOVER.");
+    }
+
+    Instant now = clock.instant();
+    sale.setStatus(ConsignmentSaleStatus.CANCELLED);
+    sale.setCancellationReason(ConsignmentSaleCancellationReason.BUYER_ABANDONED);
+    sale.setCancelledAt(now);
+    ConsignmentSale savedSale = saleRepository.save(sale);
+
+    ConsignmentListing listing =
+        listingRepository
+            .findByIdForUpdate(savedSale.getConsignmentListingId())
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.CONSIGNMENT_LISTING_NOT_FOUND,
+                        "Không tìm thấy tin đăng ký gửi."));
+    if (listing.getStatus() == ConsignmentListingStatus.LOCKED) {
+      listing.setStatus(ConsignmentListingStatus.ON_SALE);
+      listingRepository.save(listing);
+    }
+
+    ConsignmentItem item =
+        itemRepository
+            .findByIdWithBooking(listing.getConsignmentItemId())
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.CONSIGNMENT_ITEM_NOT_FOUND, "Không tìm thấy thiết bị ký gửi."));
+
+    String refundReason = customReason != null ? customReason : defaultDescription;
+    if (savedSale.getPaymentMethod() == ConsignmentPaymentMethod.ONLINE) {
+      paymentService.createSaleRefund(savedSale.getId(), savedSale.getTotalVnd(), refundReason);
+    }
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.CONSIGNMENT_SALE_CANCELLED,
+            AuditTargetType.CONSIGNMENT_SALE,
+            savedSale.getId(),
+            refundReason,
+            Map.of("status", ConsignmentSaleStatus.AWAITING_HANDOVER.name()),
+            Map.of(
+                "status", savedSale.getStatus().name(),
+                "listingStatus", listing.getStatus().name())));
+
+    OrderingFilmLabResponse lab = filmLabService.getLabForOrdering(savedSale.getFilmLabId());
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            savedSale.getBuyerAccountId(),
+            NotificationType.MARKETPLACE,
+            "Giao dịch ký gửi " + savedSale.getSaleCode() + " đã bị huỷ",
+            savedSale.getPaymentMethod() == ConsignmentPaymentMethod.ONLINE
+                ? "Giao dịch đã bị huỷ và khoản thanh toán trực tuyến đã được ghi nhận hoàn 100%."
+                : "Giao dịch đã bị huỷ và tin đăng đã được mở bán lại.",
+            null));
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            lab.ownerAccountId(),
+            NotificationType.MARKETPLACE,
+            "Giao dịch ký gửi " + savedSale.getSaleCode() + " đã bị huỷ",
+            "Tin đăng cho thiết bị " + item.getItemName() + " đã quay lại trạng thái mở bán.",
+            null));
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            item.getBooking().getSellerAccountId(),
+            NotificationType.MARKETPLACE,
+            "Giao dịch mua " + item.getItemName() + " đã bị huỷ",
+            "Tin đăng ký gửi đã tự động mở bán lại trên sàn.",
+            null));
+
+    return consignmentMapper.toSaleResponse(savedSale, listing, item, null, null);
+  }
+
+  /**
+   * BR-50, P-13: chủ Lab báo thiết bị bị mất hoặc hư hỏng tại Lab -> {@code LOST_OR_DAMAGED}; gỡ
+   * tin đăng (nếu có) và huỷ + hoàn tiền giao dịch đang mở (nếu có).
+   */
+  @Override
+  @Transactional
+  public ConsignmentItemResponse markItemLostOrDamaged(
+      Long itemId, CancelConsignmentRequest request, AuthenticatedAccount ownerAccount) {
+    FilmLab lab = labAccessService.requireOwnedLab(ownerAccount.id());
+    ConsignmentItem item =
+        itemRepository
+            .findByIdWithBooking(itemId)
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.CONSIGNMENT_ITEM_NOT_FOUND, "Không tìm thấy thiết bị ký gửi."));
+    if (!Objects.equals(item.getBooking().getFilmLabId(), lab.getId())) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_ITEM_NOT_FOUND, "Không tìm thấy thiết bị ký gửi.");
+    }
+    if (item.getStatus() != ConsignmentItemStatus.AWAITING_INSPECTION
+        && item.getStatus() != ConsignmentItemStatus.AWAITING_SELLER_CONFIRMATION
+        && item.getStatus() != ConsignmentItemStatus.NEGOTIATING
+        && item.getStatus() != ConsignmentItemStatus.READY_TO_LIST
+        && item.getStatus() != ConsignmentItemStatus.LISTED) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_STATUS_CONFLICT,
+          "Không thể báo mất/hư hỏng cho thiết bị ở trạng thái " + item.getStatus() + ".");
+    }
+
+    Instant now = clock.instant();
+    String reasonText =
+        request != null && blankToNull(request.reason()) != null
+            ? blankToNull(request.reason())
+            : "Thiết bị bị mất hoặc hư hỏng trong quá trình lưu giữ tại Lab (BR-50).";
+
+    ConsignmentItemStatus beforeStatus = item.getStatus();
+    item.setStatus(ConsignmentItemStatus.LOST_OR_DAMAGED);
+    item.setClosingReason(ConsignmentClosingReason.LOST_OR_DAMAGED_AT_LAB);
+    ConsignmentItem savedItem = itemRepository.save(item);
+
+    Optional<ConsignmentListing> optListing =
+        listingRepository.findByConsignmentItemId(savedItem.getId());
+    if (optListing.isPresent()) {
+      ConsignmentListing listing =
+          listingRepository.findByIdForUpdate(optListing.get().getId()).orElse(optListing.get());
+      listing.setStatus(ConsignmentListingStatus.REMOVED);
+      listing.setHiddenReason(reasonText);
+      listingRepository.save(listing);
+
+      List<ConsignmentSale> openSales =
+          saleRepository.findByConsignmentListingIdAndStatusIn(
+              listing.getId(),
+              List.of(
+                  ConsignmentSaleStatus.AWAITING_PAYMENT,
+                  ConsignmentSaleStatus.AWAITING_HANDOVER));
+      for (ConsignmentSale sale : openSales) {
+        ConsignmentSaleStatus saleBefore = sale.getStatus();
+        sale.setStatus(ConsignmentSaleStatus.CANCELLED);
+        sale.setCancellationReason(ConsignmentSaleCancellationReason.ITEM_LOST_OR_DAMAGED);
+        sale.setCancelledAt(now);
+        saleRepository.save(sale);
+
+        if (saleBefore == ConsignmentSaleStatus.AWAITING_PAYMENT) {
+          paymentService.expirePendingSalePayments(sale.getId(), reasonText);
+        } else if (sale.getPaymentMethod() == ConsignmentPaymentMethod.ONLINE) {
+          paymentService.createSaleRefund(sale.getId(), sale.getTotalVnd(), reasonText);
+        }
+
+        eventPublisher.publishEvent(
+            new NotificationEvent(
+                sale.getBuyerAccountId(),
+                NotificationType.MARKETPLACE,
+                "Giao dịch ký gửi " + sale.getSaleCode() + " bị huỷ do sự cố thiết bị tại Lab",
+                "Thiết bị gặp sự cố tại Lab nên giao dịch bị huỷ; khoản thanh toán trực tuyến (nếu có) sẽ được hoàn 100%.",
+                null));
+      }
+    }
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.CONSIGNMENT_ITEM_LOST_OR_DAMAGED,
+            AuditTargetType.CONSIGNMENT_ITEM,
+            savedItem.getId(),
+            reasonText,
+            Map.of("itemStatus", beforeStatus.name()),
+            Map.of(
+                "itemStatus", savedItem.getStatus().name(),
+                "closingReason", savedItem.getClosingReason().name())));
+
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            savedItem.getBooking().getSellerAccountId(),
+            NotificationType.MARKETPLACE,
+            "Thông báo sự cố thiết bị ký gửi " + savedItem.getItemName(),
+            "Film Lab đã ghi nhận thiết bị bị mất hoặc hư hỏng tại Lab. Admin sẽ hỗ trợ xử lý bồi thường theo BR-50.",
+            null));
+
+    return consignmentMapper.toItemResponse(savedItem);
   }
 
   private PaymentLink createSaleLink(

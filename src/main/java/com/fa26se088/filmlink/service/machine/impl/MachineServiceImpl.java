@@ -308,6 +308,10 @@ public class MachineServiceImpl implements MachineService {
     lab.setQcBufferHours(request.qcBufferHours());
     lab.setExpressDailyCapPercent(request.expressDailyCapPercent());
     lab.setExpressCommitmentWorkingDays(request.expressCommitmentWorkingDays());
+    // BR-63: client cũ chưa gửi trường này thì giữ nguyên, không tắt Express của lab.
+    if (request.expressSurchargePercent() != null) {
+      lab.setExpressSurchargePercent(request.expressSurchargePercent());
+    }
 
     auditLogService.recordSuccess(
         new AuditEntry(
@@ -319,17 +323,20 @@ public class MachineServiceImpl implements MachineService {
             toSchedulingSettingsSnapshot(lab)));
 
     log.info(
-        "Cập nhật tham số lập lịch labId={}: qcBufferHours={}, expressCapPercent={}, expressDays={}",
+        "Cập nhật tham số lập lịch labId={}: qcBufferHours={}, expressCapPercent={}, expressDays={},"
+            + " expressSurchargePercent={}",
         lab.getId(),
         lab.getQcBufferHours(),
         lab.getExpressDailyCapPercent(),
-        lab.getExpressCommitmentWorkingDays());
+        lab.getExpressCommitmentWorkingDays(),
+        lab.getExpressSurchargePercent());
 
     return new SchedulingSettingsResponse(
         lab.getId(),
         lab.getQcBufferHours(),
         lab.getExpressDailyCapPercent(),
-        lab.getExpressCommitmentWorkingDays());
+        lab.getExpressCommitmentWorkingDays(),
+        lab.getExpressSurchargePercent());
   }
 
   @Override
@@ -820,6 +827,7 @@ public class MachineServiceImpl implements MachineService {
     snapshot.put("qcBufferHours", lab.getQcBufferHours());
     snapshot.put("expressDailyCapPercent", lab.getExpressDailyCapPercent());
     snapshot.put("expressCommitmentWorkingDays", lab.getExpressCommitmentWorkingDays());
+    snapshot.put("expressSurchargePercent", lab.getExpressSurchargePercent());
     return snapshot;
   }
 

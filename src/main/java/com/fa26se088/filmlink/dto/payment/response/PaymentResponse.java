@@ -8,9 +8,7 @@ import com.fa26se088.filmlink.entity.payment.enums.PaymentStatus;
 import java.time.Instant;
 import lombok.Builder;
 
-/**
- * Thông tin chi tiết một giao dịch thanh toán / hoàn tiền.
- */
+/** Thông tin chi tiết một giao dịch thanh toán / hoàn tiền / nộp nợ hoa hồng. */
 @Builder
 public record PaymentResponse(
     Long id,
@@ -21,7 +19,13 @@ public record PaymentResponse(
     PaymentStatus status,
     Long amountVnd,
     Long serviceOrderId,
+    Long consignmentSaleId,
+    Long commissionDebtId,
+    Long refundedPaymentId,
     Long counterpartyAccountId,
+    Long recordedByAccountId,
+    String receiptBlobKey,
+    String receiptUrl,
     String paymentUrl,
     Instant paymentUrlExpiresAt,
     String gatewayTransactionNo,
@@ -31,5 +35,5 @@ public record PaymentResponse(
     Instant confirmedAt,
     Instant succeededAt,
     String failureReason,
-    Instant createdAt) {}
-
+    Instant createdAt,
+    Instant updatedAt) {}

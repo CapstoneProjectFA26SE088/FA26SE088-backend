@@ -896,6 +896,158 @@ public class PaymentServiceImpl implements PaymentService {
         saved.getAmountVnd());
   }
 
+  /**
+   * P-13, BR-50: hoàn tiền giao dịch mua ký gửi ({@code SALE_REFUND}, {@code OUT}) gắn với khoản
+   * {@code SALE_PAYMENT} {@code SUCCEEDED}. Lỗi cổng hoàn tiền sẽ chuyển {@code AWAITING_MANUAL}
+   * vào hàng đợi hoàn tiền thủ công của Admin ({@code AdminPaymentController}).
+   */
+  @Override
+  @Transactional
+  public void createSaleRefund(Long consignmentSaleId, long amountVnd, String reason) {
+    if (consignmentSaleId == null) {
+      throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Thiếu mã giao dịch mua ký gửi.");
+    }
+    if (amountVnd <= 0) {
+      throw new BusinessException(ErrorCode.PAYMENT_INVALID_STATE, "Số tiền hoàn phải lớn hơn 0.");
+    }
+
+    List<Payment> salePayments = paymentRepository.findByConsignmentSaleId(consignmentSaleId);
+    long netPaid = 0;
+    Payment originPayment = null;
+    for (Payment p : salePayments) {
+      if (p.getStatus() != PaymentStatus.SUCCEEDED) {
+        continue;
+      }
+      if (p.getDirection() == PaymentDirection.IN) {
+        netPaid += p.getAmountVnd();
+        if (originPayment == null || p.getId() > originPayment.getId()) {
+          originPayment = p;
+        }
+      } else {
+        netPaid -= p.getAmountVnd();
+      }
+    }
+
+    if (originPayment == null || amountVnd > netPaid) {
+      throw new BusinessException(
+          ErrorCode.PAYMENT_INVALID_STATE,
+          "Giao dịch ký gửi chưa có khoản thanh toán đủ điều kiện hoàn ("
+              + netPaid
+              + " VND khả dụng).");
+    }
+
+    Instant now = clock.instant();
+    Payment refund = new Payment();
+    refund.setTransactionCode("RF" + generateTxnRef());
+    refund.setPurpose(PaymentPurpose.SALE_REFUND);
+    refund.setDirection(PaymentDirection.OUT);
+    refund.setMethod(originPayment.getMethod());
+    refund.setAmountVnd(amountVnd);
+    refund.setConsignmentSaleId(consignmentSaleId);
+    refund.setCounterpartyAccountId(originPayment.getCounterpartyAccountId());
+    refund.setRefundedPaymentId(originPayment.getId());
+    refund.setConfirmationStatus(PaymentConfirmationStatus.NOT_REQUIRED);
+
+    if (originPayment.getMethod() == PaymentMethod.VNPAY) {
+      try {
+        boolean gatewayRefundSuccess =
+            paymentGatewayClient.refund(
+                originPayment.getTransactionCode(),
+                originPayment.getGatewayTransactionNo(),
+                amountVnd,
+                reason);
+        if (gatewayRefundSuccess) {
+          refund.setStatus(PaymentStatus.SUCCEEDED);
+          refund.setSucceededAt(now);
+        } else {
+          refund.setStatus(PaymentStatus.AWAITING_MANUAL);
+          refund.setFailureReason("Cổng thanh toán phản hồi từ chối hoàn tiền tự động.");
+        }
+      } catch (RuntimeException e) {
+        log.error(
+            "[PaymentService] Lỗi khi gọi cổng hoàn tiền cho giao dịch ký gửi #{}: {}",
+            consignmentSaleId,
+            e.getMessage());
+        refund.setStatus(PaymentStatus.AWAITING_MANUAL);
+        refund.setFailureReason("Lỗi kết nối cổng thanh toán.");
+      }
+    } else {
+      refund.setStatus(PaymentStatus.AWAITING_MANUAL);
+      refund.setFailureReason("Khoản thu ngoài nền tảng, hoàn tiền thủ công.");
+    }
+
+    Payment saved = paymentRepository.save(refund);
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.PAYMENT_REFUNDED,
+            AuditTargetType.PAYMENT,
+            saved.getId(),
+            "Hoàn tiền giao dịch ký gửi #"
+                + consignmentSaleId
+                + " số tiền "
+                + amountVnd
+                + " VND. Lý do: "
+                + reason,
+            null,
+            Map.of("status", saved.getStatus().name(), "amountVnd", amountVnd)));
+  }
+
+  /**
+   * P-14, BR-14, BR-55: ghi nhận Lab đã thu tiền tại quầy cho giao dịch ký gửi {@code PAY_AT_LAB}
+   * ({@code SALE_PAYMENT}, {@code IN}, {@code SUCCEEDED}). Idempotent theo giao dịch.
+   */
+  @Override
+  @Transactional
+  public void recordSalePayAtLabCollection(
+      Long consignmentSaleId, long amountVnd, Long buyerAccountId, Long labOwnerAccountId) {
+    if (consignmentSaleId == null || buyerAccountId == null || labOwnerAccountId == null) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR, "Thiếu thông tin giao dịch ký gửi để ghi nhận thu tại Lab.");
+    }
+    if (amountVnd <= 0) {
+      throw new BusinessException(
+          ErrorCode.PAYMENT_INVALID_STATE, "Số tiền thu tại Lab phải lớn hơn 0.");
+    }
+
+    boolean alreadyRecorded =
+        paymentRepository.findByConsignmentSaleId(consignmentSaleId).stream()
+            .anyMatch(
+                p ->
+                    p.getPurpose() == PaymentPurpose.SALE_PAYMENT
+                        && p.getMethod() == PaymentMethod.PAY_AT_LAB
+                        && p.getStatus() == PaymentStatus.SUCCEEDED);
+    if (alreadyRecorded) {
+      return;
+    }
+
+    Instant now = clock.instant();
+    Payment payment = new Payment();
+    payment.setTransactionCode("PL" + generateTxnRef());
+    payment.setPurpose(PaymentPurpose.SALE_PAYMENT);
+    payment.setDirection(PaymentDirection.IN);
+    payment.setMethod(PaymentMethod.PAY_AT_LAB);
+    payment.setStatus(PaymentStatus.SUCCEEDED);
+    payment.setAmountVnd(amountVnd);
+    payment.setConsignmentSaleId(consignmentSaleId);
+    payment.setCounterpartyAccountId(buyerAccountId);
+    payment.setRecordedByAccountId(labOwnerAccountId);
+    payment.setConfirmationStatus(PaymentConfirmationStatus.NOT_REQUIRED);
+    payment.setSucceededAt(now);
+
+    Payment saved = paymentRepository.save(payment);
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.PAYMENT_SUCCEEDED,
+            AuditTargetType.PAYMENT,
+            saved.getId(),
+            "Lab ghi nhận thu tại quầy "
+                + amountVnd
+                + " VND cho giao dịch ký gửi #"
+                + consignmentSaleId,
+            null,
+            Map.of("method", PaymentMethod.PAY_AT_LAB.name(), "amountVnd", amountVnd)));
+  }
+
   private void saveGatewayEventIfAbsent(PaymentGatewayEvent event) {
     boolean exists =
         paymentGatewayEventRepository.existsDuplicateEvent(

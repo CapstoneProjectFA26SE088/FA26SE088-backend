@@ -46,6 +46,10 @@ public interface ConsignmentSaleRepository extends JpaRepository<ConsignmentSale
 
   List<ConsignmentSale> findByConsignmentListingIdIn(Collection<Long> listingIds);
 
+  /** Tìm giao dịch đang hiệu lực của một tin đăng (dùng khi Lab báo mất/hư hỏng thiết bị). */
+  List<ConsignmentSale> findByConsignmentListingIdAndStatusIn(
+      Long consignmentListingId, Collection<ConsignmentSaleStatus> statuses);
+
   Page<ConsignmentSale> findByBuyerAccountId(Long buyerAccountId, Pageable pageable);
 
   Page<ConsignmentSale> findByFilmLabId(Long filmLabId, Pageable pageable);

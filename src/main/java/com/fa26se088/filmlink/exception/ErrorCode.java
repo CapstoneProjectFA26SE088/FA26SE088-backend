@@ -137,6 +137,10 @@ public enum ErrorCode {
   ORDER_CROSS_PROCESS_UNCONFIRMED(HttpStatus.UNPROCESSABLE_CONTENT, null),
   /** UC20 (N-05): quy trình của gói làm hỏng phim hoặc hoá chất của lab; xác nhận cũng không gỡ. */
   ORDER_FILM_PROCESS_INCOMPATIBLE(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** BR-61, BR-63: lab không nhận hạng Express ({@code express_surcharge_percent = 0}). */
+  ORDER_EXPRESS_NOT_OFFERED(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** BR-61, UH-54: lab hết suất Express trong khoảng ngày cam kết. */
+  ORDER_EXPRESS_FULL(HttpStatus.CONFLICT, null),
 
   // --- archive ---
   /** UC26: link file gốc không truy cập được (không trả 2xx, quá thời gian, host nội bộ). */
@@ -149,6 +153,13 @@ public enum ErrorCode {
   ARCHIVE_PREVIEW_LIMIT_REACHED(HttpStatus.UNPROCESSABLE_CONTENT, null),
   /** UC28: cuộn không có trong archive của người xem (không tồn tại, của người khác, chưa giao). */
   ARCHIVE_ROLL_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** UC74, BR-66: khung thuộc đơn chưa {@code DELIVERED} / {@code CLOSED}. */
+  SCAN_CONSENT_NOT_ALLOWED(HttpStatus.CONFLICT, null),
+  /**
+   * UC75, BR-65: có đơn chưa tới hạn, đã xác nhận, có khiếu nại đang mở hoặc không thuộc lab;
+   * property {@code orders} liệt kê từng đơn và lý do.
+   */
+  SCAN_DELETION_NOT_CONFIRMABLE(HttpStatus.CONFLICT, null),
 
   // --- payment ---
   PAYMENT_GATEWAY_NOT_CONFIGURED(HttpStatus.SERVICE_UNAVAILABLE, null),
@@ -160,6 +171,10 @@ public enum ErrorCode {
   PAYOUT_RECEIPT_REQUIRED(HttpStatus.BAD_REQUEST, null),
   PAYOUT_ACCOUNT_NOT_FOUND(HttpStatus.NOT_FOUND, null),
   PAYOUT_ACCOUNT_REQUIRED(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  PAYMENT_RECEIPT_REQUIRED(HttpStatus.BAD_REQUEST, null),
+  COMMISSION_RATE_RULE_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  COMMISSION_RATE_RULE_ALREADY_EXISTS(HttpStatus.CONFLICT, null),
+  COMMISSION_RATE_RULE_INVALID_TARGET(HttpStatus.UNPROCESSABLE_CONTENT, null),
 
   // --- marketplace (consignment WF-05) ---
   CONSIGNMENT_NOT_ACCEPTING(HttpStatus.UNPROCESSABLE_CONTENT, null),
@@ -175,6 +190,8 @@ public enum ErrorCode {
   CONSIGNMENT_LISTING_UNAVAILABLE(HttpStatus.CONFLICT, null),
   CONSIGNMENT_SELF_PURCHASE_FORBIDDEN(HttpStatus.UNPROCESSABLE_CONTENT, null),
   CONSIGNMENT_SALE_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  CONSIGNMENT_OFFER_EXPIRED(HttpStatus.CONFLICT, null),
+  CONSIGNMENT_OFFER_MAX_ROUNDS_EXCEEDED(HttpStatus.CONFLICT, "MSG35"),
 
   // --- community (UC37, UC38, UC39, UC43, UC44) ---
   /** Đơn chưa có đánh giá, hoặc đánh giá không thuộc người gọi (không lộ là có tồn tại). */
@@ -200,6 +217,20 @@ public enum ErrorCode {
    * rút bài không ở trong Knowledge Base.
    */
   ARTICLE_KB_REVIEW_INVALID(HttpStatus.CONFLICT, null),
+  /** UC41: thread không tồn tại, không hiển thị, hoặc không phải của người gọi (sửa, gỡ). */
+  FORUM_THREAD_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** UC41: câu trả lời không tồn tại, không hiển thị, hoặc không phải của người gọi. */
+  FORUM_ANSWER_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** UC41: tác giả sửa thread hoặc câu trả lời của mình đang bị Moderator ẩn. */
+  FORUM_CONTENT_NOT_VISIBLE(HttpStatus.CONFLICT, null),
+  /** UC41: trả lời hoặc sửa khi thread đã bị khoá. */
+  FORUM_THREAD_LOCKED(HttpStatus.CONFLICT, null),
+  /** UC41: khoá thread đã khoá, hoặc mở khoá thread chưa khoá. */
+  FORUM_THREAD_LOCK_INVALID(HttpStatus.CONFLICT, null),
+  /** UC41: câu chọn là hay nhất không thuộc thread, không hiển thị, hoặc của chính tác giả. */
+  FORUM_ANSWER_NOT_ACCEPTABLE(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** LI-01: tài khoản không có trang cá nhân công khai; không nói lý do. */
+  PUBLIC_PROFILE_NOT_FOUND(HttpStatus.NOT_FOUND, null),
 
   // --- moderation (UC49, UC50) ---
   /** UC49, UC50: loại nội dung chưa hỗ trợ báo cáo / kiểm duyệt (forum, tin ký gửi). */

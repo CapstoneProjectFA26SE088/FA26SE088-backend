@@ -38,10 +38,16 @@ public enum AuditTargetType {
   /** UC20: đơn dịch vụ tráng / scan. */
   SERVICE_ORDER,
 
+  // --- archive ---
+  /** UC74: khung ảnh xem trước được cấp / thu hồi consent ảnh mẫu. */
+  SCAN_FILE,
+
   // --- payment ---
   PAYMENT,
   COMMISSION,
+  COMMISSION_RATE_RULE,
   COMMISSION_DEBT,
+  LAB_SANCTION,
   PAYOUT,
   PAYOUT_ACCOUNT,
 
@@ -63,6 +69,10 @@ public enum AuditTargetType {
   PHOTO_FEED_COMMENT,
   /** UC42, UC43, UC44: bài viết của Photography Expert. */
   EXPERT_ARTICLE,
+  /** UC41, UC50: thread của Forum. */
+  FORUM_THREAD,
+  /** UC41, UC50: câu trả lời của Forum. */
+  FORUM_ANSWER,
 
   // --- ai ---
   /** Knowledge Base Entry (ERD #46): chunk của Expert Article đã duyệt (BR-29). */

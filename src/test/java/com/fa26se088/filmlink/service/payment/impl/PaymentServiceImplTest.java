@@ -647,6 +647,297 @@ class PaymentServiceImplTest {
   }
 
   // -------------------------------------------------------------------------
+  // 5. Additional Unit Test Matrix Cases (Func01, Func02, Func03)
+  // -------------------------------------------------------------------------
+
+  @Test
+  @DisplayName("Func01-UTCID05 createOrderPayment boundary amountVnd=1 creates PENDING payment")
+  void createOrderPayment_minPositiveAmountOneVnd_createsPending() {
+    stubNewPaymentFlow(1L);
+
+    PaymentLink link = service.createOrderPayment(1L, 100L, 1L, "127.0.0.1");
+
+    assertThat(link.paymentId()).isEqualTo(10L);
+    assertThat(link.paymentUrl()).startsWith(PAY_URL);
+  }
+
+  @Test
+  @DisplayName("Func01-UTCID06 createOrderPayment null serviceOrderId throws VALIDATION_ERROR")
+  void createOrderPayment_nullServiceOrderId_throwsValidationError() {
+    assertThatThrownBy(() -> service.createOrderPayment(null, 100L, 250_000L, "127.0.0.1"))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+    verify(paymentRepository, never()).save(any());
+  }
+
+  @Test
+  @DisplayName("Func01-UTCID07 createOrderPayment null payerAccountId throws VALIDATION_ERROR")
+  void createOrderPayment_nullPayerAccountId_throwsValidationError() {
+    assertThatThrownBy(() -> service.createOrderPayment(1L, null, 250_000L, "127.0.0.1"))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+    verify(paymentRepository, never()).save(any());
+  }
+
+  @Test
+  @DisplayName("Func01-UTCID08 createOrderPayment negative amountVnd throws PAYMENT_INVALID_STATE")
+  void createOrderPayment_negativeAmount_throwsInvalidState() {
+    assertThatThrownBy(() -> service.createOrderPayment(1L, 100L, -1_000L, "127.0.0.1"))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_INVALID_STATE));
+    verify(paymentRepository, never()).save(any());
+  }
+
+  @Test
+  @DisplayName("Func01-UTCID09 createOrderPayment for distinct order creates independent payment")
+  void createOrderPayment_distinctOrder_createsIndependentPayment() {
+    when(paymentGatewayClient.isConfigured()).thenReturn(true);
+    when(systemParameterService.getInteger(SystemParameterKey.PAYMENT_LINK_TTL_MINUTES))
+        .thenReturn(15);
+    when(paymentRepository.findReusablePending(
+            eq(2L), eq(PaymentPurpose.ORDER_PAYMENT), eq(PaymentStatus.PENDING), eq(120_000L), eq(FIXED_NOW)))
+        .thenReturn(Optional.empty());
+    when(paymentGatewayClient.buildPaymentUrl(
+            anyString(), eq(120_000L), anyString(), any(), anyString(), anyString()))
+        .thenReturn(PAY_URL + "?order=2");
+    when(paymentRepository.save(any(Payment.class)))
+        .thenAnswer(
+            i -> {
+              Payment p = i.getArgument(0);
+              ReflectionTestUtils.setField(p, "id", 20L);
+              return p;
+            });
+
+    PaymentLink link = service.createOrderPayment(2L, 100L, 120_000L, "10.0.0.1");
+
+    assertThat(link.paymentId()).isEqualTo(20L);
+    assertThat(link.paymentUrl()).contains("order=2");
+  }
+
+  @Test
+  @DisplayName("Func02-UTCID10 processVnPayIpn with explicit TransactionStatus=00 succeeds")
+  void processVnPayIpn_explicitZeroTransactionStatus_succeeds() {
+    Payment payment = createSamplePayment(10L, "TXN123456789", 250_000L, PaymentStatus.PENDING);
+    when(paymentGatewayClient.provider()).thenReturn("vnpay");
+    when(paymentGatewayClient.verifySignature(any())).thenReturn(true);
+    when(paymentRepository.findByTransactionCodeForUpdate("TXN123456789"))
+        .thenReturn(Optional.of(payment));
+    when(paymentRepository.save(any(Payment.class))).thenAnswer(i -> i.getArgument(0));
+
+    VnPayIpnResponse response =
+        service.processVnPayIpn(
+            Map.of(
+                "vnp_TxnRef", "TXN123456789",
+                "vnp_Amount", "25000000",
+                "vnp_ResponseCode", "00",
+                "vnp_TransactionStatus", "00",
+                "vnp_TransactionNo", "GW001"));
+
+    assertThat(response.rspCode()).isEqualTo("00");
+    assertThat(payment.getStatus()).isEqualTo(PaymentStatus.SUCCEEDED);
+    verify(eventPublisher).publishEvent(any(PaymentSucceededEvent.class));
+  }
+
+  @Test
+  @DisplayName("Func02-UTCID11 processVnPayIpn for SALE_PAYMENT publishes consignmentSaleId event")
+  void processVnPayIpn_salePaymentSuccess_publishesSaleEvent() {
+    Payment payment = createSamplePayment(88L, "TXNSALE88888", 3_000_000L, PaymentStatus.PENDING);
+    payment.setPurpose(PaymentPurpose.SALE_PAYMENT);
+    payment.setServiceOrderId(null);
+    payment.setConsignmentSaleId(55L);
+    when(paymentGatewayClient.provider()).thenReturn("vnpay");
+    when(paymentGatewayClient.verifySignature(any())).thenReturn(true);
+    when(paymentRepository.findByTransactionCodeForUpdate("TXNSALE88888"))
+        .thenReturn(Optional.of(payment));
+    when(paymentRepository.save(any(Payment.class))).thenAnswer(i -> i.getArgument(0));
+
+    VnPayIpnResponse response =
+        service.processVnPayIpn(
+            Map.of(
+                "vnp_TxnRef", "TXNSALE88888",
+                "vnp_Amount", "300000000",
+                "vnp_ResponseCode", "00",
+                "vnp_TransactionNo", "GWSALE1"));
+
+    assertThat(response.rspCode()).isEqualTo("00");
+    ArgumentCaptor<PaymentSucceededEvent> captor = ArgumentCaptor.forClass(PaymentSucceededEvent.class);
+    verify(eventPublisher).publishEvent(captor.capture());
+    assertThat(captor.getValue().purpose()).isEqualTo(PaymentPurpose.SALE_PAYMENT);
+    assertThat(captor.getValue().consignmentSaleId()).isEqualTo(55L);
+    assertThat(captor.getValue().serviceOrderId()).isNull();
+  }
+
+  @Test
+  @DisplayName("Func02-UTCID12 processVnPayIpn boundary amount off by 1 VND returns 04 and FAILED")
+  void processVnPayIpn_amountOffByOneVnd_marksFailedReturns04() {
+    Payment payment = createSamplePayment(10L, "TXN123456789", 250_000L, PaymentStatus.PENDING);
+    when(paymentGatewayClient.provider()).thenReturn("vnpay");
+    when(paymentGatewayClient.verifySignature(any())).thenReturn(true);
+    when(paymentRepository.findByTransactionCodeForUpdate("TXN123456789"))
+        .thenReturn(Optional.of(payment));
+    when(paymentRepository.save(any(Payment.class))).thenAnswer(i -> i.getArgument(0));
+
+    VnPayIpnResponse response =
+        service.processVnPayIpn(
+            Map.of(
+                "vnp_TxnRef", "TXN123456789",
+                "vnp_Amount", "24999900",
+                "vnp_ResponseCode", "00"));
+
+    assertThat(response.rspCode()).isEqualTo("04");
+    assertThat(payment.getStatus()).isEqualTo(PaymentStatus.FAILED);
+    verify(eventPublisher, never()).publishEvent(any());
+  }
+
+  @Test
+  @DisplayName("Func02-UTCID13 processVnPayIpn non-numeric vnp_Amount returns 04 without modifying payment")
+  void processVnPayIpn_nonNumericAmount_returns04WithoutSaving() {
+    Payment payment = createSamplePayment(10L, "TXN123456789", 250_000L, PaymentStatus.PENDING);
+    when(paymentGatewayClient.provider()).thenReturn("vnpay");
+    when(paymentGatewayClient.verifySignature(any())).thenReturn(true);
+    when(paymentRepository.findByTransactionCodeForUpdate("TXN123456789"))
+        .thenReturn(Optional.of(payment));
+
+    VnPayIpnResponse response =
+        service.processVnPayIpn(
+            Map.of(
+                "vnp_TxnRef", "TXN123456789",
+                "vnp_Amount", "INVALID_NUM",
+                "vnp_ResponseCode", "00"));
+
+    assertThat(response.rspCode()).isEqualTo("04");
+    assertThat(payment.getStatus()).isEqualTo(PaymentStatus.PENDING);
+    verify(paymentRepository, never()).save(any());
+  }
+
+  @Test
+  @DisplayName("Func02-UTCID14 processVnPayIpn missing vnp_Amount marks payment FAILED and returns 04")
+  void processVnPayIpn_missingAmount_marksFailedReturns04() {
+    Payment payment = createSamplePayment(10L, "TXN123456789", 250_000L, PaymentStatus.PENDING);
+    when(paymentGatewayClient.provider()).thenReturn("vnpay");
+    when(paymentGatewayClient.verifySignature(any())).thenReturn(true);
+    when(paymentRepository.findByTransactionCodeForUpdate("TXN123456789"))
+        .thenReturn(Optional.of(payment));
+    when(paymentRepository.save(any(Payment.class))).thenAnswer(i -> i.getArgument(0));
+
+    VnPayIpnResponse response =
+        service.processVnPayIpn(
+            Map.of(
+                "vnp_TxnRef", "TXN123456789",
+                "vnp_ResponseCode", "00"));
+
+    assertThat(response.rspCode()).isEqualTo("04");
+    assertThat(payment.getStatus()).isEqualTo(PaymentStatus.FAILED);
+  }
+
+  @Test
+  @DisplayName("Func02-UTCID15 processVnPayIpn for EXPIRED payment returns idempotent 02")
+  void processVnPayIpn_expiredPayment_returns02Idempotent() {
+    Payment payment = createSamplePayment(10L, "TXN123456789", 250_000L, PaymentStatus.EXPIRED);
+    when(paymentGatewayClient.provider()).thenReturn("vnpay");
+    when(paymentGatewayClient.verifySignature(any())).thenReturn(true);
+    when(paymentRepository.findByTransactionCodeForUpdate("TXN123456789"))
+        .thenReturn(Optional.of(payment));
+
+    VnPayIpnResponse response =
+        service.processVnPayIpn(
+            Map.of(
+                "vnp_TxnRef", "TXN123456789",
+                "vnp_Amount", "25000000",
+                "vnp_ResponseCode", "00"));
+
+    assertThat(response.rspCode()).isEqualTo("02");
+    verify(paymentRepository, never()).save(any());
+    verify(eventPublisher, never()).publishEvent(any());
+  }
+
+  @Test
+  @DisplayName("Func03-UTCID05 createOrderRefund boundary amountVnd == netPaid full refund succeeds")
+  void createOrderRefund_exactFullNetPaid_succeeds() {
+    Payment origin = createSamplePayment(10L, "TXN123456789", 250_000L, PaymentStatus.SUCCEEDED);
+    origin.setGatewayTransactionNo("VNPGW1");
+    when(paymentRepository.findByServiceOrderId(1L)).thenReturn(List.of(origin));
+    when(paymentRepository.findByServiceOrderIdOrderByCreatedAtDesc(1L)).thenReturn(List.of(origin));
+    when(paymentGatewayClient.refund("TXN123456789", "VNPGW1", 250_000L, "full refund"))
+        .thenReturn(true);
+    when(paymentRepository.save(any(Payment.class))).thenAnswer(i -> i.getArgument(0));
+
+    service.createOrderRefund(1L, 250_000L, "full refund");
+
+    ArgumentCaptor<Payment> captor = ArgumentCaptor.forClass(Payment.class);
+    verify(paymentRepository).save(captor.capture());
+    assertThat(captor.getValue().getStatus()).isEqualTo(PaymentStatus.SUCCEEDED);
+    assertThat(captor.getValue().getAmountVnd()).isEqualTo(250_000L);
+  }
+
+  @Test
+  @DisplayName("Func03-UTCID06 createOrderRefund boundary amountVnd=1 succeeds")
+  void createOrderRefund_minOneVnd_succeeds() {
+    Payment origin = createSamplePayment(10L, "TXN123456789", 250_000L, PaymentStatus.SUCCEEDED);
+    origin.setGatewayTransactionNo("VNPGW1");
+    when(paymentRepository.findByServiceOrderId(1L)).thenReturn(List.of(origin));
+    when(paymentRepository.findByServiceOrderIdOrderByCreatedAtDesc(1L)).thenReturn(List.of(origin));
+    when(paymentGatewayClient.refund("TXN123456789", "VNPGW1", 1L, "min refund")).thenReturn(true);
+    when(paymentRepository.save(any(Payment.class))).thenAnswer(i -> i.getArgument(0));
+
+    service.createOrderRefund(1L, 1L, "min refund");
+
+    ArgumentCaptor<Payment> captor = ArgumentCaptor.forClass(Payment.class);
+    verify(paymentRepository).save(captor.capture());
+    assertThat(captor.getValue().getStatus()).isEqualTo(PaymentStatus.SUCCEEDED);
+    assertThat(captor.getValue().getAmountVnd()).isEqualTo(1L);
+  }
+
+  @Test
+  @DisplayName("Func03-UTCID07 createOrderRefund when VNPay rejects refund sets AWAITING_MANUAL")
+  void createOrderRefund_gatewayRejects_setsAwaitingManual() {
+    Payment origin = createSamplePayment(10L, "TXN123456789", 250_000L, PaymentStatus.SUCCEEDED);
+    origin.setGatewayTransactionNo("VNPGW1");
+    when(paymentRepository.findByServiceOrderId(1L)).thenReturn(List.of(origin));
+    when(paymentRepository.findByServiceOrderIdOrderByCreatedAtDesc(1L)).thenReturn(List.of(origin));
+    when(paymentGatewayClient.refund("TXN123456789", "VNPGW1", 50_000L, "huy don"))
+        .thenReturn(false);
+    when(paymentRepository.save(any(Payment.class))).thenAnswer(i -> i.getArgument(0));
+
+    service.createOrderRefund(1L, 50_000L, "huy don");
+
+    ArgumentCaptor<Payment> captor = ArgumentCaptor.forClass(Payment.class);
+    verify(paymentRepository).save(captor.capture());
+    assertThat(captor.getValue().getStatus()).isEqualTo(PaymentStatus.AWAITING_MANUAL);
+    assertThat(captor.getValue().getFailureReason()).contains("từ chối hoàn tiền tự động");
+  }
+
+  @Test
+  @DisplayName("Func03-UTCID08 createOrderRefund for PAY_AT_LAB origin sets AWAITING_MANUAL without gateway call")
+  void createOrderRefund_payAtLabOrigin_setsAwaitingManual() {
+    Payment origin = createSamplePayment(10L, "PL12345678", 250_000L, PaymentStatus.SUCCEEDED);
+    origin.setMethod(PaymentMethod.PAY_AT_LAB);
+    when(paymentRepository.findByServiceOrderId(1L)).thenReturn(List.of(origin));
+    when(paymentRepository.findByServiceOrderIdOrderByCreatedAtDesc(1L)).thenReturn(List.of(origin));
+    when(paymentRepository.save(any(Payment.class))).thenAnswer(i -> i.getArgument(0));
+
+    service.createOrderRefund(1L, 50_000L, "hoan tien mat");
+
+    ArgumentCaptor<Payment> captor = ArgumentCaptor.forClass(Payment.class);
+    verify(paymentRepository).save(captor.capture());
+    assertThat(captor.getValue().getStatus()).isEqualTo(PaymentStatus.AWAITING_MANUAL);
+    verify(paymentGatewayClient, never()).refund(anyString(), any(), anyLong(), anyString());
+  }
+
+  @Test
+  @DisplayName("Func03-UTCID09 createOrderRefund non-positive amount throws PAYMENT_INVALID_STATE")
+  void createOrderRefund_zeroOrNegativeAmount_throws() {
+    assertThatThrownBy(() -> service.createOrderRefund(1L, 0L, "huy don"))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_INVALID_STATE));
+    verify(paymentRepository, never()).save(any());
+  }
+
+  // -------------------------------------------------------------------------
   // Helper methods
   // -------------------------------------------------------------------------
 

@@ -19,7 +19,8 @@ import java.util.UUID;
  *
  * <p>Service kiểm thêm: {@code idempotencyKey} bắt buộc khi tạo đơn (báo giá thì bỏ qua); PICKUP
  * bắt buộc địa chỉ, quận, tỉnh, số điện thoại và khung giờ lấy {@code start < end}; các phương án
- * chưa hỗ trợ (EXPRESS, PARCEL_SHIPPING, COD) bị từ chối 422.
+ * chưa hỗ trợ (PARCEL_SHIPPING, COD) bị từ chối 422. EXPRESS (BR-61) cần lab nhận Express (422) và
+ * còn suất trong khoảng ngày cam kết (409).
  *
  * @param idempotencyKey NFR-REL-02: gửi lại cùng khoá thì trả đơn đã tạo, không tạo đơn mới
  * @param customerPhone nhận cả dạng có khoảng trắng, dấu chấm, gạch ngang, ngoặc hoặc {@code +84};

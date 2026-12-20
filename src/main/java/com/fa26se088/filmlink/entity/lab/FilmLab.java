@@ -74,6 +74,15 @@ public class FilmLab extends BaseEntity {
   @Column(name = "express_commitment_working_days")
   private Short expressCommitmentWorkingDays;
 
+  /** BR-63: phụ phí Express, % giá trị dịch vụ tráng/scan (0–100); 0 = lab không nhận Express. */
+  @Column(name = "express_surcharge_percent", nullable = false)
+  private Short expressSurchargePercent = 0;
+
+  /** BR-61, BR-63: lab chỉ nhận đơn Express khi đã đặt phụ phí lớn hơn 0. */
+  public boolean isExpressOffered() {
+    return expressSurchargePercent > 0;
+  }
+
   /**
    * UC77, BR-71: profile scan + in mặc định (jsonb), dùng khi AI không khả dụng (MSG42); {@code
    * null} = chưa đặt, dùng profile trung tính.

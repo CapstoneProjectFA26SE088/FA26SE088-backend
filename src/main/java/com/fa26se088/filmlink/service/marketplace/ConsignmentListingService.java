@@ -58,4 +58,11 @@ public interface ConsignmentListingService {
 
   /** Chi tiết tin đăng ký gửi công khai kèm Condition Report (UC61). */
   ConsignmentListingDetailResponse getPublicListingDetail(Long listingId);
+
+  /**
+   * UC47, UH-45: các đề xuất giá {@code PENDING} quá hạn {@code response_due_at} (72 giờ) chuyển
+   * sang {@code EXPIRED}, thiết bị sang {@code AWAITING_COLLECTION} ({@code EXPIRED_NO_RESPONSE}).
+   * Idempotent; trả về số đề xuất đã xử lý.
+   */
+  int expireOverdueOffers();
 }

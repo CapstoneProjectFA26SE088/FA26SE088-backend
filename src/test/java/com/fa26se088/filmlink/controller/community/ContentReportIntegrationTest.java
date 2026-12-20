@@ -107,7 +107,7 @@ class ContentReportIntegrationTest extends ModerationIntegrationTestBase {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"CONSIGNMENT_LISTING", "FORUM_THREAD", "FORUM_ANSWER"})
+  @ValueSource(strings = {"CONSIGNMENT_LISTING"})
   @DisplayName("UC49, UC50 loại nội dung chưa hỗ trợ -> 400 REPORT_TARGET_NOT_SUPPORTED")
   void unsupportedTargets(String type) throws Exception {
     expectError(reportSpam(reporter, type, 1), 400, "REPORT_TARGET_NOT_SUPPORTED");

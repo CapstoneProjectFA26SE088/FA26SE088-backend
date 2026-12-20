@@ -3,8 +3,11 @@ package com.fa26se088.filmlink.service.payment.impl;
 import com.fa26se088.filmlink.client.storage.StorageClient;
 import com.fa26se088.filmlink.client.storage.StoragePurpose;
 import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
+import com.fa26se088.filmlink.dto.payment.request.AdminPayoutFilter;
+import com.fa26se088.filmlink.dto.payment.request.FailPayoutRequest;
 import com.fa26se088.filmlink.dto.payment.request.UpdatePayoutAccountRequest;
 import com.fa26se088.filmlink.dto.payment.response.PayoutAccountResponse;
+import com.fa26se088.filmlink.dto.payment.response.PayoutItemResponse;
 import com.fa26se088.filmlink.dto.payment.response.PayoutResponse;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
 import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
@@ -12,14 +15,14 @@ import com.fa26se088.filmlink.entity.audit.enums.AuditTargetType;
 import com.fa26se088.filmlink.entity.lab.FilmLab;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.entity.payment.Commission;
+import com.fa26se088.filmlink.entity.payment.Payout;
+import com.fa26se088.filmlink.entity.payment.PayoutAccount;
+import com.fa26se088.filmlink.entity.payment.PayoutItem;
 import com.fa26se088.filmlink.entity.payment.enums.CommissionCollectionMode;
 import com.fa26se088.filmlink.entity.payment.enums.CommissionKind;
 import com.fa26se088.filmlink.entity.payment.enums.CommissionStatus;
 import com.fa26se088.filmlink.entity.payment.enums.PayoutRecipientType;
 import com.fa26se088.filmlink.entity.payment.enums.PayoutStatus;
-import com.fa26se088.filmlink.entity.payment.Payout;
-import com.fa26se088.filmlink.entity.payment.PayoutAccount;
-import com.fa26se088.filmlink.entity.payment.PayoutItem;
 import com.fa26se088.filmlink.exception.BusinessException;
 import com.fa26se088.filmlink.exception.ErrorCode;
 import com.fa26se088.filmlink.mapper.payment.PayoutAccountMapper;
@@ -35,21 +38,26 @@ import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.notification.NotificationService;
 import com.fa26se088.filmlink.service.payment.PaymentService;
 import com.fa26se088.filmlink.service.payment.PayoutService;
-import java.io.InputStream;
+import com.fa26se088.filmlink.service.payment.impl.PaymentReferenceLabelReader.AccountLabel;
+import com.fa26se088.filmlink.service.payment.impl.PaymentReferenceLabelReader.OrderRef;
+import com.fa26se088.filmlink.service.payment.impl.PaymentReferenceLabelReader.SaleRef;
 import java.io.IOException;
+import java.io.InputStream;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -57,11 +65,11 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
- * Thực thi quản lý tài khoản nhận tiền, sinh đợt giải ngân và chi trả cho Lab (UC35, UC36).
+ * Thực thi quản lý tài khoản nhận tiền, sinh đợt giải ngân và chi trả cho Lab / Seller (UC35, UC36,
+ * UC64, UH-24).
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class PayoutServiceImpl implements PayoutService {
 
   private static final SecureRandom RANDOM = new SecureRandom();
@@ -80,16 +88,72 @@ public class PayoutServiceImpl implements PayoutService {
   private final NotificationService notificationService;
   private final StorageClient storageClient;
   private final Clock clock;
+  private final PaymentReferenceLabelReader labelReader;
 
-  /**
-   * BR-46: mỗi lab một đợt {@code PENDING} gồm các đơn ONLINE đã CLOSED và qua thời gian re-scan
-   * ({@code eligible_at <= now}). Số tiền mỗi dòng = tiền thực nhận của đơn − hoa hồng.
-   *
-   * <p>Ghi chú căn chỉnh DB ({@code ck_commissions_billing}): hoa hồng ONLINE mang trạng thái
-   * {@code DEDUCTED + SETTLED} từ thời điểm đóng đơn, nên điều kiện đơn chưa được giải ngân là
-   * {@code service_order_id} chưa xuất hiện trong {@code payout_items} (được bảo vệ bởi unique
-   * index {@code uq_payout_items_order}).
-   */
+  @Autowired
+  public PayoutServiceImpl(
+      PayoutRepository payoutRepository,
+      PayoutItemRepository payoutItemRepository,
+      PayoutAccountRepository payoutAccountRepository,
+      CommissionRepository commissionRepository,
+      PaymentService paymentService,
+      PayoutMapper payoutMapper,
+      PayoutAccountMapper payoutAccountMapper,
+      FilmLabService filmLabService,
+      LabAccessService labAccessService,
+      AuditLogService auditLogService,
+      NotificationService notificationService,
+      StorageClient storageClient,
+      Clock clock,
+      PaymentReferenceLabelReader labelReader) {
+    this.payoutRepository = payoutRepository;
+    this.payoutItemRepository = payoutItemRepository;
+    this.payoutAccountRepository = payoutAccountRepository;
+    this.commissionRepository = commissionRepository;
+    this.paymentService = paymentService;
+    this.payoutMapper = payoutMapper;
+    this.payoutAccountMapper = payoutAccountMapper;
+    this.filmLabService = filmLabService;
+    this.labAccessService = labAccessService;
+    this.auditLogService = auditLogService;
+    this.notificationService = notificationService;
+    this.storageClient = storageClient;
+    this.clock = clock;
+    this.labelReader = labelReader;
+  }
+
+  /** Constructor tương thích ngược cho unit test hiện hữu. */
+  PayoutServiceImpl(
+      PayoutRepository payoutRepository,
+      PayoutItemRepository payoutItemRepository,
+      PayoutAccountRepository payoutAccountRepository,
+      CommissionRepository commissionRepository,
+      PaymentService paymentService,
+      PayoutMapper payoutMapper,
+      PayoutAccountMapper payoutAccountMapper,
+      FilmLabService filmLabService,
+      LabAccessService labAccessService,
+      AuditLogService auditLogService,
+      NotificationService notificationService,
+      StorageClient storageClient,
+      Clock clock) {
+    this(
+        payoutRepository,
+        payoutItemRepository,
+        payoutAccountRepository,
+        commissionRepository,
+        paymentService,
+        payoutMapper,
+        payoutAccountMapper,
+        filmLabService,
+        labAccessService,
+        auditLogService,
+        notificationService,
+        storageClient,
+        clock,
+        null);
+  }
+
   @Override
   @Transactional(readOnly = true)
   public Map<Long, PayoutStatus> getPayoutStatusBySaleIds(Collection<Long> consignmentSaleIds) {
@@ -98,7 +162,13 @@ public class PayoutServiceImpl implements PayoutService {
     }
     Map<Long, PayoutStatus> result = new HashMap<>();
     for (PayoutItem item : payoutItemRepository.findByConsignmentSaleIdIn(consignmentSaleIds)) {
-      result.put(item.getConsignmentSaleId(), item.getPayout().getStatus());
+      PayoutRecipientType itemRecipient =
+          item.getRecipientType() != null
+              ? item.getRecipientType()
+              : item.getPayout().getRecipientType();
+      if (itemRecipient == PayoutRecipientType.SELLER) {
+        result.put(item.getConsignmentSaleId(), item.getPayout().getStatus());
+      }
     }
     return result;
   }
@@ -138,7 +208,9 @@ public class PayoutServiceImpl implements PayoutService {
   @Transactional
   public boolean createSellerPayoutIfAbsent(
       Long sellerAccountId, Long consignmentSaleId, long amountVnd) {
-    if (amountVnd <= 0 || payoutItemRepository.existsByConsignmentSaleId(consignmentSaleId)) {
+    if (amountVnd <= 0
+        || payoutItemRepository.existsByConsignmentSaleIdAndRecipientType(
+            consignmentSaleId, PayoutRecipientType.SELLER)) {
       return false;
     }
 
@@ -154,6 +226,7 @@ public class PayoutServiceImpl implements PayoutService {
     PayoutItem item = new PayoutItem();
     item.setPayout(saved);
     item.setConsignmentSaleId(consignmentSaleId);
+    item.setRecipientType(PayoutRecipientType.SELLER);
     item.setAmountVnd(amountVnd);
     payoutItemRepository.save(item);
 
@@ -171,6 +244,55 @@ public class PayoutServiceImpl implements PayoutService {
                 + " VND",
             null,
             Map.of("status", saved.getStatus().name(), "amountVnd", amountVnd)));
+    return true;
+  }
+
+  /**
+   * UC64, BR-54: tạo đợt chi trả {@code PENDING} phí ký gửi cho Film Lab đối với giao dịch ký gửi
+   * {@code ONLINE} sau khi hết hạn đổi trả. Idempotent theo {@code (consignmentSaleId, FILM_LAB)}.
+   */
+  @Override
+  @Transactional
+  public boolean createLabConsignmentFeePayoutIfAbsent(
+      Long filmLabId, Long consignmentSaleId, long consignmentFeeVnd) {
+    if (consignmentFeeVnd <= 0
+        || payoutItemRepository.existsByConsignmentSaleIdAndRecipientType(
+            consignmentSaleId, PayoutRecipientType.FILM_LAB)) {
+      return false;
+    }
+
+    Payout payout = new Payout();
+    payout.setPayoutCode("PO" + generateCode(10));
+    payout.setRecipientType(PayoutRecipientType.FILM_LAB);
+    payout.setFilmLabId(filmLabId);
+    payout.setAmountVnd(consignmentFeeVnd);
+    payout.setStatus(PayoutStatus.PENDING);
+    copyBankDetails(payout);
+    Payout saved = payoutRepository.save(payout);
+
+    PayoutItem item = new PayoutItem();
+    item.setPayout(saved);
+    item.setConsignmentSaleId(consignmentSaleId);
+    item.setRecipientType(PayoutRecipientType.FILM_LAB);
+    item.setAmountVnd(consignmentFeeVnd);
+    payoutItemRepository.save(item);
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.PAYOUT_CREATED,
+            AuditTargetType.PAYOUT,
+            saved.getId(),
+            "Tạo payout phí ký gửi "
+                + saved.getPayoutCode()
+                + " cho lab #"
+                + filmLabId
+                + " từ giao dịch #"
+                + consignmentSaleId
+                + ": "
+                + consignmentFeeVnd
+                + " VND",
+            null,
+            Map.of("status", saved.getStatus().name(), "amountVnd", consignmentFeeVnd)));
     return true;
   }
 
@@ -276,7 +398,91 @@ public class PayoutServiceImpl implements PayoutService {
         "[PayoutService] Payout {} đã chi trả, số tiền {} VND",
         saved.getPayoutCode(),
         saved.getAmountVnd());
-    return payoutMapper.toResponse(saved, payoutItemRepository.findByPayoutId(saved.getId()));
+    return enrichSingle(saved, payoutItemRepository.findByPayoutId(saved.getId()));
+  }
+
+  /** UH-24: Admin ghi nhận chuyển khoản thất bại để người nhận kiểm tra/cập nhật tài khoản ngân hàng. */
+  @Override
+  @Transactional
+  public PayoutResponse markFailed(
+      Long payoutId, FailPayoutRequest request, AuthenticatedAccount adminAccount) {
+    requireAdmin(adminAccount);
+    Payout payout =
+        payoutRepository
+            .findByIdForUpdate(payoutId)
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.PAYOUT_NOT_FOUND, "Không tìm thấy đợt chi trả."));
+    if (payout.getStatus() != PayoutStatus.PENDING) {
+      throw new BusinessException(
+          ErrorCode.PAYOUT_INVALID_STATE,
+          "Chỉ đánh dấu thất bại cho đợt chi trả đang chờ (PENDING).");
+    }
+    String reason = request.failureReason().trim();
+    if (reason.length() < 5) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR, "Lý do chuyển khoản thất bại phải từ 5 đến 500 ký tự.");
+    }
+    Map<String, Object> before = Map.of("status", payout.getStatus().name());
+    payout.setStatus(PayoutStatus.FAILED);
+    payout.setFailureReason(reason);
+    Payout saved = payoutRepository.save(payout);
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.PAYOUT_FAILED,
+            AuditTargetType.PAYOUT,
+            saved.getId(),
+            "Admin đánh dấu chuyển khoản thất bại cho " + saved.getPayoutCode() + ": " + reason,
+            before,
+            Map.of("status", saved.getStatus().name(), "failureReason", reason)));
+
+    notifyRecipientFailed(saved, reason);
+    return enrichSingle(saved, payoutItemRepository.findByPayoutId(saved.getId()));
+  }
+
+  /** UH-24: đặt lại đợt chi trả thất bại về {@code PENDING} và cập nhật lại snapshot STK mới nhất. */
+  @Override
+  @Transactional
+  public PayoutResponse retryPayout(Long payoutId, AuthenticatedAccount adminAccount) {
+    requireAdmin(adminAccount);
+    Payout payout =
+        payoutRepository
+            .findByIdForUpdate(payoutId)
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.PAYOUT_NOT_FOUND, "Không tìm thấy đợt chi trả."));
+    if (payout.getStatus() != PayoutStatus.FAILED) {
+      throw new BusinessException(
+          ErrorCode.PAYOUT_INVALID_STATE,
+          "Chỉ thử lại được cho đợt chi trả đang ở trạng thái thất bại (FAILED).");
+    }
+    if (!copyBankDetails(payout) && payout.getBankAccountNumber() == null) {
+      throw new BusinessException(
+          ErrorCode.PAYOUT_ACCOUNT_REQUIRED,
+          "Người nhận chưa khai báo tài khoản ngân hàng để thử lại chuyển khoản.");
+    }
+    String previousReason = payout.getFailureReason();
+    payout.setStatus(PayoutStatus.PENDING);
+    payout.setFailureReason(null);
+    Payout saved = payoutRepository.save(payout);
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.PAYOUT_RETRIED,
+            AuditTargetType.PAYOUT,
+            saved.getId(),
+            "Admin đưa đợt chi trả " + saved.getPayoutCode() + " về PENDING để chuyển khoản lại",
+            Map.of(
+                "status",
+                PayoutStatus.FAILED.name(),
+                "failureReason",
+                previousReason == null ? "" : previousReason),
+            Map.of("status", saved.getStatus().name())));
+
+    return enrichSingle(saved, payoutItemRepository.findByPayoutId(saved.getId()));
   }
 
   @Override
@@ -353,6 +559,23 @@ public class PayoutServiceImpl implements PayoutService {
 
   @Override
   @Transactional(readOnly = true)
+  public Page<PayoutResponse> getAllPayouts(
+      AdminPayoutFilter filter, Pageable pageable, AuthenticatedAccount adminAccount) {
+    requireAdmin(adminAccount);
+    if (filter == null
+        || (filter.recipientType() == null
+            && filter.filmLabId() == null
+            && (filter.payoutCode() == null || filter.payoutCode().isBlank())
+            && filter.from() == null
+            && filter.to() == null)) {
+      return getAllPayouts(filter != null ? filter.status() : null, pageable, adminAccount);
+    }
+    Page<Payout> page = payoutRepository.findAll(PayoutRepository.byFilter(filter), pageable);
+    return mapPageWithItems(page);
+  }
+
+  @Override
+  @Transactional(readOnly = true)
   public PayoutResponse getPayoutById(Long payoutId, AuthenticatedAccount account) {
     Payout payout =
         payoutRepository
@@ -375,7 +598,18 @@ public class PayoutServiceImpl implements PayoutService {
         }
       }
     }
-    return payoutMapper.toResponse(payout, payoutItemRepository.findByPayoutId(payout.getId()));
+    return enrichSingle(payout, payoutItemRepository.findByPayoutId(payout.getId()));
+  }
+
+  private PayoutResponse enrichSingle(Payout payout, List<PayoutItem> items) {
+    if (labelReader == null) {
+      return payoutMapper.toResponse(payout, items);
+    }
+    List<PayoutResponse> mapped =
+        enrichPayoutBatch(
+            List.of(payout),
+            Map.of(payout.getId(), items == null ? List.of() : items));
+    return mapped.get(0);
   }
 
   private Page<PayoutResponse> mapPageWithItems(Page<Payout> page) {
@@ -385,10 +619,129 @@ public class PayoutServiceImpl implements PayoutService {
             ? Map.of()
             : payoutItemRepository.findByPayoutIdIn(payoutIds).stream()
                 .collect(Collectors.groupingBy(item -> item.getPayout().getId()));
-    return page.map(
-        payout ->
-            payoutMapper.toResponse(
-                payout, itemsByPayout.getOrDefault(payout.getId(), List.of())));
+    if (labelReader == null || page.isEmpty()) {
+      return page.map(
+          payout ->
+              payoutMapper.toResponse(
+                  payout, itemsByPayout.getOrDefault(payout.getId(), List.of())));
+    }
+    Map<Long, PayoutResponse> enrichedById =
+        enrichPayoutBatch(page.getContent(), itemsByPayout).stream()
+            .collect(Collectors.toMap(PayoutResponse::id, r -> r));
+    return page.map(payout -> enrichedById.get(payout.getId()));
+  }
+
+  private List<PayoutResponse> enrichPayoutBatch(
+      List<Payout> payouts, Map<Long, List<PayoutItem>> itemsByPayout) {
+    Set<Long> labIds = new HashSet<>();
+    Set<Long> sellerIds = new HashSet<>();
+    Set<Long> orderIds = new HashSet<>();
+    Set<Long> saleIds = new HashSet<>();
+
+    for (Payout p : payouts) {
+      if (p.getFilmLabId() != null) {
+        labIds.add(p.getFilmLabId());
+      }
+      if (p.getRecipientAccountId() != null) {
+        sellerIds.add(p.getRecipientAccountId());
+      }
+      for (PayoutItem item : itemsByPayout.getOrDefault(p.getId(), List.of())) {
+        if (item.getServiceOrderId() != null) {
+          orderIds.add(item.getServiceOrderId());
+        }
+        if (item.getConsignmentSaleId() != null) {
+          saleIds.add(item.getConsignmentSaleId());
+        }
+      }
+    }
+
+    Map<Long, String> labNames = labelReader.findLabNames(labIds);
+    Map<Long, AccountLabel> sellerLabels = labelReader.findAccountLabels(sellerIds);
+    Map<Long, OrderRef> orderRefs = labelReader.findOrderRefs(orderIds);
+    Map<Long, SaleRef> saleRefs = labelReader.findSaleRefs(saleIds);
+
+    Map<Long, Long> orderCommissions =
+        orderIds.isEmpty()
+            ? Map.of()
+            : commissionRepository
+                .findByServiceOrderIdInAndKind(orderIds, CommissionKind.ORDER)
+                .stream()
+                .collect(
+                    Collectors.toMap(
+                        Commission::getServiceOrderId,
+                        Commission::getAmountVnd,
+                        (first, second) -> first));
+
+    Set<Long> configuredLabIds =
+        labIds.isEmpty()
+            ? Set.of()
+            : payoutAccountRepository.findByFilmLabIdIn(labIds).stream()
+                .map(PayoutAccount::getFilmLabId)
+                .collect(Collectors.toSet());
+    Set<Long> configuredSellerIds =
+        sellerIds.isEmpty()
+            ? Set.of()
+            : payoutAccountRepository.findByUserAccountIdIn(sellerIds).stream()
+                .map(PayoutAccount::getUserAccountId)
+                .collect(Collectors.toSet());
+
+    List<PayoutResponse> responses = new ArrayList<>(payouts.size());
+    for (Payout payout : payouts) {
+      String displayName;
+      boolean hasAccount;
+      if (payout.getRecipientType() == PayoutRecipientType.FILM_LAB) {
+        displayName = payout.getFilmLabId() != null ? labNames.get(payout.getFilmLabId()) : null;
+        hasAccount =
+            (payout.getBankAccountNumber() != null && !payout.getBankAccountNumber().isBlank())
+                || (payout.getFilmLabId() != null
+                    && configuredLabIds.contains(payout.getFilmLabId()));
+      } else {
+        AccountLabel label =
+            payout.getRecipientAccountId() != null
+                ? sellerLabels.get(payout.getRecipientAccountId())
+                : null;
+        displayName = label != null ? label.displayName() : null;
+        hasAccount =
+            (payout.getBankAccountNumber() != null && !payout.getBankAccountNumber().isBlank())
+                || (payout.getRecipientAccountId() != null
+                    && configuredSellerIds.contains(payout.getRecipientAccountId()));
+      }
+
+      List<PayoutItemResponse> mappedItems = new ArrayList<>();
+      for (PayoutItem item : itemsByPayout.getOrDefault(payout.getId(), List.of())) {
+        if (item.getServiceOrderId() != null) {
+          OrderRef ref = orderRefs.get(item.getServiceOrderId());
+          Long commVnd = orderCommissions.get(item.getServiceOrderId());
+          Long grossVnd =
+              commVnd != null && item.getAmountVnd() != null
+                  ? item.getAmountVnd() + commVnd
+                  : (ref != null ? ref.effectiveTotalVnd() : null);
+          mappedItems.add(
+              new PayoutItemResponse(
+                  item.getId(),
+                  item.getServiceOrderId(),
+                  null,
+                  ref != null ? ref.orderCode() : null,
+                  grossVnd,
+                  commVnd,
+                  item.getAmountVnd()));
+        } else {
+          SaleRef saleRef = saleRefs.get(item.getConsignmentSaleId());
+          mappedItems.add(
+              new PayoutItemResponse(
+                  item.getId(),
+                  null,
+                  item.getConsignmentSaleId(),
+                  saleRef != null ? saleRef.saleCode() : null,
+                  saleRef != null ? saleRef.itemPriceVnd() : null,
+                  saleRef != null ? saleRef.commissionVnd() : null,
+                  item.getAmountVnd()));
+        }
+      }
+      responses.add(
+          payoutMapper.toEnrichedResponse(payout, displayName, hasAccount, mappedItems));
+    }
+    return responses;
   }
 
   private boolean createPayoutForLab(Long filmLabId, List<Commission> commissions) {
@@ -407,6 +760,7 @@ public class PayoutServiceImpl implements PayoutService {
       }
       PayoutItem item = new PayoutItem();
       item.setServiceOrderId(commission.getServiceOrderId());
+      item.setRecipientType(PayoutRecipientType.FILM_LAB);
       item.setAmountVnd(amount);
       items.add(item);
       total += amount;
@@ -473,10 +827,7 @@ public class PayoutServiceImpl implements PayoutService {
   }
 
   private void notifyRecipient(Payout payout) {
-    Long recipientId =
-        payout.getRecipientType() == PayoutRecipientType.FILM_LAB
-            ? filmLabService.getLabForOrdering(payout.getFilmLabId()).ownerAccountId()
-            : payout.getRecipientAccountId();
+    Long recipientId = resolveRecipientAccountId(payout);
     notificationService.notify(
         recipientId,
         NotificationType.PAYMENT,
@@ -487,6 +838,26 @@ public class PayoutServiceImpl implements PayoutService {
             + payout.getPayoutCode()
             + ".",
         null);
+  }
+
+  private void notifyRecipientFailed(Payout payout, String reason) {
+    Long recipientId = resolveRecipientAccountId(payout);
+    notificationService.notify(
+        recipientId,
+        NotificationType.PAYMENT,
+        "Chuyển khoản thất bại cho đợt chi trả " + payout.getPayoutCode(),
+        "Đợt chi trả "
+            + payout.getPayoutCode()
+            + " chưa chuyển khoản được ("
+            + reason
+            + "). Vui lòng kiểm tra và cập nhật thông tin tài khoản ngân hàng nhận tiền.",
+        null);
+  }
+
+  private Long resolveRecipientAccountId(Payout payout) {
+    return payout.getRecipientType() == PayoutRecipientType.FILM_LAB
+        ? filmLabService.getLabForOrdering(payout.getFilmLabId()).ownerAccountId()
+        : payout.getRecipientAccountId();
   }
 
   private void requireAdmin(AuthenticatedAccount account) {

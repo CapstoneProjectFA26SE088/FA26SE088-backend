@@ -89,6 +89,8 @@ class ModeratableCommentService extends AbstractModeratableContentService<Commen
                       null,
                       null,
                       null,
+                      null,
+                      null,
                       null);
                 }));
   }
