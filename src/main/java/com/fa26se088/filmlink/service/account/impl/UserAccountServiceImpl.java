@@ -38,6 +38,8 @@ import com.fa26se088.filmlink.service.account.event.UserAccountPasswordChangedEv
 import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.utils.EmailUtils;
 import io.jsonwebtoken.JwtException;
+import com.fa26se088.filmlink.utils.ImageMetadataUtils;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -792,6 +794,52 @@ public class UserAccountServiceImpl implements UserAccountService {
   }
 
   /**
+   * N-08, BE2-09: tải lên hoặc thay ảnh bìa hồ sơ (JPEG/PNG <= 10 MB), xoá EXIF/GPS và xoay đúng
+   * hướng qua {@link ImageMetadataUtils#strip(byte[], long)}. Xoá ảnh cũ sau khi commit; nếu
+   * rollback thì xoá ảnh mới tải lên.
+   */
+  @Override
+  @Transactional
+  public UserAccountResponse updateCover(Long accountId, MultipartFile file) {
+    UserAccount account = requireAccount(accountId);
+    requireEditable(account);
+
+    String oldBlobKey = account.getCoverBlobKey();
+    String newBlobKey = uploadCover(file);
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCompletion(int status) {
+            deleteCoverBlobQuietly(status == STATUS_COMMITTED ? oldBlobKey : newBlobKey);
+          }
+        });
+    account.setCoverBlobKey(newBlobKey);
+    UserAccount saved = userAccountRepository.saveAndFlush(account);
+    recordProfileUpdated(saved, "Cập nhật ảnh bìa hồ sơ: ");
+    return toResponse(saved);
+  }
+
+  @Override
+  @Transactional
+  public void deleteCover(Long accountId) {
+    UserAccount account = requireAccount(accountId);
+    requireEditable(account);
+    String currentBlobKey = account.getCoverBlobKey();
+    if (currentBlobKey == null) {
+      return;
+    }
+    account.setCoverBlobKey(null);
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCommit() {
+            deleteCoverBlobQuietly(currentBlobKey);
+          }
+        });
+    recordProfileUpdated(userAccountRepository.save(account), "Gỡ ảnh bìa hồ sơ: ");
+  }
+
+  /**
    * Client chỉ được giữ nguyên hoặc gỡ ảnh. Không nhận key khác: response trả link có chữ ký cho key
    * này, nên nhận key tuỳ ý sẽ cho phép xem file riêng tư của người khác (NFR-PRI-02).
    */
@@ -837,8 +885,76 @@ public class UserAccountServiceImpl implements UserAccountService {
     }
   }
 
+  private String uploadCover(MultipartFile file) {
+    long maxBytes = StoragePurpose.COVER_IMAGE.maxSizeBytes();
+    if (file == null || file.isEmpty() || file.getSize() <= 0) {
+      throw new BusinessException(
+          ErrorCode.STORAGE_FILE_TYPE_NOT_ALLOWED, "Vui lòng chọn ảnh bìa hợp lệ (JPEG hoặc PNG).");
+    }
+    if (file.getSize() > maxBytes) {
+      throw new BusinessException(
+          ErrorCode.STORAGE_FILE_TOO_LARGE, "Ảnh bìa không được vượt quá 10 MB.");
+    }
+    byte[] rawBytes;
+    try {
+      rawBytes = file.getBytes();
+    } catch (IOException ex) {
+      throw new BusinessException(
+          ErrorCode.STORAGE_UNAVAILABLE, "Không đọc được file ảnh bìa tải lên. Vui lòng thử lại.");
+    }
+    if (rawBytes.length == 0) {
+      throw new BusinessException(
+          ErrorCode.STORAGE_FILE_TYPE_NOT_ALLOWED, "Ảnh bìa không được rỗng.");
+    }
+    if (rawBytes.length > maxBytes) {
+      throw new BusinessException(
+          ErrorCode.STORAGE_FILE_TOO_LARGE, "Ảnh bìa không được vượt quá 10 MB.");
+    }
+    byte[] stripped;
+    try {
+      stripped = ImageMetadataUtils.strip(rawBytes, maxBytes);
+    } catch (IOException ex) {
+      throw new BusinessException(
+          ErrorCode.STORAGE_FILE_TYPE_NOT_ALLOWED,
+          "Chỉ chấp nhận ảnh bìa định dạng JPEG hoặc PNG hợp lệ (tối đa 25 triệu điểm ảnh).");
+    }
+    if (stripped.length > maxBytes) {
+      throw new BusinessException(
+          ErrorCode.STORAGE_FILE_TOO_LARGE, "Ảnh bìa sau khi xử lý vượt quá giới hạn 10 MB.");
+    }
+    return storageClient.upload(
+        StoragePurpose.COVER_IMAGE,
+        file.getOriginalFilename(),
+        new ByteArrayInputStream(stripped),
+        stripped.length);
+  }
+
+  private void deleteCoverBlobQuietly(String blobKey) {
+    if (!StoragePurpose.COVER_IMAGE.matches(blobKey)) {
+      return;
+    }
+    try {
+      storageClient.delete(blobKey);
+    } catch (RuntimeException ex) {
+      log.warn("Could not delete cover blob {}", blobKey, ex);
+    }
+  }
+
   private UserAccountResponse toResponse(UserAccount account) {
-    return userAccountMapper.toResponse(account, avatarUrl(account));
+    return userAccountMapper.toResponse(account, avatarUrl(account), coverUrl(account));
+  }
+
+  private URI coverUrl(UserAccount account) {
+    String blobKey = account.getCoverBlobKey();
+    if (!StoragePurpose.COVER_IMAGE.matches(blobKey)) {
+      return null;
+    }
+    try {
+      return storageClient.signedUrl(blobKey);
+    } catch (BusinessException ex) {
+      log.warn("Could not sign cover URL of account {}", account.getId(), ex);
+      return null;
+    }
   }
 
   /** UH-39: storage lỗi thì chỉ thiếu ảnh, thông tin tài khoản vẫn trả về. */
