@@ -144,6 +144,24 @@ public interface PaymentRepository
 
   List<Payment> findByCommissionDebtIdAndStatus(Long commissionDebtId, PaymentStatus status);
 
+  /** UH-19: danh sách ID giao dịch VNPAY PENDING quá 15 phút và trong cửa sổ 24 giờ để đối soát QueryDR. */
+  @Query(
+      """
+      SELECT p.id FROM Payment p
+      WHERE p.method = :method
+        AND p.status = :status
+        AND p.direction = :direction
+        AND p.createdAt <= :olderThan
+        AND p.createdAt >= :notOlderThan
+      ORDER BY p.id ASC
+      """)
+  List<Long> findIdsPendingForReconciliation(
+      @Param("method") PaymentMethod method,
+      @Param("status") PaymentStatus status,
+      @Param("direction") PaymentDirection direction,
+      @Param("olderThan") Instant olderThan,
+      @Param("notOlderThan") Instant notOlderThan);
+
   boolean existsByTransactionCode(String transactionCode);
 
   static Specification<Payment> byFilter(AdminPaymentFilter filter) {
