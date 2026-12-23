@@ -67,6 +67,8 @@ public interface CommissionRepository
 
   boolean existsByConsignmentSaleIdAndKind(Long consignmentSaleId, CommissionKind kind);
 
+  boolean existsByComplaintIdAndKind(Long complaintId, CommissionKind kind);
+
   Page<Commission> findByFilmLabId(Long filmLabId, Pageable pageable);
 
   List<Commission> findByFilmLabIdAndCollectionModeAndStatusInAndEligibleAtBefore(

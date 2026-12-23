@@ -19,4 +19,12 @@ public interface CommissionService {
   /** Danh sách hoa hồng của một Film Lab (Lab Owner xem lab của mình, Admin xem tất cả). */
   Page<CommissionResponse> getLabCommissions(
       Long labId, Pageable pageable, AuthenticatedAccount account);
+
+  /**
+   * UC52: miễn hoa hồng cho đơn hàng khi Admin phán quyết chấp nhận khiếu nại và chọn {@code
+   * waiveCommission = true}. Nếu hoa hồng đang {@code OPEN}/{@code DEFERRED} thì đưa về 0 kèm
+   * {@code waiver_reason}; nếu đã {@code BILLED}/{@code SETTLED} thì tạo dòng {@code ADJUSTMENT}
+   * âm gắn {@code complaint_id} cho kỳ đối soát tiếp theo. Idempotent.
+   */
+  void waiveOrderCommissionForComplaint(Long serviceOrderId, Long complaintId, String reason);
 }
