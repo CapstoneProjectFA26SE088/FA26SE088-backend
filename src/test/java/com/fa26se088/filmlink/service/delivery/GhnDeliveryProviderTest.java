@@ -270,4 +270,54 @@ class GhnDeliveryProviderTest {
         .isInstanceOf(InvalidWebhookException.class)
         .hasMessageContaining("Payload GHN không hợp lệ");
   }
+
+  @Test
+  @DisplayName("B3-03 parseWebhook accepts case-insensitive token header")
+  void parseWebhook_lowercaseTokenHeader_succeeds() {
+    String rawBody =
+        "{\"OrderCode\":\"GHN999\",\"ClientOrderCode\":\"FL-ORD-001\",\"Status\":\"delivered\","
+            + "\"Time\":\"2026-12-19T10:15:30+07:00\"}";
+
+    TrackingEvent event = provider.parseWebhook(rawBody, Map.of("token", WEBHOOK_SECRET));
+
+    assertThat(event.providerOrderId()).isEqualTo("GHN999");
+    assertThat(event.status()).isEqualTo(DeliveryStatus.DELIVERED);
+  }
+
+  @Test
+  @DisplayName("B3-04 parseWebhook fails closed when webhook secret is blank or null")
+  void parseWebhook_blankOrNullSecret_failsClosed() {
+    RestClient restClient = RestClient.builder().baseUrl(BASE_URL).build();
+    GhnDeliveryProvider blankSecretProvider =
+        new GhnDeliveryProvider(
+            restClient,
+            new GhnProperties(true, BASE_URL, "t", "1", "   "),
+            new GhnStatusMapper(),
+            new ObjectMapper());
+    GhnDeliveryProvider nullSecretProvider =
+        new GhnDeliveryProvider(
+            restClient,
+            new GhnProperties(true, BASE_URL, "t", "1", (GhnProperties.Webhook) null),
+            new GhnStatusMapper(),
+            new ObjectMapper());
+    String rawBody = "{\"OrderCode\":\"GHN999\",\"Status\":\"delivered\"}";
+
+    assertThatThrownBy(() -> blankSecretProvider.parseWebhook(rawBody, Map.of("Token", "   ")))
+        .isInstanceOf(InvalidWebhookException.class);
+    assertThatThrownBy(() -> nullSecretProvider.parseWebhook(rawBody, Map.of("Token", "")))
+        .isInstanceOf(InvalidWebhookException.class);
+  }
+
+  @Test
+  @DisplayName("B3-05 create and quote reject non-numeric districtCode with DeliveryProviderException")
+  void createAndQuote_nonNumericDistrictCode_throwsDeliveryProviderException() {
+    ShipmentRequest badRequest = sampleRequest(0L, "Quận 1");
+
+    assertThatThrownBy(() -> provider.create(badRequest, "idem-bad"))
+        .isInstanceOf(DeliveryProviderException.class)
+        .hasMessageContaining("Mã quận/huyện GHN không hợp lệ");
+    assertThatThrownBy(() -> provider.quote(badRequest))
+        .isInstanceOf(DeliveryProviderException.class)
+        .hasMessageContaining("Mã quận/huyện GHN không hợp lệ");
+  }
 }
