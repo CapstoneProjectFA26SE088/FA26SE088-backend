@@ -279,7 +279,9 @@ public class CommissionServiceImpl implements CommissionService {
    * 2. Quy tắc theo Film Lab
    * 3. Tham số hệ thống {@code DEFAULT_COMMISSION_RATE} (fallback 10.00%).
    */
-  private BigDecimal resolveCommissionRate(Long filmLabId, List<Long> servicePackageIds) {
+  @Override
+  @Transactional(readOnly = true)
+  public BigDecimal resolveCommissionRate(Long filmLabId, List<Long> servicePackageIds) {
     if (servicePackageIds != null && !servicePackageIds.isEmpty()) {
       Map<Long, BigDecimal> packageRates =
           commissionRateRuleRepository.findByServicePackageIdIn(servicePackageIds).stream()

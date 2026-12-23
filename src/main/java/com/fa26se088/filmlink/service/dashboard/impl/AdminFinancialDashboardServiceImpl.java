@@ -132,11 +132,23 @@ public class AdminFinancialDashboardServiceImpl implements AdminFinancialDashboa
             """,
             periodParams);
 
+    long cancellationFeePayout =
+        queryLong(
+            """
+            SELECT COALESCE(SUM(pi.amount_vnd), 0)
+            FROM payout_items pi
+            JOIN payouts p ON p.id = pi.payout_id
+            JOIN service_orders o ON o.id = pi.service_order_id
+            WHERE o.status = 'CANCELLED'
+              AND p.created_at >= :from AND p.created_at <= :to
+            """,
+            periodParams);
+
     long netRealizedProfit =
         deductedOrderCommission
             + deductedSaleCommission
             + collectedDebtCommission
-            + retainedCancellationFee;
+            + Math.max(0L, retainedCancellationFee - cancellationFeePayout);
 
     // Cash custody & escrow reconciliation snapshot at `to`
     long gatewayCashIn =
@@ -237,6 +249,7 @@ public class AdminFinancialDashboardServiceImpl implements AdminFinancialDashboa
         collectedDebtCommission,
         uncollectedDebtReceivable,
         retainedCancellationFee,
+        cancellationFeePayout,
         netRealizedProfit,
         gatewayCashIn,
         debtTransferCashIn,
