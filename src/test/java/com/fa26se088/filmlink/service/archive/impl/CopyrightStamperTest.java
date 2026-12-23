@@ -35,7 +35,7 @@ class CopyrightStamperTest {
   private final CopyrightStamper stamper = new CopyrightStamper();
 
   @Test
-  @DisplayName("B1-07 watermark làm thay đổi điểm ảnh góc dưới phải, giữ nguyên kích thước")
+  @DisplayName("Func112-UTCID01 stamp changes only the bottom-right corner and keeps image size")
   void stamp_watermarkChangesBottomRightCorner_sameSize() throws Exception {
     byte[] original = uniformJpeg(800, 600);
     BufferedImage before = ImageIO.read(new ByteArrayInputStream(original));
@@ -53,7 +53,7 @@ class CopyrightStamperTest {
   }
 
   @Test
-  @DisplayName("B1-07 EXIF Artist/Copyright và XMP dc:creator/dc:rights là Nguyễn An")
+  @DisplayName("Func112-UTCID02 stamp writes EXIF Artist/Copyright and XMP with Vietnamese name")
   void stamp_writesExifAndXmpWithVietnameseName() throws Exception {
     StampedImage stamped = stamper.stamp(uniformJpeg(800, 600), HOLDER, YEAR);
 
@@ -73,7 +73,7 @@ class CopyrightStamperTest {
   }
 
   @Test
-  @DisplayName("B1-07 SHA-256 là hash của byte cuối")
+  @DisplayName("Func112-UTCID03 stamp returns the SHA-256 of the final stamped bytes")
   void stamp_sha256IsHashOfFinalBytes() throws Exception {
     byte[] original = uniformJpeg(800, 600);
 
@@ -85,7 +85,7 @@ class CopyrightStamperTest {
 
   /** Ảnh nhiễu 2048×2048 gần 5 MB: đầu ra ≤ 5 MB, hoặc lỗi TOO_LARGE rõ ràng. */
   @Test
-  @DisplayName("B1-07 ảnh nhiễu 2048x2048 gần 5 MB: đầu ra ≤ 5 MB hoặc lỗi TOO_LARGE")
+  @DisplayName("Func112-UTCID04 stamp of noisy 2048x2048 near 5 MB stays <= 5 MB or TOO_LARGE")
   void stamp_noisyNear5Mb_staysUnderLimitOrTooLarge() throws Exception {
     byte[] original = noiseJpeg(2048, 2048);
     assertThat((long) original.length).isLessThanOrEqualTo(ArchiveServiceImpl.MAX_SIZE_BYTES);
@@ -101,7 +101,7 @@ class CopyrightStamperTest {
   }
 
   @Test
-  @DisplayName("B1-07 dữ liệu không decode được thì lỗi UNDECODABLE")
+  @DisplayName("Func112-UTCID05 stamp of undecodable bytes throws UNDECODABLE")
   void stamp_undecodable_throws() {
     byte[] garbage = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 0x00, 0x01, 0x02, 0x03};
 
@@ -112,7 +112,7 @@ class CopyrightStamperTest {
   }
 
   @Test
-  @DisplayName("B1-07 bỏ dấu cho watermark khi font thiếu glyph; escape XML cho tên trong XMP")
+  @DisplayName("Func112-UTCID06 stamp escapes XML characters of the holder name in XMP")
   void helpers_stripDiacriticsAndEscapeXml() throws Exception {
     assertThat(CopyrightStamper.stripDiacritics("© Nguyễn Đức Đạt · FilmLink"))
         .isEqualTo("© Nguyen Duc Dat · FilmLink");
@@ -121,6 +121,66 @@ class CopyrightStamperTest {
 
     StampedImage stamped = stamper.stamp(uniformJpeg(120, 80), "Tom & <Jerry>", YEAR);
     assertThat(Imaging.getXmpXml(stamped.bytes())).contains("Tom &amp; &lt;Jerry&gt;");
+  }
+
+  @Test
+  @DisplayName("Func112-UTCID07 stamp with null holder name throws NullPointerException")
+  void stamp_nullHolderName_throws() throws Exception {
+    byte[] original = uniformJpeg(800, 600);
+
+    assertThatThrownBy(() -> stamper.stamp(original, null, YEAR))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("holderName");
+  }
+
+  @Test
+  @DisplayName("Func112-UTCID08 stamp with null image bytes throws NullPointerException")
+  void stamp_nullImage_throws() {
+    assertThatThrownBy(() -> stamper.stamp(null, HOLDER, YEAR))
+        .isInstanceOf(NullPointerException.class)
+        .hasMessage("originalJpeg");
+  }
+
+  @Test
+  @DisplayName("Func112-UTCID09 stamp of empty byte array throws UNDECODABLE")
+  void stamp_emptyBytes_throwsUndecodable() {
+    assertThatThrownBy(() -> stamper.stamp(new byte[0], HOLDER, YEAR))
+        .isInstanceOf(UnstampableImageException.class)
+        .extracting(ex -> ((UnstampableImageException) ex).reason())
+        .isEqualTo(UnstampableImageException.Reason.UNDECODABLE);
+  }
+
+  @Test
+  @DisplayName("Func112-UTCID10 stamp converts a grayscale JPEG and keeps its size")
+  void stamp_grayscaleJpegIsConvertedToRgb() throws Exception {
+    BufferedImage gray = new BufferedImage(400, 300, BufferedImage.TYPE_BYTE_GRAY);
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    ImageIO.write(gray, "jpg", out);
+
+    StampedImage stamped = stamper.stamp(out.toByteArray(), HOLDER, YEAR);
+
+    assertThat(stamped.width()).isEqualTo(400);
+    assertThat(stamped.height()).isEqualTo(300);
+    JpegImageMetadata metadata = (JpegImageMetadata) Imaging.getMetadata(stamped.bytes());
+    assertThat(
+            metadata.findExifValueWithExactMatch(TiffTagConstants.TIFF_TAG_ARTIST).getStringValue())
+        .isEqualTo(HOLDER);
+  }
+
+  @Test
+  @DisplayName("Func112-UTCID11 stamp of a 1x1 pixel image still returns a valid file")
+  void stamp_onePixelImage() throws Exception {
+    StampedImage stamped = stamper.stamp(uniformJpeg(1, 1), HOLDER, Year.of(2027));
+
+    assertThat(stamped.width()).isEqualTo(1);
+    assertThat(stamped.height()).isEqualTo(1);
+    assertThat(ImageIO.read(new ByteArrayInputStream(stamped.bytes()))).isNotNull();
+    JpegImageMetadata metadata = (JpegImageMetadata) Imaging.getMetadata(stamped.bytes());
+    assertThat(
+            metadata
+                .findExifValueWithExactMatch(TiffTagConstants.TIFF_TAG_COPYRIGHT)
+                .getStringValue())
+        .isEqualTo("© 2027 Nguyễn An");
   }
 
   // --- helpers ---
