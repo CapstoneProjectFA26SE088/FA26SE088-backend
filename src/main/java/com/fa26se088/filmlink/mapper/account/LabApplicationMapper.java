@@ -42,6 +42,9 @@ public class LabApplicationMapper {
         application.getStatus(),
         application.isDuplicateSuspected(),
         application.getRejectionReason(),
+        application.getInfoRequestNote(),
+        application.getInfoRequestedAt(),
+        application.getInfoUpdatedAt(),
         application.getReviewedByAccountId(),
         application.getReviewedAt(),
         application.getVersion(),
@@ -95,6 +98,7 @@ public class LabApplicationMapper {
         document.getFileName(),
         document.getContentType(),
         document.getSizeBytes(),
+        document.getDocumentType(),
         url);
   }
 }
