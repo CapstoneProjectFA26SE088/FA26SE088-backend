@@ -28,6 +28,7 @@ import com.fa26se088.filmlink.mapper.payment.PaymentMapper;
 import com.fa26se088.filmlink.repository.payment.PaymentGatewayEventRepository;
 import com.fa26se088.filmlink.repository.payment.PaymentRepository;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
+import com.fa26se088.filmlink.security.CurrentAccount;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import com.fa26se088.filmlink.service.payment.PaymentService;
@@ -144,13 +145,7 @@ public class PaymentServiceImpl implements PaymentService {
             now);
     if (pending.isPresent()) {
       Payment existing = pending.get();
-      String url =
-          buildGatewayUrl(
-              existing.getTransactionCode(),
-              existing.getAmountVnd(),
-              orderInfo,
-              clientIp,
-              returnUrl);
+      String url = buildGatewayUrl(existing, orderInfo, clientIp, returnUrl);
       return new PaymentLink(
           existing.getId(), existing.getTransactionCode(), url, existing.getPaymentUrlExpiresAt());
     }
@@ -189,8 +184,7 @@ public class PaymentServiceImpl implements PaymentService {
             null,
             null));
 
-    String paymentUrl =
-        buildGatewayUrl(txnRef, amountVnd, orderInfo, clientIp, returnUrl);
+    String paymentUrl = buildGatewayUrl(saved, orderInfo, clientIp, returnUrl);
     return new PaymentLink(saved.getId(), txnRef, paymentUrl, expiresAt);
   }
 
@@ -428,13 +422,7 @@ public class PaymentServiceImpl implements PaymentService {
             serviceOrderId, purpose, PaymentStatus.PENDING, amountVnd, now);
     if (pending.isPresent()) {
       Payment existing = pending.get();
-      String url =
-          buildGatewayUrl(
-              existing.getTransactionCode(),
-              existing.getAmountVnd(),
-              orderInfo,
-              clientIp,
-              returnUrl);
+      String url = buildGatewayUrl(existing, orderInfo, clientIp, returnUrl);
       return new PaymentLink(
           existing.getId(), existing.getTransactionCode(), url, existing.getPaymentUrlExpiresAt());
     }
@@ -474,8 +462,7 @@ public class PaymentServiceImpl implements PaymentService {
             null,
             null));
 
-    String paymentUrl =
-        buildGatewayUrl(txnRef, amountVnd, orderInfo, clientIp, returnUrl);
+    String paymentUrl = buildGatewayUrl(saved, orderInfo, clientIp, returnUrl);
     return new PaymentLink(saved.getId(), txnRef, paymentUrl, expiresAt);
   }
 
@@ -873,9 +860,13 @@ public class PaymentServiceImpl implements PaymentService {
         refund.setFailureReason("Lỗi kết nối cổng thanh toán.");
       }
     } else {
-      // COD / PAY_AT_LAB: Admin hoặc Lab hoàn trả thủ công
+      // COD / PAY_AT_LAB / BANK_TRANSFER: Admin hoặc Lab hoàn trả thủ công
       refund.setStatus(PaymentStatus.AWAITING_MANUAL);
       refund.setFailureReason("Khoản thu ngoài nền tảng, hoàn tiền thủ công.");
+    }
+    if (originPayment.getMethod() == PaymentMethod.PAY_AT_LAB
+        || originPayment.getMethod() == PaymentMethod.BANK_TRANSFER) {
+      refund.setRecordedByAccountId(resolveManualRefundRecorder(originPayment));
     }
 
     Payment saved = paymentRepository.save(refund);
@@ -975,6 +966,10 @@ public class PaymentServiceImpl implements PaymentService {
       refund.setStatus(PaymentStatus.AWAITING_MANUAL);
       refund.setFailureReason("Khoản thu ngoài nền tảng, hoàn tiền thủ công.");
     }
+    if (originPayment.getMethod() == PaymentMethod.PAY_AT_LAB
+        || originPayment.getMethod() == PaymentMethod.BANK_TRANSFER) {
+      refund.setRecordedByAccountId(resolveManualRefundRecorder(originPayment));
+    }
 
     Payment saved = paymentRepository.save(refund);
     auditLogService.recordSuccess(
@@ -1062,13 +1057,19 @@ public class PaymentServiceImpl implements PaymentService {
   }
 
   private String buildGatewayUrl(
-      String txnRef, long amountVnd, String orderInfo, String clientIp, String returnUrl) {
-    if (returnUrl == null || returnUrl.isBlank()) {
-      return paymentGatewayClient.buildPaymentUrl(
-          txnRef, amountVnd, orderInfo, null, DEFAULT_LOCALE, clientIp);
-    }
+      Payment payment, String orderInfo, String clientIp, String returnUrl) {
+    Instant createdAt =
+        payment.getCreatedAt() != null ? payment.getCreatedAt() : clock.instant();
     return paymentGatewayClient.buildPaymentUrl(
-        txnRef, amountVnd, orderInfo, null, DEFAULT_LOCALE, clientIp, returnUrl);
+        payment.getTransactionCode(),
+        payment.getAmountVnd(),
+        orderInfo,
+        null,
+        DEFAULT_LOCALE,
+        clientIp,
+        returnUrl,
+        createdAt,
+        payment.getPaymentUrlExpiresAt());
   }
 
   /** Return URL do FE gửi chỉ được dùng khi nằm trong allowlist cấu hình (P-06). */
@@ -1100,13 +1101,18 @@ public class PaymentServiceImpl implements PaymentService {
         payment.getServiceOrderId() != null
             ? "Thanh toan don hang FilmLink #" + payment.getServiceOrderId()
             : "Thanh toan mua thiet bi ky gui FilmLink #" + payment.getConsignmentSaleId();
+    Instant createdAt =
+        payment.getCreatedAt() != null ? payment.getCreatedAt() : clock.instant();
     return paymentGatewayClient.buildPaymentUrl(
         payment.getTransactionCode(),
         payment.getAmountVnd(),
         orderInfo,
         null,
         DEFAULT_LOCALE,
-        safeIp);
+        safeIp,
+        null,
+        createdAt,
+        payment.getPaymentUrlExpiresAt());
   }
 
   private void checkPaymentAccess(Payment payment, AuthenticatedAccount currentAccount) {
@@ -1118,6 +1124,27 @@ public class PaymentServiceImpl implements PaymentService {
     }
     throw new BusinessException(
         ErrorCode.ACCESS_DENIED, "Bạn không có quyền xem thông tin giao dịch này.");
+  }
+
+  /**
+   * BR-32, UH-24: ràng buộc {@code ck_payments_recorder} yêu cầu giao dịch {@code PAY_AT_LAB} và
+   * {@code BANK_TRANSFER} phải có {@code recorded_by_account_id}. Ưu tiên tài khoản đang thao tác,
+   * sau đó tới người ghi nhận khoản gốc, và cuối cùng đối tác giao dịch để tránh vi phạm DB.
+   */
+  private Long resolveManualRefundRecorder(Payment originPayment) {
+    Long recorderId =
+        CurrentAccount.find()
+            .map(AuthenticatedAccount::id)
+            .orElse(originPayment.getRecordedByAccountId());
+    if (recorderId == null) {
+      recorderId = originPayment.getCounterpartyAccountId();
+    }
+    if (recorderId == null) {
+      throw new BusinessException(
+          ErrorCode.PAYMENT_INVALID_STATE,
+          "Không xác định được tài khoản ghi nhận giao dịch hoàn tiền thủ công.");
+    }
+    return recorderId;
   }
 
   private static String generateTxnRef() {

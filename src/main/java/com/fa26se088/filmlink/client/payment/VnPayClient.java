@@ -4,6 +4,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -85,7 +86,28 @@ public class VnPayClient {
       String locale,
       String clientIp,
       String returnUrl) {
-    ZonedDateTime now = ZonedDateTime.now(VNPAY_ZONE);
+    return buildPaymentUrl(
+        txnRef, amountVnd, orderInfo, bankCode, locale, clientIp, returnUrl, null, null);
+  }
+
+  /**
+   * Tạo URL thanh toán VNPay với {@code vnp_CreateDate} và {@code vnp_ExpireDate} bám đúng mốc thời
+   * gian đã lưu của giao dịch (để QueryDR khớp {@code vnp_TransactionDate} và không lệch hạn URL).
+   */
+  public String buildPaymentUrl(
+      String txnRef,
+      long amountVnd,
+      String orderInfo,
+      String bankCode,
+      String locale,
+      String clientIp,
+      String returnUrl,
+      Instant createdAt,
+      Instant expiresAt) {
+    ZonedDateTime createTime =
+        createdAt != null ? createdAt.atZone(VNPAY_ZONE) : ZonedDateTime.now(VNPAY_ZONE);
+    ZonedDateTime expireTime =
+        expiresAt != null ? expiresAt.atZone(VNPAY_ZONE) : createTime.plusMinutes(EXPIRE_MINUTES);
     SortedMap<String, String> params = new TreeMap<>();
     params.put("vnp_Version", VERSION);
     params.put("vnp_Command", COMMAND_PAY);
@@ -103,8 +125,8 @@ public class VnPayClient {
         "vnp_ReturnUrl",
         returnUrl != null && !returnUrl.isBlank() ? returnUrl : properties.returnUrl());
     params.put("vnp_IpAddr", clientIp);
-    params.put("vnp_CreateDate", now.format(VNPAY_TIME));
-    params.put("vnp_ExpireDate", now.plusMinutes(EXPIRE_MINUTES).format(VNPAY_TIME));
+    params.put("vnp_CreateDate", createTime.format(VNPAY_TIME));
+    params.put("vnp_ExpireDate", expireTime.format(VNPAY_TIME));
 
     String query = toQueryString(params);
     return properties.payUrl() + "?" + query + "&" + SECURE_HASH + "=" + sign(query);
