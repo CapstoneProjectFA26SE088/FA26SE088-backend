@@ -2,7 +2,9 @@ package com.fa26se088.filmlink.repository.payment;
 
 import com.fa26se088.filmlink.dto.payment.request.AdminPaymentFilter;
 import com.fa26se088.filmlink.entity.payment.Payment;
+import com.fa26se088.filmlink.entity.payment.enums.PaymentConfirmationStatus;
 import com.fa26se088.filmlink.entity.payment.enums.PaymentDirection;
+import com.fa26se088.filmlink.entity.payment.enums.PaymentMethod;
 import com.fa26se088.filmlink.entity.payment.enums.PaymentPurpose;
 import com.fa26se088.filmlink.entity.payment.enums.PaymentStatus;
 import jakarta.persistence.LockModeType;
@@ -45,6 +47,34 @@ public interface PaymentRepository
   List<Payment> findByServiceOrderIdOrderByCreatedAtDesc(Long serviceOrderId);
 
   List<Payment> findByServiceOrderId(Long serviceOrderId);
+
+  /** UC31: danh sách bản ghi thu tiền PAY_AT_LAB của đơn dịch vụ (mới nhất trước). */
+  List<Payment> findByServiceOrderIdAndMethodAndPurposeOrderByCreatedAtDescIdDesc(
+      Long serviceOrderId, PaymentMethod method, PaymentPurpose purpose);
+
+  /** UC31 / BR-24 / UH-22: đơn PAY_AT_LAB đã có bản ghi thu tiền được Photographer xác nhận chưa. */
+  boolean existsByServiceOrderIdAndMethodAndPurposeAndStatusAndConfirmationStatus(
+      Long serviceOrderId,
+      PaymentMethod method,
+      PaymentPurpose purpose,
+      PaymentStatus status,
+      PaymentConfirmationStatus confirmationStatus);
+
+  /** UC31: các bản ghi PAY_AT_LAB đang chờ Photographer xác nhận cho job nhắc nhở / cảnh báo. */
+  @Query(
+      """
+      SELECT p.id FROM Payment p
+      WHERE p.method = :method
+        AND p.purpose = :purpose
+        AND p.status = :status
+        AND p.confirmationStatus = :confirmationStatus
+      ORDER BY p.id ASC
+      """)
+  List<Long> findIdsByPayAtLabAwaitingConfirmation(
+      @Param("method") PaymentMethod method,
+      @Param("purpose") PaymentPurpose purpose,
+      @Param("status") PaymentStatus status,
+      @Param("confirmationStatus") PaymentConfirmationStatus confirmationStatus);
 
   List<Payment> findByConsignmentSaleId(Long consignmentSaleId);
 

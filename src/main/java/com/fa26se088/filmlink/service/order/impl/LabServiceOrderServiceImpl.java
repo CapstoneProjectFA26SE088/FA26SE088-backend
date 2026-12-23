@@ -77,6 +77,8 @@ import com.fa26se088.filmlink.service.order.ServiceOrderService;
 import com.fa26se088.filmlink.service.order.event.OrderAcceptedEvent;
 import com.fa26se088.filmlink.service.order.event.OrderRejectedEvent;
 import com.fa26se088.filmlink.service.order.impl.ScanDeliveryPolicy.IncompleteRoll;
+import com.fa26se088.filmlink.dto.payment.response.PayAtLabCollectionResponse;
+import com.fa26se088.filmlink.service.payment.OrderPayAtLabPaymentService;
 import com.fa26se088.filmlink.service.payment.PaymentService;
 import java.io.IOException;
 import java.io.InputStream;
@@ -159,6 +161,7 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
   private final ArchiveService archiveService;
   private final StorageClient storageClient;
   private final PaymentService paymentService;
+  private final OrderPayAtLabPaymentService orderPayAtLabPaymentService;
   private final OrderPrintLineRepository orderPrintLineRepository;
   private final PrintSizeService printSizeService;
   private final ServiceOrderService serviceOrderService;
@@ -1536,6 +1539,10 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     List<FilmHandoverResponse> handovers = filmHandoverService.getByServiceOrderId(order.getId());
     List<OrderPrintLine> printLines =
         orderPrintLineRepository.findByServiceOrderIdOrderByIdAsc(order.getId());
+    PayAtLabCollectionResponse payAtLabCollection =
+        order.getPaymentMethod() == PaymentMethod.PAY_AT_LAB
+            ? orderPayAtLabPaymentService.getLatestCollection(order.getId())
+            : null;
     return serviceOrderMapper.toLabResponse(
         order,
         rolls,
@@ -1550,7 +1557,8 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
         CancelledOrderFilmReturn.isPending(order, handovers),
         printLineResponses(printLines, rolls),
         OrderPriceCalculator.billablePrintSubtotal(printLines, rolls),
-        outstandingVnd(order));
+        outstandingVnd(order),
+        payAtLabCollection);
   }
 
   /** BR-63: dòng in kèm tên khổ (đọc gộp một lần qua masterdata) và cờ {@code billable}. */
@@ -1901,8 +1909,6 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
               null,
               photoList));
     }
-
-    // TODO(FA26-157): đơn PAY_AT_LAB — ghi nhận lab đã thu tiền khi contract thanh toán lên dev
 
     Map<String, Object> auditAfter = new LinkedHashMap<>();
     auditAfter.put("status", order.getStatus().name());

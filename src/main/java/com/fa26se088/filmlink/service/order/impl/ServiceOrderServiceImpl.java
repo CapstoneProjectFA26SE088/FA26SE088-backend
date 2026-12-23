@@ -41,6 +41,7 @@ import com.fa26se088.filmlink.dto.order.response.ServiceOrderResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderSummaryResponse;
 import com.fa26se088.filmlink.dto.payment.ClosedOrderCommission;
 import com.fa26se088.filmlink.dto.payment.response.OrderPaymentSummaryResponse;
+import com.fa26se088.filmlink.dto.payment.response.PayAtLabCollectionResponse;
 import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
 import com.fa26se088.filmlink.entity.audit.enums.AuditTargetType;
 import com.fa26se088.filmlink.entity.lab.enums.ServicePackageStatus;
@@ -83,6 +84,7 @@ import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import com.fa26se088.filmlink.service.order.DigitalFilmArchiveService;
 import com.fa26se088.filmlink.service.order.ServiceOrderService;
 import com.fa26se088.filmlink.service.payment.CommissionService;
+import com.fa26se088.filmlink.service.payment.OrderPayAtLabPaymentService;
 import com.fa26se088.filmlink.service.payment.PaymentService;
 import com.fa26se088.filmlink.service.payment.event.PaymentSucceededEvent;
 import java.math.BigDecimal;
@@ -233,6 +235,8 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
   private final StorageClient storageClient;
   private final CommissionService commissionService;
   private final PaymentService paymentService;
+  private final OrderPayAtLabPaymentService orderPayAtLabPaymentService;
+  private final OrderComplaintStatusReader orderComplaintStatusReader;
   private final CapacitySchedulingService capacitySchedulingService;
   private final OrderPrintLineRepository orderPrintLineRepository;
   private final PrintSizeService printSizeService;
@@ -1071,6 +1075,14 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
               + before.name()
               + ".");
     }
+    if (order.getPaymentMethod() == PaymentMethod.PAY_AT_LAB
+        && !orderPayAtLabPaymentService.hasConfirmedCollection(order.getId())) {
+      throw new BusinessException(
+          ErrorCode.ORDER_PAY_AT_LAB_NOT_CONFIRMED,
+          "Cần xác nhận bản ghi thu tiền tại lab trước khi hoàn tất đơn "
+              + order.getOrderCode()
+              + ".");
+    }
 
     return toDetailResponse(closeDeliveredOrder(order, null));
   }
@@ -1508,10 +1520,10 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
   public int autoCloseDeliveredOrders() {
     int days = systemParameterService.getInteger(SystemParameterKey.ORDER_AUTO_CLOSE_DAYS);
     Instant cutoff = clock.instant().minus(Duration.ofDays(days));
-    // TODO(PAY_AT_LAB): UH-22 — tự đóng PAY_AT_LAB / COD khi có contract recordPayAtLabCollection.
+    List<PaymentMethod> autoCloseMethods = List.of(PaymentMethod.ONLINE, PaymentMethod.PAY_AT_LAB);
     List<Long> ids =
-        serviceOrderRepository.findIdsByStatusAndPaymentMethodDeliveredBefore(
-            ServiceOrderStatus.DELIVERED, PaymentMethod.ONLINE, cutoff, JOB_BATCH);
+        serviceOrderRepository.findIdsByStatusAndPaymentMethodsDeliveredBefore(
+            ServiceOrderStatus.DELIVERED, autoCloseMethods, cutoff, JOB_BATCH);
     return processEachInOwnTransaction(
         "OrderAutoClose",
         ids,
@@ -1519,9 +1531,16 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
           ServiceOrder order = serviceOrderRepository.findByIdForUpdate(id).orElse(null);
           if (order == null
               || order.getStatus() != ServiceOrderStatus.DELIVERED
-              || order.getPaymentMethod() != PaymentMethod.ONLINE
+              || !autoCloseMethods.contains(order.getPaymentMethod())
               || order.getDeliveredAt() == null
               || !order.getDeliveredAt().isBefore(cutoff)) {
+            return false;
+          }
+          if (order.getPaymentMethod() == PaymentMethod.PAY_AT_LAB
+              && !orderPayAtLabPaymentService.hasConfirmedCollection(order.getId())) {
+            return false;
+          }
+          if (orderComplaintStatusReader.hasOpenComplaint(order.getId())) {
             return false;
           }
           closeDeliveredOrder(order, days);
@@ -1736,6 +1755,10 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
         filmRollRepository.findByServiceOrderIdOrderByRollSequenceAsc(order.getId());
     List<OrderPrintLine> printLines =
         orderPrintLineRepository.findByServiceOrderIdOrderByIdAsc(order.getId());
+    PayAtLabCollectionResponse payAtLabCollection =
+        order.getPaymentMethod() == PaymentMethod.PAY_AT_LAB
+            ? orderPayAtLabPaymentService.getLatestCollection(order.getId())
+            : null;
     return serviceOrderMapper.toDetailResponse(
         order,
         lab,
@@ -1751,7 +1774,8 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
         filmReturnPending,
         printLineResponses(printLines, rolls),
         OrderPriceCalculator.billablePrintSubtotal(printLines, rolls),
-        outstandingVnd(order, payment));
+        outstandingVnd(order, payment),
+        payAtLabCollection);
   }
 
   /**

@@ -7,6 +7,7 @@ import com.fa26se088.filmlink.dto.delivery.response.FilmHandoverResponse;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
 import com.fa26se088.filmlink.dto.machine.response.OrderScheduleChangeResponse;
 import com.fa26se088.filmlink.dto.masterdata.response.PrintSizeResponse;
+import com.fa26se088.filmlink.dto.payment.response.PayAtLabCollectionResponse;
 import com.fa26se088.filmlink.dto.order.response.FilmArchiveRollResponse;
 import com.fa26se088.filmlink.dto.order.response.FilmArchiveRollSummaryResponse;
 import com.fa26se088.filmlink.dto.order.response.FilmRollContextResponse;
@@ -131,7 +132,8 @@ public class ServiceOrderMapper {
         filmReturnPending,
         printLines,
         printSubtotalVnd,
-        outstandingVnd);
+        outstandingVnd,
+        null);
   }
 
   /**
@@ -157,6 +159,39 @@ public class ServiceOrderMapper {
       List<OrderPrintLineResponse> printLines,
       long printSubtotalVnd,
       Long outstandingVnd) {
+    return toLabResponse(
+        order,
+        rolls,
+        films,
+        photographer,
+        handovers,
+        stages,
+        scanStatuses,
+        damagePhotosByRollId,
+        scheduleChanges,
+        filmReturnPending,
+        printLines,
+        printSubtotalVnd,
+        outstandingVnd,
+        null);
+  }
+
+  /** UC22, UC31: chi tiết đơn cho chủ lab kèm bản ghi thu tiền tại lab (nếu có). */
+  public LabServiceOrderResponse toLabResponse(
+      ServiceOrder order,
+      List<FilmRoll> rolls,
+      Map<Long, FilmRollContextResponse> films,
+      OrderPhotographerResponse photographer,
+      List<FilmHandoverResponse> handovers,
+      List<ProcessingStageRecord> stages,
+      Map<Long, RollScanStatusResponse> scanStatuses,
+      Map<Long, List<FilmRollDamagePhotoResponse>> damagePhotosByRollId,
+      List<OrderScheduleChangeResponse> scheduleChanges,
+      boolean filmReturnPending,
+      List<OrderPrintLineResponse> printLines,
+      long printSubtotalVnd,
+      Long outstandingVnd,
+      PayAtLabCollectionResponse payAtLabCollection) {
     return new LabServiceOrderResponse(
         order.getId(),
         order.getOrderCode(),
@@ -202,7 +237,8 @@ public class ServiceOrderMapper {
         filmReturnPending,
         printLines,
         printSubtotalVnd,
-        outstandingVnd);
+        outstandingVnd,
+        payAtLabCollection);
   }
 
   /** UC22: một dòng danh sách đơn của lab; {@code rollCount} do service đếm gộp cả trang. */
@@ -312,7 +348,8 @@ public class ServiceOrderMapper {
         filmReturnPending,
         printLines,
         printSubtotalVnd,
-        outstandingVnd);
+        outstandingVnd,
+        null);
   }
 
   /**
@@ -346,6 +383,41 @@ public class ServiceOrderMapper {
       List<OrderPrintLineResponse> printLines,
       long printSubtotalVnd,
       Long outstandingVnd) {
+    return toDetailResponse(
+        order,
+        lab,
+        rolls,
+        films,
+        stages,
+        handovers,
+        damagePhotosByRollId,
+        archiveRollIds,
+        scheduleChanges,
+        payment,
+        filmReturnPending,
+        printLines,
+        printSubtotalVnd,
+        outstandingVnd,
+        null);
+  }
+
+  /** UC25, UC31: chi tiết đơn cho Photographer kèm bản ghi thu tiền tại lab (nếu có). */
+  public ServiceOrderDetailResponse toDetailResponse(
+      ServiceOrder order,
+      FilmLabBriefResponse lab,
+      List<FilmRoll> rolls,
+      Map<Long, FilmRollContextResponse> films,
+      List<ProcessingStageRecord> stages,
+      List<FilmHandoverResponse> handovers,
+      Map<Long, List<FilmRollDamagePhotoResponse>> damagePhotosByRollId,
+      Map<Long, Long> archiveRollIds,
+      List<OrderScheduleChangeResponse> scheduleChanges,
+      Object payment,
+      boolean filmReturnPending,
+      List<OrderPrintLineResponse> printLines,
+      long printSubtotalVnd,
+      Long outstandingVnd,
+      PayAtLabCollectionResponse payAtLabCollection) {
     return new ServiceOrderDetailResponse(
         order.getId(),
         order.getOrderCode(),
@@ -392,7 +464,8 @@ public class ServiceOrderMapper {
         filmReturnPending,
         printLines,
         printSubtotalVnd,
-        outstandingVnd);
+        outstandingVnd,
+        payAtLabCollection);
   }
 
   /**

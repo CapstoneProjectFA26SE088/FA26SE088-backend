@@ -335,6 +335,7 @@ class FilmReturnIntegrationTest {
   void tcSm0516_confirmReceipt() throws Exception {
     long orderId = createOrderReadyForHandover(photographer, 1);
     returnFilm(owner, orderId, false, null, 1).andExpect(status().isOk());
+    recordAndConfirmPayAtLab(owner, photographer, orderId);
     clearInvocations(notificationService);
 
     confirmReceipt(photographer, orderId)
@@ -446,6 +447,9 @@ class FilmReturnIntegrationTest {
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.status").value("DELIVERED"))
         .andExpect(jsonPath("$.deliveredAt", notNullValue()));
+
+    // 8b. UC31: Lab ghi nhận thu tiền tại quầy và Photographer xác nhận.
+    recordAndConfirmPayAtLab(owner, photographer, orderId);
 
     // 9. Photographer xác nhận đã nhận.
     confirmReceipt(photographer, orderId)
@@ -735,6 +739,7 @@ class FilmReturnIntegrationTest {
   void confirmReceipt_twice_returns409() throws Exception {
     long orderId = createOrderReadyForHandover(photographer, 1);
     returnFilm(owner, orderId, true, null, 0).andExpect(status().isOk());
+    recordAndConfirmPayAtLab(owner, photographer, orderId);
     confirmReceipt(photographer, orderId).andExpect(status().isOk());
     Timestamp closedAt =
         jdbcTemplate.queryForObject(
@@ -938,6 +943,27 @@ class FilmReturnIntegrationTest {
     return mockMvc.perform(
         post(ORDERS_PATH + "/" + orderId + "/confirm-receipt")
             .header(HttpHeaders.AUTHORIZATION, bearer(account)));
+  }
+
+  private void recordAndConfirmPayAtLab(
+      UserAccount labOwner, UserAccount customer, long orderId) throws Exception {
+    Long total =
+        jdbcTemplate.queryForObject(
+            "SELECT COALESCE(final_total_vnd, estimated_total_vnd) FROM service_orders WHERE id = ?",
+            Long.class,
+            orderId);
+    mockMvc
+        .perform(
+            post(LAB_ORDERS_PATH + "/" + orderId + "/pay-at-lab-collection")
+                .header(HttpHeaders.AUTHORIZATION, bearer(labOwner))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"amountVnd\":" + total + "}"))
+        .andExpect(status().isCreated());
+    mockMvc
+        .perform(
+            post(ORDERS_PATH + "/" + orderId + "/pay-at-lab-collection/confirm")
+                .header(HttpHeaders.AUTHORIZATION, bearer(customer)))
+        .andExpect(status().isOk());
   }
 
   // --- helpers: dữ liệu ---
