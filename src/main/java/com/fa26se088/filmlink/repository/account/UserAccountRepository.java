@@ -31,6 +31,11 @@ public interface UserAccountRepository extends JpaRepository<UserAccount, Long> 
   @Query("SELECT a FROM UserAccount a WHERE a.email = :email")
   Optional<UserAccount> findByEmailForUpdate(@Param("email") String email);
 
+  /** UC11: nạp và khoá dòng tài khoản khi Admin thay đổi trạng thái hoặc thu hồi quyền. */
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("SELECT a FROM UserAccount a WHERE a.id = :id")
+  Optional<UserAccount> findByIdForUpdate(@Param("id") Long id);
+
   /**
    * UC06 / AccountPurgeUnverifiedJob: đếm số tài khoản {@link UserAccountStatus#PENDING_VERIFICATION}
    * được tạo trước {@code deadline} — dùng để log số bản ghi trước khi xoá (idempotent nếu chạy
