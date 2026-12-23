@@ -17,6 +17,7 @@ import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentInspectionService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentListingService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentQueryService;
+import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Pageable;
@@ -125,5 +126,28 @@ public class SellerConsignmentController {
       @PageableDefault(size = 20) Pageable pageable,
       @AuthenticationPrincipal AuthenticatedAccount seller) {
     return ResponseEntity.ok(PageResponse.from(queryService.listSellerSales(seller, pageable)));
+  }
+
+  @Operation(
+      summary = "Người bán đồng ý đề xuất giảm giá tin đăng (UC48, BR-52)",
+      description =
+          "Chấp nhận đề xuất giảm giá đang chờ của Film Lab và cập nhật giá tin đăng đang ON_SALE.")
+  @PostMapping("/listings/{id}/price-reduction/accept")
+  @PreAuthorize("hasRole('PHOTOGRAPHER')")
+  public ResponseEntity<PriceOfferResponse> acceptPriceReduction(
+      @PathVariable("id") Long listingId, @AuthenticationPrincipal AuthenticatedAccount seller) {
+    return ResponseEntity.ok(listingService.acceptPriceReduction(listingId, seller));
+  }
+
+  @Operation(
+      summary = "Người bán từ chối đề xuất giảm giá tin đăng (UC48, BR-52)",
+      description = "Từ chối đề xuất giảm giá đang chờ và giữ nguyên giá bán hiện tại.")
+  @PostMapping("/listings/{id}/price-reduction/reject")
+  @PreAuthorize("hasRole('PHOTOGRAPHER')")
+  public ResponseEntity<PriceOfferResponse> rejectPriceReduction(
+      @PathVariable("id") Long listingId,
+      @Valid @RequestBody(required = false) RejectPriceOfferRequest request,
+      @AuthenticationPrincipal AuthenticatedAccount seller) {
+    return ResponseEntity.ok(listingService.rejectPriceReduction(listingId, request, seller));
   }
 }

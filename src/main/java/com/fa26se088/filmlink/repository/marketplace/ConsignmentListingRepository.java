@@ -54,4 +54,10 @@ public interface ConsignmentListingRepository extends JpaRepository<ConsignmentL
   Optional<ConsignmentListing> findByIdForUpdate(@Param("id") Long id);
 
   List<ConsignmentListing> findByConsignmentItemIdIn(Collection<Long> consignmentItemIds);
+
+  Page<ConsignmentListing> findByFilmLabIdOrderByCreatedAtDescIdDesc(
+      Long filmLabId, Pageable pageable);
+
+  Page<ConsignmentListing> findByFilmLabIdAndStatusOrderByCreatedAtDescIdDesc(
+      Long filmLabId, ConsignmentListingStatus status, Pageable pageable);
 }

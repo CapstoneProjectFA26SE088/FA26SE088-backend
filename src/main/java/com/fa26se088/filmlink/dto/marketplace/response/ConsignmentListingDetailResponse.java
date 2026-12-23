@@ -24,4 +24,6 @@ public record ConsignmentListingDetailResponse(
     Instant consignmentStartedAt,
     Instant publishedAt,
     Instant expiresAt,
+    String hiddenReason,
+    Integer version,
     ConditionReportResponse conditionReport) {}

@@ -5,8 +5,11 @@ import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
 import com.fa26se088.filmlink.dto.marketplace.request.ConsignmentListingFilter;
 import com.fa26se088.filmlink.dto.marketplace.request.CounterPriceOfferRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.CreatePriceOfferRequest;
+import com.fa26se088.filmlink.dto.marketplace.request.ListingReasonRequest;
+import com.fa26se088.filmlink.dto.marketplace.request.ProposeListingPriceReductionRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.PublishConsignmentListingRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.RejectPriceOfferRequest;
+import com.fa26se088.filmlink.dto.marketplace.request.UpdateConsignmentListingRequest;
 import com.fa26se088.filmlink.dto.marketplace.response.ConditionReportResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentListingDetailResponse;
@@ -969,6 +972,573 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
                         ErrorCode.CONSIGNMENT_ITEM_NOT_FOUND,
                         "Không tìm thấy biên bản kiểm định."));
     return buildDetailResponse(listing, item, report);
+  }
+
+  /** UC48: danh sách tin đăng ký gửi của Lab (mới nhất trước). */
+  @Override
+  @Transactional(readOnly = true)
+  public Page<ConsignmentListingSummaryResponse> listLabListings(
+      ConsignmentListingStatus status, Pageable pageable, AuthenticatedAccount ownerAccount) {
+    FilmLab lab = labAccessService.requireOwnedLab(ownerAccount.id());
+    Page<ConsignmentListing> page =
+        status == null
+            ? listingRepository.findByFilmLabIdOrderByCreatedAtDescIdDesc(lab.getId(), pageable)
+            : listingRepository.findByFilmLabIdAndStatusOrderByCreatedAtDescIdDesc(
+                lab.getId(), status, pageable);
+    return mapListingSummaries(page);
+  }
+
+  /** UC48, BR-52: cập nhật tiêu đề, mô tả và hình thức nhận hàng của tin đăng. */
+  @Override
+  @Transactional
+  public ConsignmentListingDetailResponse updateListing(
+      Long listingId, UpdateConsignmentListingRequest request, AuthenticatedAccount ownerAccount) {
+    if (!Boolean.TRUE.equals(request.isPickupAtLab())
+        && !Boolean.TRUE.equals(request.isDeliveryAvailable())) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR,
+          "Tin đăng ký gửi phải hỗ trợ ít nhất một phương thức nhận thiết bị.");
+    }
+    FilmLab lab = labAccessService.requireOwnedLab(ownerAccount.id());
+    ConsignmentListing listing = requireOwnedListingForUpdate(listingId, lab.getId());
+    requireListingNotLockedOrSold(listing);
+    if (listing.getStatus() == ConsignmentListingStatus.REMOVED
+        || listing.getStatus() == ConsignmentListingStatus.AWAITING_COLLECTION) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_STATUS_CONFLICT,
+          "Tin đăng đã bị gỡ hoặc đang chờ người bán nhận lại nên không thể chỉnh sửa.");
+    }
+    if (!Objects.equals(listing.getVersion(), request.version())) {
+      throw new BusinessException(
+          ErrorCode.LISTING_VERSION_CONFLICT,
+          "Tin đăng đã được thay đổi bởi thao tác khác. Vui lòng tải lại dữ liệu mới nhất.");
+    }
+
+    String trimmedTitle = stripRequired(request.title(), 10, 150, "Tiêu đề tin đăng");
+    String trimmedDescription = stripRequired(request.description(), 50, 3000, "Mô tả tin đăng");
+
+    Map<String, Object> before =
+        Map.of(
+            "title", listing.getTitle(),
+            "pickupAtLab", listing.isPickupAtLab(),
+            "deliveryAvailable", listing.isDeliveryAvailable());
+    listing.setTitle(trimmedTitle);
+    listing.setDescription(trimmedDescription);
+    listing.setPickupAtLab(Boolean.TRUE.equals(request.isPickupAtLab()));
+    listing.setDeliveryAvailable(Boolean.TRUE.equals(request.isDeliveryAvailable()));
+    ConsignmentListing saved = listingRepository.saveAndFlush(listing);
+
+    ConsignmentItem item = requireItemWithBooking(saved.getConsignmentItemId());
+    ConditionReport report = requireConditionReport(item.getId());
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.LISTING_UPDATED,
+            AuditTargetType.CONSIGNMENT_LISTING,
+            saved.getId(),
+            "Cập nhật thông tin tin đăng ký gửi #" + saved.getId(),
+            before,
+            Map.of(
+                "title", saved.getTitle(),
+                "pickupAtLab", saved.isPickupAtLab(),
+                "deliveryAvailable", saved.isDeliveryAvailable(),
+                "version", saved.getVersion())));
+
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            item.getBooking().getSellerAccountId(),
+            NotificationType.MARKETPLACE,
+            "Tin đăng ký gửi đã được cập nhật",
+            "Film Lab vừa cập nhật thông tin tin đăng cho thiết bị " + item.getItemName() + ".",
+            null));
+
+    return buildDetailResponse(saved, item, report);
+  }
+
+  /** UC48, BR-52: Film Lab đề xuất giảm giá cho tin đăng đang mở bán. */
+  @Override
+  @Transactional
+  public PriceOfferResponse proposePriceReduction(
+      Long listingId,
+      ProposeListingPriceReductionRequest request,
+      AuthenticatedAccount ownerAccount) {
+    FilmLab lab = labAccessService.requireOwnedLab(ownerAccount.id());
+    ConsignmentListing listing = requireOwnedListingForUpdate(listingId, lab.getId());
+    requireListingNotLockedOrSold(listing);
+    if (listing.getStatus() != ConsignmentListingStatus.ON_SALE) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_STATUS_CONFLICT,
+          "Chỉ có thể đề xuất giảm giá khi tin đăng đang ở trạng thái ON_SALE.");
+    }
+    if (request.newPriceVnd() == null
+        || request.newPriceVnd() < 1
+        || request.newPriceVnd() >= listing.getPriceVnd()) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR,
+          "Giá đề xuất mới phải lớn hơn 0 và thấp hơn giá đang mở bán hiện tại.");
+    }
+    String trimmedJustification =
+        stripRequired(request.justification(), 20, 1000, "Lý do đề xuất giảm giá");
+
+    ConsignmentItem item = requireItemWithBooking(listing.getConsignmentItemId());
+    List<PriceOffer> pendingReductions =
+        priceOfferRepository.findByConsignmentItemIdAndPurposeAndStatus(
+            item.getId(), PriceOfferPurpose.PRICE_REDUCTION, PriceOfferStatus.PENDING);
+    if (!pendingReductions.isEmpty()) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_STATUS_CONFLICT,
+          "Tin đăng đang có một đề xuất giảm giá chờ người bán phản hồi.");
+    }
+
+    int maxRounds = intParam(SystemParameterKey.PRICE_OFFER_MAX_ROUNDS, MAX_NEGOTIATION_ROUNDS);
+    List<PriceOffer> existingRounds =
+        priceOfferRepository
+            .findByConsignmentItemIdAndPurposeAndOfferedByPartyOrderByRoundNumberDesc(
+                item.getId(), PriceOfferPurpose.PRICE_REDUCTION, PriceOfferParty.LAB);
+    short nextRound =
+        existingRounds.isEmpty()
+            ? (short) 1
+            : (short) (existingRounds.getFirst().getRoundNumber() + 1);
+    if (nextRound > maxRounds) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_OFFER_MAX_ROUNDS_EXCEEDED,
+          "Đã vượt quá số lần đề xuất giảm giá tối đa (" + maxRounds + " vòng).");
+    }
+
+    Instant now = clock.instant();
+    int responseHours =
+        intParam(SystemParameterKey.PRICE_OFFER_RESPONSE_HOURS, DEFAULT_OFFER_RESPONSE_HOURS);
+
+    PriceOffer offer = new PriceOffer();
+    offer.setConsignmentItemId(item.getId());
+    offer.setPurpose(PriceOfferPurpose.PRICE_REDUCTION);
+    offer.setRoundNumber(nextRound);
+    offer.setOfferedByParty(PriceOfferParty.LAB);
+    offer.setOfferedByAccountId(ownerAccount.id());
+    offer.setPriceVnd(request.newPriceVnd());
+    offer.setJustification(trimmedJustification);
+    offer.setStatus(PriceOfferStatus.PENDING);
+    offer.setResponseDueAt(now.plus(Duration.ofHours(responseHours)));
+    PriceOffer savedOffer = priceOfferRepository.save(offer);
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.LISTING_PRICE_REDUCTION_PROPOSED,
+            AuditTargetType.CONSIGNMENT_LISTING,
+            listing.getId(),
+            "Lab đề xuất giảm giá tin đăng #"
+                + listing.getId()
+                + " xuống "
+                + savedOffer.getPriceVnd()
+                + " VND",
+            Map.of("priceVnd", listing.getPriceVnd()),
+            Map.of(
+                "offerId", savedOffer.getId(),
+                "newPriceVnd", savedOffer.getPriceVnd(),
+                "roundNumber", savedOffer.getRoundNumber())));
+
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            item.getBooking().getSellerAccountId(),
+            NotificationType.MARKETPLACE,
+            "Film Lab đề xuất giảm giá cho " + item.getItemName(),
+            "Film Lab đề xuất giảm giá bán xuống "
+                + savedOffer.getPriceVnd()
+                + " VND. Vui lòng xác nhận hoặc từ chối.",
+            null));
+
+    return consignmentMapper.toPriceOfferResponse(savedOffer, item);
+  }
+
+  /** UC48, BR-52: người bán chấp nhận đề xuất giảm giá của Film Lab cho tin đăng. */
+  @Override
+  @Transactional
+  public PriceOfferResponse acceptPriceReduction(
+      Long listingId, AuthenticatedAccount sellerAccount) {
+    ConsignmentListing listing = requireListingForUpdate(listingId);
+    ConsignmentItem item = requireItemWithBooking(listing.getConsignmentItemId());
+    if (!Objects.equals(item.getBooking().getSellerAccountId(), sellerAccount.id())) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_LISTING_NOT_FOUND, "Không tìm thấy tin đăng ký gửi.");
+    }
+    requireListingNotLockedOrSold(listing);
+    if (listing.getStatus() != ConsignmentListingStatus.ON_SALE) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_STATUS_CONFLICT,
+          "Tin đăng không còn ở trạng thái ON_SALE để áp dụng giá mới.");
+    }
+
+    PriceOffer offer =
+        priceOfferRepository
+            .findFirstByConsignmentItemIdAndPurposeAndOfferedByPartyAndStatusOrderByCreatedAtDesc(
+                item.getId(),
+                PriceOfferPurpose.PRICE_REDUCTION,
+                PriceOfferParty.LAB,
+                PriceOfferStatus.PENDING)
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.CONSIGNMENT_STATUS_CONFLICT,
+                        "Tin đăng không có đề xuất giảm giá nào đang chờ xác nhận."));
+
+    Instant now = clock.instant();
+    requireOfferNotExpired(offer, now);
+
+    Long previousPrice = listing.getPriceVnd();
+    offer.setStatus(PriceOfferStatus.ACCEPTED);
+    offer.setRespondedAt(now);
+    PriceOffer savedOffer = priceOfferRepository.save(offer);
+
+    listing.setPriceVnd(savedOffer.getPriceVnd());
+    listingRepository.save(listing);
+    item.setAgreedPriceVnd(savedOffer.getPriceVnd());
+    item.setPriceAgreedAt(now);
+    ConsignmentItem savedItem = itemRepository.save(item);
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.CONSIGNMENT_OFFER_ACCEPTED,
+            AuditTargetType.PRICE_OFFER,
+            savedOffer.getId(),
+            "Người bán đồng ý giảm giá tin đăng #"
+                + listing.getId()
+                + " từ "
+                + previousPrice
+                + " xuống "
+                + savedOffer.getPriceVnd()
+                + " VND",
+            Map.of("priceVnd", previousPrice),
+            Map.of(
+                "priceVnd", savedOffer.getPriceVnd(),
+                "offerStatus", savedOffer.getStatus().name())));
+
+    Long labOwnerId =
+        filmLabService.getLabForOrdering(item.getBooking().getFilmLabId()).ownerAccountId();
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            labOwnerId,
+            NotificationType.MARKETPLACE,
+            "Người bán đồng ý giảm giá cho " + item.getItemName(),
+            "Giá bán tin đăng #"
+                + listing.getId()
+                + " đã được cập nhật thành "
+                + savedOffer.getPriceVnd()
+                + " VND.",
+            null));
+
+    return consignmentMapper.toPriceOfferResponse(savedOffer, savedItem);
+  }
+
+  /** UC48, BR-52: người bán từ chối đề xuất giảm giá, giữ nguyên giá hiện tại. */
+  @Override
+  @Transactional
+  public PriceOfferResponse rejectPriceReduction(
+      Long listingId, RejectPriceOfferRequest request, AuthenticatedAccount sellerAccount) {
+    ConsignmentListing listing = requireListingForUpdate(listingId);
+    ConsignmentItem item = requireItemWithBooking(listing.getConsignmentItemId());
+    if (!Objects.equals(item.getBooking().getSellerAccountId(), sellerAccount.id())) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_LISTING_NOT_FOUND, "Không tìm thấy tin đăng ký gửi.");
+    }
+
+    PriceOffer offer =
+        priceOfferRepository
+            .findFirstByConsignmentItemIdAndPurposeAndOfferedByPartyAndStatusOrderByCreatedAtDesc(
+                item.getId(),
+                PriceOfferPurpose.PRICE_REDUCTION,
+                PriceOfferParty.LAB,
+                PriceOfferStatus.PENDING)
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.CONSIGNMENT_STATUS_CONFLICT,
+                        "Tin đăng không có đề xuất giảm giá nào đang chờ xác nhận."));
+
+    Instant now = clock.instant();
+    requireOfferNotExpired(offer, now);
+
+    offer.setStatus(PriceOfferStatus.REJECTED);
+    offer.setRespondedAt(now);
+    PriceOffer savedOffer = priceOfferRepository.save(offer);
+
+    String reasonText = request != null && request.reason() != null ? request.reason().strip() : "";
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.CONSIGNMENT_OFFER_REJECTED,
+            AuditTargetType.PRICE_OFFER,
+            savedOffer.getId(),
+            reasonText.isEmpty()
+                ? "Người bán từ chối đề xuất giảm giá cho tin đăng #" + listing.getId()
+                : "Người bán từ chối đề xuất giảm giá: " + reasonText,
+            Map.of("offerStatus", PriceOfferStatus.PENDING.name()),
+            Map.of(
+                "offerStatus", savedOffer.getStatus().name(),
+                "priceVnd", listing.getPriceVnd())));
+
+    Long labOwnerId =
+        filmLabService.getLabForOrdering(item.getBooking().getFilmLabId()).ownerAccountId();
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            labOwnerId,
+            NotificationType.MARKETPLACE,
+            "Người bán từ chối giảm giá cho " + item.getItemName(),
+            "Giá bán tin đăng #"
+                + listing.getId()
+                + " vẫn được giữ nguyên ở mức "
+                + listing.getPriceVnd()
+                + " VND.",
+            null));
+
+    return consignmentMapper.toPriceOfferResponse(savedOffer, item);
+  }
+
+  /** UC48: Film Lab tạm ẩn tin đăng đang mở bán và tự thu hồi đề xuất giảm giá đang chờ. */
+  @Override
+  @Transactional
+  public ConsignmentListingDetailResponse hideListing(
+      Long listingId, ListingReasonRequest request, AuthenticatedAccount ownerAccount) {
+    FilmLab lab = labAccessService.requireOwnedLab(ownerAccount.id());
+    ConsignmentListing listing = requireOwnedListingForUpdate(listingId, lab.getId());
+    requireListingNotLockedOrSold(listing);
+    if (listing.getStatus() != ConsignmentListingStatus.ON_SALE
+        && listing.getStatus() != ConsignmentListingStatus.DRAFT) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_STATUS_CONFLICT,
+          "Tin đăng không ở trạng thái cho phép tạm ẩn.");
+    }
+
+    String trimmedReason = stripRequired(request.reason(), 10, 500, "Lý do ẩn tin đăng");
+    ConsignmentListingStatus beforeStatus = listing.getStatus();
+    Instant now = clock.instant();
+
+    listing.setStatus(ConsignmentListingStatus.HIDDEN);
+    listing.setHiddenReason(trimmedReason);
+    ConsignmentListing saved = listingRepository.saveAndFlush(listing);
+
+    withdrawPendingPriceReductions(saved.getConsignmentItemId(), now);
+    ConsignmentItem item = requireItemWithBooking(saved.getConsignmentItemId());
+    ConditionReport report = requireConditionReport(item.getId());
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.LISTING_HIDDEN,
+            AuditTargetType.CONSIGNMENT_LISTING,
+            saved.getId(),
+            trimmedReason,
+            Map.of("status", beforeStatus.name()),
+            Map.of("status", saved.getStatus().name(), "hiddenReason", trimmedReason)));
+
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            item.getBooking().getSellerAccountId(),
+            NotificationType.MARKETPLACE,
+            "Tin đăng ký gửi tạm ẩn",
+            "Film Lab đã tạm ẩn tin đăng cho thiết bị "
+                + item.getItemName()
+                + ". Lý do: "
+                + trimmedReason,
+            null));
+
+    return buildDetailResponse(saved, item, report);
+  }
+
+  /** UC48: Film Lab mở lại tin đăng đang HIDDEN nếu chưa hết hạn và thiết bị chưa chờ hoàn trả. */
+  @Override
+  @Transactional
+  public ConsignmentListingDetailResponse unhideListing(
+      Long listingId, AuthenticatedAccount ownerAccount) {
+    FilmLab lab = labAccessService.requireOwnedLab(ownerAccount.id());
+    ConsignmentListing listing = requireOwnedListingForUpdate(listingId, lab.getId());
+    if (listing.getStatus() != ConsignmentListingStatus.HIDDEN) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_STATUS_CONFLICT,
+          "Chỉ có thể mở bán lại tin đăng đang ở trạng thái HIDDEN.");
+    }
+    Instant now = clock.instant();
+    if (!listing.getExpiresAt().isAfter(now)) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_STATUS_CONFLICT,
+          "Tin đăng đã hết thời hạn ký gửi nên không thể mở bán lại.");
+    }
+    ConsignmentItem item = requireItemWithBooking(listing.getConsignmentItemId());
+    if (item.getStatus() == ConsignmentItemStatus.AWAITING_COLLECTION
+        || item.getStatus() == ConsignmentItemStatus.COLLECTED
+        || item.getStatus() == ConsignmentItemStatus.LOST_OR_DAMAGED
+        || item.getStatus() == ConsignmentItemStatus.CANCELLED) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_STATUS_CONFLICT,
+          "Thiết bị ký gửi không còn đủ điều kiện mở bán lại.");
+    }
+
+    listing.setStatus(ConsignmentListingStatus.ON_SALE);
+    listing.setHiddenReason(null);
+    ConsignmentListing saved = listingRepository.saveAndFlush(listing);
+    ConditionReport report = requireConditionReport(item.getId());
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.LISTING_UPDATED,
+            AuditTargetType.CONSIGNMENT_LISTING,
+            saved.getId(),
+            "Mở bán lại tin đăng ký gửi #" + saved.getId(),
+            Map.of("status", ConsignmentListingStatus.HIDDEN.name()),
+            Map.of("status", saved.getStatus().name())));
+
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            item.getBooking().getSellerAccountId(),
+            NotificationType.MARKETPLACE,
+            "Tin đăng ký gửi đã mở bán lại",
+            "Film Lab đã mở bán lại tin đăng cho thiết bị " + item.getItemName() + ".",
+            null));
+
+    return buildDetailResponse(saved, item, report);
+  }
+
+  /** UC48: Film Lab gỡ tin đăng vĩnh viễn và chuyển thiết bị sang chờ người bán nhận lại. */
+  @Override
+  @Transactional
+  public ConsignmentListingDetailResponse removeListing(
+      Long listingId, ListingReasonRequest request, AuthenticatedAccount ownerAccount) {
+    FilmLab lab = labAccessService.requireOwnedLab(ownerAccount.id());
+    ConsignmentListing listing = requireOwnedListingForUpdate(listingId, lab.getId());
+    requireListingNotLockedOrSold(listing);
+    if (listing.getStatus() == ConsignmentListingStatus.REMOVED
+        || listing.getStatus() == ConsignmentListingStatus.AWAITING_COLLECTION) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_STATUS_CONFLICT, "Tin đăng đã được gỡ trước đó.");
+    }
+
+    String trimmedReason = stripRequired(request.reason(), 10, 500, "Lý do gỡ tin đăng");
+    ConsignmentListingStatus beforeStatus = listing.getStatus();
+    Instant now = clock.instant();
+
+    listing.setStatus(ConsignmentListingStatus.REMOVED);
+    listing.setHiddenReason(trimmedReason);
+    ConsignmentListing saved = listingRepository.saveAndFlush(listing);
+
+    withdrawPendingPriceReductions(saved.getConsignmentItemId(), now);
+
+    ConsignmentItem item = requireItemWithBooking(saved.getConsignmentItemId());
+    int collectionDays =
+        intParam(SystemParameterKey.CONSIGNMENT_COLLECTION_DAYS, COLLECTION_WINDOW_DAYS);
+    item.setStatus(ConsignmentItemStatus.AWAITING_COLLECTION);
+    item.setClosingReason(ConsignmentClosingReason.WITHDRAWN_BY_SELLER);
+    item.setCollectionDueAt(now.plus(Duration.ofDays(collectionDays)));
+    ConsignmentItem savedItem = itemRepository.save(item);
+    ConditionReport report = requireConditionReport(savedItem.getId());
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.LISTING_REMOVED,
+            AuditTargetType.CONSIGNMENT_LISTING,
+            saved.getId(),
+            trimmedReason,
+            Map.of("status", beforeStatus.name()),
+            Map.of(
+                "status", saved.getStatus().name(),
+                "itemStatus", savedItem.getStatus().name(),
+                "hiddenReason", trimmedReason)));
+
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            savedItem.getBooking().getSellerAccountId(),
+            NotificationType.MARKETPLACE,
+            "Tin đăng ký gửi đã bị gỡ",
+            "Film Lab đã gỡ tin đăng cho thiết bị "
+                + savedItem.getItemName()
+                + ". Vui lòng tới Lab nhận lại thiết bị trong vòng "
+                + collectionDays
+                + " ngày.",
+            null));
+
+    return buildDetailResponse(saved, savedItem, report);
+  }
+
+  private Page<ConsignmentListingSummaryResponse> mapListingSummaries(
+      Page<ConsignmentListing> page) {
+    if (page.isEmpty()) {
+      return page.map(l -> null);
+    }
+    List<ConsignmentListing> listings = page.getContent();
+    Set<Long> itemIds =
+        listings.stream().map(ConsignmentListing::getConsignmentItemId).collect(Collectors.toSet());
+    Set<Long> labIds =
+        listings.stream().map(ConsignmentListing::getFilmLabId).collect(Collectors.toSet());
+
+    Map<Long, ConsignmentItem> itemsById =
+        itemRepository.findByIdInWithBooking(itemIds).stream()
+            .collect(Collectors.toMap(ConsignmentItem::getId, Function.identity()));
+    Map<Long, ConditionReport> reportsByItemId =
+        reportRepository.findByConsignmentItemIdIn(itemIds).stream()
+            .collect(Collectors.toMap(ConditionReport::getConsignmentItemId, Function.identity()));
+    Map<Long, FilmLabBriefResponse> labsById =
+        filmLabService.getLabBriefs(labIds).stream()
+            .collect(Collectors.toMap(FilmLabBriefResponse::id, Function.identity()));
+    Map<Long, String> firstPhotoByItem =
+        itemPhotoRepository.findByConsignmentItemIdInOrderByDisplayOrderAsc(itemIds).stream()
+            .filter(p -> p.getSource() == ConsignmentPhotoSource.INSPECTION)
+            .collect(
+                Collectors.toMap(
+                    ConsignmentItemPhoto::getConsignmentItemId,
+                    ConsignmentItemPhoto::getBlobKey,
+                    (first, second) -> first));
+
+    return page.map(
+        listing ->
+            consignmentMapper.toListingSummary(
+                listing,
+                itemsById.get(listing.getConsignmentItemId()),
+                reportsByItemId.get(listing.getConsignmentItemId()),
+                labsById.get(listing.getFilmLabId()),
+                firstPhotoByItem.get(listing.getConsignmentItemId())));
+  }
+
+  private ConsignmentListing requireListingForUpdate(Long listingId) {
+    return listingRepository
+        .findByIdForUpdate(listingId)
+        .orElseThrow(
+            () ->
+                new BusinessException(
+                    ErrorCode.CONSIGNMENT_LISTING_NOT_FOUND, "Không tìm thấy tin đăng ký gửi."));
+  }
+
+  private ConsignmentListing requireOwnedListingForUpdate(Long listingId, Long filmLabId) {
+    ConsignmentListing listing = requireListingForUpdate(listingId);
+    if (!Objects.equals(listing.getFilmLabId(), filmLabId)) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_LISTING_NOT_FOUND, "Không tìm thấy tin đăng ký gửi.");
+    }
+    return listing;
+  }
+
+  private static void requireListingNotLockedOrSold(ConsignmentListing listing) {
+    if (listing.getStatus() == ConsignmentListingStatus.LOCKED
+        || listing.getStatus() == ConsignmentListingStatus.SOLD) {
+      throw new BusinessException(
+          ErrorCode.LISTING_LOCKED,
+          "Tin đăng đang trong giao dịch mua hoặc đã bán nên không thể chỉnh sửa hoặc gỡ bỏ.");
+    }
+  }
+
+  private void withdrawPendingPriceReductions(Long consignmentItemId, Instant now) {
+    List<PriceOffer> pending =
+        priceOfferRepository.findByConsignmentItemIdAndPurposeAndStatus(
+            consignmentItemId, PriceOfferPurpose.PRICE_REDUCTION, PriceOfferStatus.PENDING);
+    for (PriceOffer offer : pending) {
+      offer.setStatus(PriceOfferStatus.WITHDRAWN);
+      offer.setRespondedAt(now);
+      priceOfferRepository.save(offer);
+    }
+  }
+
+  private ConditionReport requireConditionReport(Long itemId) {
+    return reportRepository
+        .findByConsignmentItemId(itemId)
+        .orElseThrow(
+            () ->
+                new BusinessException(
+                    ErrorCode.CONSIGNMENT_ITEM_NOT_FOUND, "Không tìm thấy biên bản kiểm định."));
   }
 
   private ConsignmentListingDetailResponse buildDetailResponse(

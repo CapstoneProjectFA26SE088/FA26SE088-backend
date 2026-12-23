@@ -174,7 +174,9 @@ public class ConsignmentMapper {
         listing.getStatus(),
         signedUrl(firstPhotoBlobKey),
         listing.getPublishedAt(),
-        listing.getExpiresAt());
+        listing.getExpiresAt(),
+        listing.getHiddenReason(),
+        listing.getVersion());
   }
 
   /** Ánh xạ chi tiết tin đăng kèm biên bản kiểm định công khai. */
@@ -207,6 +209,8 @@ public class ConsignmentMapper {
         listing.getConsignmentStartedAt(),
         listing.getPublishedAt(),
         listing.getExpiresAt(),
+        listing.getHiddenReason(),
+        listing.getVersion(),
         conditionReport);
   }
 
