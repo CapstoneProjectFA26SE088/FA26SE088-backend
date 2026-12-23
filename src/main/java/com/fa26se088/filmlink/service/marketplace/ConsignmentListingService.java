@@ -1,5 +1,6 @@
 package com.fa26se088.filmlink.service.marketplace;
 
+import com.fa26se088.filmlink.dto.marketplace.request.ConsignmentExpiryChoiceRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.ConsignmentListingFilter;
 import com.fa26se088.filmlink.dto.marketplace.request.CounterPriceOfferRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.CreatePriceOfferRequest;
@@ -102,4 +103,14 @@ public interface ConsignmentListingService {
   /** UC48: Film Lab gỡ tin đăng vĩnh viễn và chuyển thiết bị sang AWAITING_COLLECTION. */
   ConsignmentListingDetailResponse removeListing(
       Long listingId, ListingReasonRequest request, AuthenticatedAccount ownerAccount);
+
+  /**
+   * UC65, BR-53: xử lý nhắc ngày 45, mở cửa sổ lựa chọn 7 ngày khi đến hạn ngày 60 và tự ẩn tin
+   * đăng quá hạn phản hồi. Trả về tổng số lượt xử lý.
+   */
+  int processConsignmentExpiries();
+
+  /** UC65, BR-53: người bán chọn phương án xử lý khi tin đăng đến hạn (EXTEND/REDUCE_PRICE/TAKE_BACK). */
+  ConsignmentListingDetailResponse submitExpiryChoice(
+      Long listingId, ConsignmentExpiryChoiceRequest request, AuthenticatedAccount sellerAccount);
 }

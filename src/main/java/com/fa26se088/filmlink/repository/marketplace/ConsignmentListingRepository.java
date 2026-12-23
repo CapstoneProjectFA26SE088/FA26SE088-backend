@@ -5,6 +5,7 @@ import com.fa26se088.filmlink.entity.marketplace.enums.ConditionGrade;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentItemType;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentListingStatus;
 import jakarta.persistence.LockModeType;
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -60,4 +61,44 @@ public interface ConsignmentListingRepository extends JpaRepository<ConsignmentL
 
   Page<ConsignmentListing> findByFilmLabIdAndStatusOrderByCreatedAtDescIdDesc(
       Long filmLabId, ConsignmentListingStatus status, Pageable pageable);
+
+  /** UC65: tin đăng ON_SALE sắp hết hạn chưa gửi nhắc ngày 45. */
+  @Query(
+      """
+      SELECT l.id FROM ConsignmentListing l
+      WHERE l.status = :status
+        AND l.reminderSentAt IS NULL
+        AND l.expiresAt > :now
+        AND l.expiresAt <= :reminderThreshold
+      ORDER BY l.id
+      """)
+  List<Long> findIdsNeedingExpiryReminder(
+      @Param("status") ConsignmentListingStatus status,
+      @Param("now") Instant now,
+      @Param("reminderThreshold") Instant reminderThreshold);
+
+  /** UC65: tin đăng ON_SALE đã chạm ngày hết hạn và chưa mở cửa sổ 7 ngày lựa chọn. */
+  @Query(
+      """
+      SELECT l.id FROM ConsignmentListing l
+      WHERE l.status = :status
+        AND l.expiryResponseDueAt IS NULL
+        AND l.expiresAt <= :now
+      ORDER BY l.id
+      """)
+  List<Long> findIdsNeedingExpiryWindow(
+      @Param("status") ConsignmentListingStatus status, @Param("now") Instant now);
+
+  /** UC65: tin đăng ON_SALE đã quá hạn 7 ngày phản hồi mà người bán chưa chọn phương án. */
+  @Query(
+      """
+      SELECT l.id FROM ConsignmentListing l
+      WHERE l.status = :status
+        AND l.expiryResponseDueAt IS NOT NULL
+        AND l.expiryChoice IS NULL
+        AND l.expiryResponseDueAt < :now
+      ORDER BY l.id
+      """)
+  List<Long> findIdsPastExpiryResponseWindow(
+      @Param("status") ConsignmentListingStatus status, @Param("now") Instant now);
 }
