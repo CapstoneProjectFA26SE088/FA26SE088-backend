@@ -3,6 +3,7 @@ package com.fa26se088.filmlink.service.order.impl;
 import com.fa26se088.filmlink.client.storage.StorageClient;
 import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
 import com.fa26se088.filmlink.dto.common.PageResponse;
+import com.fa26se088.filmlink.dto.delivery.response.ShipmentResponse;
 import com.fa26se088.filmlink.dto.common.profile.ProfileSource;
 import com.fa26se088.filmlink.dto.common.profile.ProfileValidator;
 import com.fa26se088.filmlink.dto.common.profile.ScanPrintProfile;
@@ -71,6 +72,7 @@ import com.fa26se088.filmlink.repository.order.ProcessingStageRecordRepository;
 import com.fa26se088.filmlink.repository.order.ServiceOrderRepository;
 import com.fa26se088.filmlink.service.archive.ArchiveService;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
+import com.fa26se088.filmlink.service.delivery.ShipmentService;
 import com.fa26se088.filmlink.service.delivery.FilmHandoverService;
 import com.fa26se088.filmlink.service.lab.FilmLabService;
 import com.fa26se088.filmlink.service.machine.CapacitySchedulingService;
@@ -237,6 +239,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
   private final PaymentService paymentService;
   private final OrderPayAtLabPaymentService orderPayAtLabPaymentService;
   private final OrderComplaintStatusReader orderComplaintStatusReader;
+  private final ShipmentService shipmentService;
   private final CapacitySchedulingService capacitySchedulingService;
   private final OrderPrintLineRepository orderPrintLineRepository;
   private final PrintSizeService printSizeService;
@@ -712,11 +715,8 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     return availability.commitmentAt();
   }
 
-  /** Giai đoạn này chỉ SELF_DROP_OFF / PICKUP, ONLINE / PAY_AT_LAB (SPEC-01 T-04). */
+  /** Thanh toán COD chưa được hỗ trợ; PARCEL_SHIPPING và PICKUP đã được hỗ trợ (UC21). */
   private static void validateUnsupportedOptions(CreateServiceOrderRequest request) {
-    if (request.filmHandoverMethod() == FilmHandoverMethod.PARCEL_SHIPPING) {
-      throw notSupported("filmHandoverMethod", "Gửi phim liên tỉnh chưa được hỗ trợ.");
-    }
     if (request.paymentMethod() == PaymentMethod.COD) {
       String message =
           request.filmHandoverMethod() == FilmHandoverMethod.SELF_DROP_OFF
@@ -727,17 +727,17 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
   }
 
   /**
-   * UC20: PICKUP bắt buộc địa chỉ, quận, tỉnh, số điện thoại, khung giờ lấy ({@code
-   * ck_service_orders_customer_address}); có khung giờ thì {@code end > start} ({@code
+   * UC20, UC21: PICKUP và PARCEL_SHIPPING bắt buộc địa chỉ, quận, tỉnh, số điện thoại, khung giờ
+   * lấy ({@code ck_service_orders_customer_address}); có khung giờ thì {@code end > start} ({@code
    * ck_service_orders_pickup_window}) và chưa qua. Lỗi định dạng / thiếu trường → 400.
    */
   private static void validateHandoverDetails(
       CreateServiceOrderRequest request, Instant now) {
-    if (request.filmHandoverMethod() != FilmHandoverMethod.PICKUP) {
+    if (request.filmHandoverMethod() == FilmHandoverMethod.SELF_DROP_OFF) {
       return;
     }
     List<FieldViolation> violations = new ArrayList<>();
-    String required = "Bắt buộc khi chọn lấy phim tận nơi (PICKUP).";
+    String required = "Bắt buộc khi chọn giao nhận qua đơn vị vận chuyển.";
     if (blankToNull(request.customerAddressLine()) == null) {
       violations.add(new FieldViolation("customerAddressLine", required));
     }
@@ -1229,7 +1229,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     if (terms.filmReturnRequired()) {
       capacitySchedulingService.release(order.getId());
     }
-    // TODO(P-09): đơn PICKUP ở AWAITING_FILM — huỷ shipment lấy phim nếu đã tạo (hiện chưa tạo)
+    shipmentService.cancelForOrder(order.getId(), reason);
 
     Map<String, Object> auditAfter = new LinkedHashMap<>();
     auditAfter.put("status", order.getStatus().name());
@@ -1377,9 +1377,7 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
 
     long refundVnd = refundOnCancel(order.getId(), cancellationReason, 0L);
     capacitySchedulingService.release(order.getId());
-    // TODO(T-SHIPMENT): gọi ShipmentService.cancelShipmentsForOrder(orderId, lý do) khi Phát merge P-16
-    // B1-04: phim đã ở lab thì trả phim theo filmReturnPending (CancelledOrderFilmReturn), lab ghi
-    // nhận qua UC27 film-return. TODO(T-SHIPMENT): gửi phim về bằng vận chuyển.
+    shipmentService.cancelForOrder(order.getId(), cancellationReason);
 
     Map<String, Object> auditAfter = new LinkedHashMap<>();
     auditAfter.put("status", order.getStatus().name());
@@ -2230,6 +2228,19 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
       long feeVnd,
       long refundVnd,
       boolean filmReturnRequired) {}
+
+  /** UC21: danh sách vận đơn của đơn dịch vụ thuộc Photographer. */
+  @Override
+  @Transactional(readOnly = true)
+  public List<ShipmentResponse> getMyOrderShipments(Long photographerAccountId, Long orderId) {
+    serviceOrderRepository
+        .findByIdAndPhotographerAccountId(orderId, photographerAccountId)
+        .orElseThrow(
+            () ->
+                new BusinessException(
+                    ErrorCode.ORDER_NOT_FOUND, "Không tìm thấy đơn dịch vụ."));
+    return shipmentService.getShipmentsForOrder(orderId);
+  }
 
   private record ActiveMasterdata(
       Set<Long> serviceTypeIds,

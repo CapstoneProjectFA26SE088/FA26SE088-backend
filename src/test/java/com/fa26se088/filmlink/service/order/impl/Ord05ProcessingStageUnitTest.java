@@ -65,6 +65,7 @@ import com.fa26se088.filmlink.repository.order.ServiceOrderRepository;
 import com.fa26se088.filmlink.service.account.UserAccountService;
 import com.fa26se088.filmlink.service.archive.ArchiveService;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
+import com.fa26se088.filmlink.service.delivery.ShipmentService;
 import com.fa26se088.filmlink.service.delivery.FilmHandoverService;
 import com.fa26se088.filmlink.service.lab.FilmLabService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
@@ -137,6 +138,7 @@ class Ord05ProcessingStageUnitTest {
   @Mock private PaymentService paymentService;
   @Mock private OrderPayAtLabPaymentService orderPayAtLabPaymentService;
   @Mock private OrderComplaintStatusReader orderComplaintStatusReader;
+  @Mock private ShipmentService shipmentService;
   @Mock private CommissionService commissionService;
   @Mock private OrderPrintLineRepository orderPrintLineRepository;
   @Mock private PrintSizeService printSizeService;
@@ -172,6 +174,7 @@ class Ord05ProcessingStageUnitTest {
             storageClient,
             paymentService,
             orderPayAtLabPaymentService,
+            shipmentService,
             orderPrintLineRepository,
             printSizeService,
             serviceOrderService,
@@ -206,6 +209,7 @@ class Ord05ProcessingStageUnitTest {
             paymentService,
             orderPayAtLabPaymentService,
             orderComplaintStatusReader,
+            shipmentService,
             capacitySchedulingService,
             orderPrintLineRepository,
             printSizeService,

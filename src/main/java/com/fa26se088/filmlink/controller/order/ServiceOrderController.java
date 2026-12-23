@@ -1,6 +1,7 @@
 package com.fa26se088.filmlink.controller.order;
 
 import com.fa26se088.filmlink.dto.common.PageResponse;
+import com.fa26se088.filmlink.dto.delivery.response.ShipmentResponse;
 import com.fa26se088.filmlink.dto.order.request.AnswerScheduleChangeRequest;
 import com.fa26se088.filmlink.dto.order.request.CancelServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.request.CreateServiceOrderRequest;
@@ -149,6 +150,15 @@ public class ServiceOrderController {
   public PhotographerOrderProgressResponse getMyOrderProgress(
       @AuthenticationPrincipal AuthenticatedAccount account, @PathVariable Long id) {
     return photographerOrderProgressService.getProgress(account.id(), id);
+  }
+
+  @GetMapping("/{id}/shipments")
+  @Operation(
+      summary = "Danh sách vận đơn giao nhận của đơn dịch vụ (UC21, UC27)",
+      description = "Đơn không tồn tại hoặc của người khác -> 404 ORDER_NOT_FOUND.")
+  public java.util.List<ShipmentResponse> getMyOrderShipments(
+      @AuthenticationPrincipal AuthenticatedAccount account, @PathVariable Long id) {
+    return serviceOrderService.getMyOrderShipments(account.id(), id);
   }
 
   @PostMapping("/quote")

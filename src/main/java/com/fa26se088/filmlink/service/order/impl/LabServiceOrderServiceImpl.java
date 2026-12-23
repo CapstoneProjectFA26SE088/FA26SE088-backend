@@ -11,6 +11,9 @@ import com.fa26se088.filmlink.dto.archive.response.RollScanStatusResponse;
 import com.fa26se088.filmlink.dto.archive.response.ScanFileResponse;
 import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
 import com.fa26se088.filmlink.dto.common.PageResponse;
+import com.fa26se088.filmlink.dto.delivery.ContactAddress;
+import com.fa26se088.filmlink.dto.delivery.request.CreateOrderShipmentCommand;
+import com.fa26se088.filmlink.dto.delivery.response.ShipmentResponse;
 import com.fa26se088.filmlink.dto.delivery.request.RecordFilmHandoverRequest;
 import com.fa26se088.filmlink.dto.delivery.response.FilmHandoverResponse;
 import com.fa26se088.filmlink.dto.machine.CapacityProposal;
@@ -38,7 +41,11 @@ import com.fa26se088.filmlink.dto.payment.response.OrderPaymentSummaryResponse;
 import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
 import com.fa26se088.filmlink.entity.audit.enums.AuditTargetType;
 import com.fa26se088.filmlink.entity.delivery.enums.HandoverPoint;
+import com.fa26se088.filmlink.entity.delivery.enums.ShipmentDirection;
+import com.fa26se088.filmlink.entity.delivery.enums.ShipmentFeePayer;
+import com.fa26se088.filmlink.entity.delivery.enums.ShippingType;
 import com.fa26se088.filmlink.entity.lab.FilmLab;
+import com.fa26se088.filmlink.entity.order.enums.FilmReturnMethod;
 import com.fa26se088.filmlink.entity.machine.enums.MachineType;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.entity.order.FilmRoll;
@@ -66,6 +73,7 @@ import com.fa26se088.filmlink.repository.order.ServiceOrderRepository;
 import com.fa26se088.filmlink.service.account.UserAccountService;
 import com.fa26se088.filmlink.service.archive.ArchiveService;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
+import com.fa26se088.filmlink.service.delivery.ShipmentService;
 import com.fa26se088.filmlink.service.delivery.FilmHandoverService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.machine.CapacitySchedulingService;
@@ -162,6 +170,7 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
   private final StorageClient storageClient;
   private final PaymentService paymentService;
   private final OrderPayAtLabPaymentService orderPayAtLabPaymentService;
+  private final ShipmentService shipmentService;
   private final OrderPrintLineRepository orderPrintLineRepository;
   private final PrintSizeService printSizeService;
   private final ServiceOrderService serviceOrderService;
@@ -1884,6 +1893,25 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
       requireHandoverPhotoCount(photoList);
     }
 
+    FilmReturnMethod returnMethod =
+        request.returnMethod() != null ? request.returnMethod() : FilmReturnMethod.PICKUP_AT_LAB;
+    ContactAddress returnReceiver = null;
+    if (!keepNegatives && returnMethod == FilmReturnMethod.SHIPMENT) {
+      String addr = firstNonBlank(request.returnAddressLine(), order.getCustomerAddressLine());
+      String dist = firstNonBlank(request.returnDistrict(), order.getCustomerDistrict());
+      String prov = firstNonBlank(request.returnProvince(), order.getCustomerProvince());
+      String phone = firstNonBlank(request.returnPhone(), order.getCustomerPhone());
+      if (addr == null || dist == null || prov == null || phone == null) {
+        throw new BusinessException(
+            ErrorCode.VALIDATION_ERROR,
+            "Cần cung cấp đầy đủ địa chỉ, quận/huyện, tỉnh/thành và số điện thoại nhận lại phim khi"
+                + " chọn gửi vận chuyển (SHIPMENT).");
+      }
+      returnReceiver =
+          new ContactAddress(
+              "Photographer #" + order.getPhotographerAccountId(), phone, addr, null, dist, prov);
+    }
+
     long receivedCount = countReceivedRolls(order.getId());
     order.setDeliveredAt(clock.instant());
     order.setKeepNegativesAtLab(keepNegatives);
@@ -1897,12 +1925,42 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     }
 
     if (!keepNegatives) {
+      Long createdShipmentId = null;
+      if (returnMethod == FilmReturnMethod.SHIPMENT && returnReceiver != null) {
+        ContactAddress labSender =
+            new ContactAddress(
+                lab.getLabName(),
+                lab.getContactPhone(),
+                lab.getAddressLine(),
+                null,
+                lab.getDistrict(),
+                lab.getProvince());
+        ShipmentResponse createdShipment =
+            shipmentService.createOrderShipment(
+                new CreateOrderShipmentCommand(
+                    order.getId(),
+                    order.getOrderCode(),
+                    lab.getId(),
+                    order.getPhotographerAccountId(),
+                    ownerAccountId,
+                    ShipmentDirection.RETURN_TO_PHOTOGRAPHER,
+                    ShippingType.PARCEL_SHIPPING,
+                    labSender,
+                    returnReceiver,
+                    order.getFinalTotalVnd() != null
+                        ? order.getFinalTotalVnd()
+                        : order.getEstimatedTotalVnd(),
+                    ShipmentFeePayer.PHOTOGRAPHER));
+        createdShipmentId = createdShipment.id();
+      }
       // BR-25: upload ảnh và ghi bàn giao sau khi mọi rule đã qua; rollback thì file bị xoá.
       filmHandoverService.record(
           new RecordFilmHandoverRequest(
               order.getId(),
-              null,
-              HandoverPoint.COLLECTED_AT_LAB,
+              createdShipmentId,
+              returnMethod == FilmReturnMethod.SHIPMENT
+                  ? HandoverPoint.HANDED_BACK_TO_PARTNER
+                  : HandoverPoint.COLLECTED_AT_LAB,
               (int) receivedCount,
               request.note(),
               ownerAccountId,
@@ -1913,6 +1971,7 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
     Map<String, Object> auditAfter = new LinkedHashMap<>();
     auditAfter.put("status", order.getStatus().name());
     auditAfter.put("keepNegativesAtLab", keepNegatives);
+    auditAfter.put("returnMethod", returnMethod.name());
     auditLogService.recordSuccess(
         new AuditEntry(
             AuditAction.ORDER_FILM_RETURNED,
@@ -2078,6 +2137,24 @@ public class LabServiceOrderServiceImpl implements LabServiceOrderService {
             title,
             body.toString(),
             null));
+  }
+
+  /** UC21: danh sách vận đơn của đơn dịch vụ thuộc Film Lab. */
+  @Override
+  @Transactional(readOnly = true)
+  public List<ShipmentResponse> getLabOrderShipments(Long ownerAccountId, Long orderId) {
+    FilmLab lab = labAccessService.requireOwnedLab(ownerAccountId);
+    serviceOrderRepository
+        .findByIdAndFilmLabId(orderId, lab.getId())
+        .orElseThrow(LabServiceOrderServiceImpl::orderNotFound);
+    return shipmentService.getShipmentsForOrder(orderId);
+  }
+
+  private static String firstNonBlank(String primary, String fallback) {
+    if (primary != null && !primary.isBlank()) {
+      return primary.trim();
+    }
+    return fallback != null && !fallback.isBlank() ? fallback.trim() : null;
   }
 
   static BusinessException orderNotFound() {

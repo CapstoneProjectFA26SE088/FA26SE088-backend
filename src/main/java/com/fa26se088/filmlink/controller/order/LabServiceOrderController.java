@@ -3,6 +3,7 @@ package com.fa26se088.filmlink.controller.order;
 import com.fa26se088.filmlink.dto.archive.request.SetFullResolutionLinkRequest;
 import com.fa26se088.filmlink.dto.archive.response.ScanFileResponse;
 import com.fa26se088.filmlink.dto.common.PageResponse;
+import com.fa26se088.filmlink.dto.delivery.response.ShipmentResponse;
 import com.fa26se088.filmlink.dto.order.request.ConfirmFilmReceiptRequest;
 import com.fa26se088.filmlink.dto.order.request.ConfirmScheduleRequest;
 import com.fa26se088.filmlink.dto.order.request.RecordFilmReturnRequest;
@@ -203,6 +204,15 @@ public class LabServiceOrderController {
       @PathVariable Long id,
       @Valid @RequestBody RecordProcessingStageRequest request) {
     return labServiceOrderService.recordStage(account.id(), id, request);
+  }
+
+  @GetMapping("/{id}/shipments")
+  @Operation(
+      summary = "Danh sách vận đơn giao nhận của đơn thuộc Film Lab (UC21, UC27)",
+      description = "Đơn không tồn tại hoặc thuộc lab khác -> 404 ORDER_NOT_FOUND.")
+  public List<ShipmentResponse> getLabOrderShipments(
+      @AuthenticationPrincipal AuthenticatedAccount account, @PathVariable Long id) {
+    return labServiceOrderService.getLabOrderShipments(account.id(), id);
   }
 
   @PostMapping(
