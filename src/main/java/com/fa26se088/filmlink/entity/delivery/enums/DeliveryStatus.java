@@ -10,7 +10,8 @@ public enum DeliveryStatus {
     RETURNING(5),        // đang hoàn hàng
     RETURNED(6),         // đã hoàn xong      (kết thúc)
     DELIVERED(6),        // giao thành công   (kết thúc)
-    CANCELLED(7);        // đã hủy            (kết thúc)
+    CANCELLED(7),        // đã hủy            (kết thúc)
+    LOST(7);             // thất lạc hàng     (kết thúc)
 
 
     /** Thứ tự "tiến" của trạng thái, dùng để chặn event đến sai thứ tự. */
@@ -21,7 +22,7 @@ public enum DeliveryStatus {
     }
 
     public boolean isTerminal() {
-        return this == DELIVERED || this == RETURNED || this == CANCELLED;
+        return this == DELIVERED || this == RETURNED || this == CANCELLED || this == LOST;
     }
 
     /** Chỉ cho phép đi tiến (hoặc giữ nguyên); đã kết thúc thì không đổi nữa. */
