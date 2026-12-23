@@ -35,4 +35,11 @@ public interface CommissionService {
    * âm gắn {@code complaint_id} cho kỳ đối soát tiếp theo. Idempotent.
    */
   void waiveOrderCommissionForComplaint(Long serviceOrderId, Long complaintId, String reason);
+
+  /**
+   * UC66, BR-56: miễn hoa hồng giao dịch ký gửi khi trả hàng được chấp nhận. Nếu đang {@code
+   * OPEN}/{@code DEFERRED} thì đưa về 0 kèm {@code waiver_reason}; nếu đã chốt kỳ và có {@code
+   * complaintId} thì tạo dòng {@code ADJUSTMENT} âm. Idempotent.
+   */
+  void waiveSaleCommissionForReturn(Long consignmentSaleId, Long complaintId, String reason);
 }

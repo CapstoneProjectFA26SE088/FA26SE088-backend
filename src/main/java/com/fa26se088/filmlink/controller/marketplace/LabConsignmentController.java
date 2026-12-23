@@ -8,6 +8,7 @@ import com.fa26se088.filmlink.dto.marketplace.request.ProposeListingPriceReducti
 import com.fa26se088.filmlink.dto.marketplace.request.PublishConsignmentListingRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.RecordConditionReportRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.RecordConsignmentHandoverRequest;
+import com.fa26se088.filmlink.dto.marketplace.request.RejectConsignmentReturnRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.RejectPriceOfferRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.UpdateConsignmentListingRequest;
 import com.fa26se088.filmlink.dto.marketplace.response.ConditionReportResponse;
@@ -17,6 +18,7 @@ import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemOverviewRe
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentListingDetailResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentListingSummaryResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentReturnRequestResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentSaleResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.LabBookingSummaryResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.LabSaleSummaryResponse;
@@ -24,12 +26,14 @@ import com.fa26se088.filmlink.dto.marketplace.response.PriceOfferResponse;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentBookingStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentItemStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentListingStatus;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentReturnRequestStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentSaleStatus;
 import io.swagger.v3.oas.annotations.Operation;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentInspectionService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentListingService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentQueryService;
+import com.fa26se088.filmlink.service.marketplace.ConsignmentReturnService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentSaleService;
 import jakarta.validation.Valid;
 import java.time.Clock;
@@ -68,6 +72,7 @@ public class LabConsignmentController {
 
   private final ConsignmentSaleService saleService;
   private final ConsignmentQueryService queryService;
+  private final ConsignmentReturnService returnService;
   private final Clock clock;
 
   /** Check-in lịch hẹn khi người bán mang thiết bị tới quầy Lab. */
@@ -297,5 +302,56 @@ public class LabConsignmentController {
       @Valid @RequestBody ListingReasonRequest request,
       @AuthenticationPrincipal AuthenticatedAccount owner) {
     return ResponseEntity.ok(listingService.removeListing(listingId, request, owner));
+  }
+
+  @Operation(
+      summary = "Danh sách yêu cầu trả hàng ký gửi của Film Lab (UC66)",
+      description = "Lọc theo trạng thái (tuỳ chọn), phân trang mới nhất trước.")
+  @GetMapping("/return-requests")
+  @PreAuthorize("hasRole('FILM_LAB_OWNER')")
+  public ResponseEntity<PageResponse<ConsignmentReturnRequestResponse>> listReturnRequests(
+      @RequestParam(value = "status", required = false) ConsignmentReturnRequestStatus status,
+      @PageableDefault(size = 20) Pageable pageable,
+      @AuthenticationPrincipal AuthenticatedAccount owner) {
+    return ResponseEntity.ok(
+        PageResponse.from(returnService.listLabReturnRequests(status, pageable, owner)));
+  }
+
+  @Operation(
+      summary = "Film Lab chấp nhận yêu cầu trả hàng ký gửi (UC66, BR-56)",
+      description =
+          "Chuyển trạng thái sang ACCEPTED, tạo hoàn tiền cho người mua, miễn phí ký gửi của Lab"
+              + " và huỷ khoản giải ngân chưa chi trả.")
+  @PostMapping("/return-requests/{id}/accept")
+  @PreAuthorize("hasRole('FILM_LAB_OWNER')")
+  public ResponseEntity<ConsignmentReturnRequestResponse> acceptReturnRequest(
+      @PathVariable("id") Long returnRequestId,
+      @AuthenticationPrincipal AuthenticatedAccount owner) {
+    return ResponseEntity.ok(returnService.acceptReturnRequest(returnRequestId, owner));
+  }
+
+  @Operation(
+      summary = "Film Lab từ chối yêu cầu trả hàng ký gửi và chuyển Admin phân xử (UC66, BR-47)",
+      description = "Chuyển trạng thái sang ESCALATED và tự động tạo khiếu nại ITEM_CONDITION.")
+  @PostMapping("/return-requests/{id}/reject")
+  @PreAuthorize("hasRole('FILM_LAB_OWNER')")
+  public ResponseEntity<ConsignmentReturnRequestResponse> rejectReturnRequest(
+      @PathVariable("id") Long returnRequestId,
+      @Valid @RequestBody RejectConsignmentReturnRequest request,
+      @AuthenticationPrincipal AuthenticatedAccount owner) {
+    return ResponseEntity.ok(returnService.rejectReturnRequest(returnRequestId, request, owner));
+  }
+
+  @Operation(
+      summary = "Film Lab xác nhận đã nhận lại thiết bị trả hàng (UC66)",
+      description =
+          "Chuyển yêu cầu trả hàng từ ACCEPTED sang COMPLETED và chuyển thiết bị sang"
+              + " AWAITING_COLLECTION để người bán tới nhận lại.")
+  @PostMapping("/return-requests/{id}/complete")
+  @PreAuthorize("hasRole('FILM_LAB_OWNER')")
+  public ResponseEntity<ConsignmentReturnRequestResponse> completeReturnRequest(
+      @PathVariable("id") Long returnRequestId,
+      @AuthenticationPrincipal AuthenticatedAccount owner) {
+    return ResponseEntity.ok(returnService.completeReturnRequest(returnRequestId, owner));
   }
 }

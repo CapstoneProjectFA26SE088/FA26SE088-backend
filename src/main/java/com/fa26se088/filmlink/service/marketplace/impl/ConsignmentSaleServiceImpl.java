@@ -26,6 +26,7 @@ import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentHandoverMethod
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentItemStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentListingStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentPaymentMethod;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentReturnRequestStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentSaleCancellationReason;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentSaleStatus;
 import com.fa26se088.filmlink.entity.masterdata.enums.SystemParameterKey;
@@ -39,6 +40,7 @@ import com.fa26se088.filmlink.repository.marketplace.ConsignmentHandoverReposito
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentItemRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentLabSettingsRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentListingRepository;
+import com.fa26se088.filmlink.repository.marketplace.ConsignmentReturnRequestRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentSaleRepository;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
@@ -64,8 +66,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
@@ -76,7 +78,6 @@ import org.springframework.web.multipart.MultipartFile;
 /** Thực thi mua thiết bị ký gửi, bàn giao bằng chứng và phân chia doanh thu (F-22, UC62–UC64). */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
 
   private static final BigDecimal DEFAULT_CONSIGNMENT_FEE_RATE = new BigDecimal("10.00");
@@ -92,6 +93,7 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
   private final ConsignmentItemRepository itemRepository;
   private final ConsignmentLabSettingsRepository settingsRepository;
   private final ConsignmentSaleRepository saleRepository;
+  private final ConsignmentReturnRequestRepository returnRequestRepository;
   private final ConsignmentHandoverRepository handoverRepository;
   private final ConsignmentHandoverPhotoRepository handoverPhotoRepository;
   private final ConsignmentMapper consignmentMapper;
@@ -105,6 +107,85 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
   private final AuditLogService auditLogService;
   private final ApplicationEventPublisher eventPublisher;
   private final Clock clock;
+
+  @Autowired
+  public ConsignmentSaleServiceImpl(
+      ConsignmentListingRepository listingRepository,
+      ConsignmentItemRepository itemRepository,
+      ConsignmentLabSettingsRepository settingsRepository,
+      ConsignmentSaleRepository saleRepository,
+      ConsignmentReturnRequestRepository returnRequestRepository,
+      ConsignmentHandoverRepository handoverRepository,
+      ConsignmentHandoverPhotoRepository handoverPhotoRepository,
+      ConsignmentMapper consignmentMapper,
+      PaymentService paymentService,
+      CommissionService commissionService,
+      PayoutService payoutService,
+      FilmLabService filmLabService,
+      LabAccessService labAccessService,
+      SystemParameterService systemParameterService,
+      StorageClient storageClient,
+      AuditLogService auditLogService,
+      ApplicationEventPublisher eventPublisher,
+      Clock clock) {
+    this.listingRepository = listingRepository;
+    this.itemRepository = itemRepository;
+    this.settingsRepository = settingsRepository;
+    this.saleRepository = saleRepository;
+    this.returnRequestRepository = returnRequestRepository;
+    this.handoverRepository = handoverRepository;
+    this.handoverPhotoRepository = handoverPhotoRepository;
+    this.consignmentMapper = consignmentMapper;
+    this.paymentService = paymentService;
+    this.commissionService = commissionService;
+    this.payoutService = payoutService;
+    this.filmLabService = filmLabService;
+    this.labAccessService = labAccessService;
+    this.systemParameterService = systemParameterService;
+    this.storageClient = storageClient;
+    this.auditLogService = auditLogService;
+    this.eventPublisher = eventPublisher;
+    this.clock = clock;
+  }
+
+  public ConsignmentSaleServiceImpl(
+      ConsignmentListingRepository listingRepository,
+      ConsignmentItemRepository itemRepository,
+      ConsignmentLabSettingsRepository settingsRepository,
+      ConsignmentSaleRepository saleRepository,
+      ConsignmentHandoverRepository handoverRepository,
+      ConsignmentHandoverPhotoRepository handoverPhotoRepository,
+      ConsignmentMapper consignmentMapper,
+      PaymentService paymentService,
+      CommissionService commissionService,
+      PayoutService payoutService,
+      FilmLabService filmLabService,
+      LabAccessService labAccessService,
+      SystemParameterService systemParameterService,
+      StorageClient storageClient,
+      AuditLogService auditLogService,
+      ApplicationEventPublisher eventPublisher,
+      Clock clock) {
+    this(
+        listingRepository,
+        itemRepository,
+        settingsRepository,
+        saleRepository,
+        null,
+        handoverRepository,
+        handoverPhotoRepository,
+        consignmentMapper,
+        paymentService,
+        commissionService,
+        payoutService,
+        filmLabService,
+        labAccessService,
+        systemParameterService,
+        storageClient,
+        auditLogService,
+        eventPublisher,
+        clock);
+  }
 
   /**
    * UC62, UH-46, BR-54: khoá dòng tin đăng bằng {@code PESSIMISTIC_WRITE}, chuyển {@code ON_SALE ->
@@ -468,7 +549,18 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
         saleRepository.findByStatusAndReturnWindowEndsAtLessThanEqualOrderByIdAsc(
             ConsignmentSaleStatus.COMPLETED, now);
     int created = 0;
+    List<ConsignmentReturnRequestStatus> blockingReturnStatuses =
+        List.of(
+            ConsignmentReturnRequestStatus.PENDING,
+            ConsignmentReturnRequestStatus.ESCALATED,
+            ConsignmentReturnRequestStatus.ACCEPTED,
+            ConsignmentReturnRequestStatus.COMPLETED);
     for (ConsignmentSale sale : dueSales) {
+      if (returnRequestRepository != null
+          && returnRequestRepository.existsByConsignmentSaleIdAndStatusIn(
+              sale.getId(), blockingReturnStatuses)) {
+        continue;
+      }
       Optional<ConsignmentListing> listing =
           listingRepository.findById(sale.getConsignmentListingId());
       if (listing.isEmpty()) {

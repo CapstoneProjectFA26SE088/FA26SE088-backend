@@ -33,6 +33,7 @@ import com.fa26se088.filmlink.repository.moderation.ComplaintRepository;
 import com.fa26se088.filmlink.repository.moderation.ComplaintStatementRepository;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
+import com.fa26se088.filmlink.service.marketplace.ConsignmentReturnService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import com.fa26se088.filmlink.service.moderation.ComplaintService;
 import com.fa26se088.filmlink.service.moderation.impl.ComplaintEvidenceReader.OrderContext;
@@ -56,8 +57,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -72,7 +73,6 @@ import org.springframework.web.multipart.MultipartFile;
 /** Triển khai UC51 / UC52: khiếu nại tiền và đơn hàng, gộp trùng loại, phán quyết Admin. */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class ComplaintServiceImpl implements ComplaintService {
 
   private static final int MAX_EVIDENCE_FILES = 10;
@@ -89,11 +89,71 @@ public class ComplaintServiceImpl implements ComplaintService {
   private final SystemParameterService systemParameterService;
   private final PaymentService paymentService;
   private final CommissionService commissionService;
+  private final ConsignmentReturnService consignmentReturnService;
   private final StorageClient storageClient;
   private final AuditLogService auditLogService;
   private final ApplicationEventPublisher eventPublisher;
   private final PlatformTransactionManager transactionManager;
   private final Clock clock;
+
+  @Autowired
+  public ComplaintServiceImpl(
+      ComplaintRepository complaintRepository,
+      ComplaintStatementRepository statementRepository,
+      ComplaintEvidenceFileRepository evidenceFileRepository,
+      ComplaintEvidenceReader evidenceReader,
+      SystemParameterService systemParameterService,
+      PaymentService paymentService,
+      CommissionService commissionService,
+      ConsignmentReturnService consignmentReturnService,
+      StorageClient storageClient,
+      AuditLogService auditLogService,
+      ApplicationEventPublisher eventPublisher,
+      PlatformTransactionManager transactionManager,
+      Clock clock) {
+    this.complaintRepository = complaintRepository;
+    this.statementRepository = statementRepository;
+    this.evidenceFileRepository = evidenceFileRepository;
+    this.evidenceReader = evidenceReader;
+    this.systemParameterService = systemParameterService;
+    this.paymentService = paymentService;
+    this.commissionService = commissionService;
+    this.consignmentReturnService = consignmentReturnService;
+    this.storageClient = storageClient;
+    this.auditLogService = auditLogService;
+    this.eventPublisher = eventPublisher;
+    this.transactionManager = transactionManager;
+    this.clock = clock;
+  }
+
+  public ComplaintServiceImpl(
+      ComplaintRepository complaintRepository,
+      ComplaintStatementRepository statementRepository,
+      ComplaintEvidenceFileRepository evidenceFileRepository,
+      ComplaintEvidenceReader evidenceReader,
+      SystemParameterService systemParameterService,
+      PaymentService paymentService,
+      CommissionService commissionService,
+      StorageClient storageClient,
+      AuditLogService auditLogService,
+      ApplicationEventPublisher eventPublisher,
+      PlatformTransactionManager transactionManager,
+      Clock clock) {
+    this(
+        complaintRepository,
+        statementRepository,
+        evidenceFileRepository,
+        evidenceReader,
+        systemParameterService,
+        paymentService,
+        commissionService,
+        null,
+        storageClient,
+        auditLogService,
+        eventPublisher,
+        transactionManager,
+        clock);
+  }
 
   private record ValidatedEvidence(String fileName, String contentType, byte[] bytes) {}
 
@@ -457,6 +517,18 @@ public class ComplaintServiceImpl implements ComplaintService {
           complaint.getServiceOrderId(), complaint.getId(), trimmedReason);
     }
 
+    if (consignmentReturnService != null
+        && complaint.getConsignmentSaleId() != null
+        && complaint.getComplaintType() == ComplaintType.ITEM_CONDITION) {
+      boolean upheld = conclusion != ComplaintConclusion.DISMISSED;
+      consignmentReturnService.handleComplaintResolved(
+          complaint.getConsignmentSaleId(),
+          upheld,
+          refundToStore,
+          trimmedReason,
+          adminAccountId);
+    }
+
     Map<String, Object> after = new LinkedHashMap<>();
     after.put("status", ComplaintStatus.RESOLVED.name());
     after.put("conclusion", conclusion.name());
@@ -523,7 +595,7 @@ public class ComplaintServiceImpl implements ComplaintService {
     complaint.setStatus(ComplaintStatus.OPEN);
     complaint = complaintRepository.saveAndFlush(complaint);
 
-    auditLogService.recordSuccess(
+        auditLogService.recordSuccess(
         new AuditEntry(
             AuditAction.COMPLAINT_SUBMITTED,
             AuditTargetType.COMPLAINT,
@@ -534,6 +606,61 @@ public class ComplaintServiceImpl implements ComplaintService {
                 "complaintCode", complaint.getComplaintCode(),
                 "serviceOrderId", serviceOrderId,
                 "complaintType", ComplaintType.PAYMENT_DISPUTE.name())));
+  }
+
+  @Override
+  @Transactional
+  public void openConsignmentReturnComplaint(
+      Long consignmentSaleId, Long buyerAccountId, String buyerReason, String labNote) {
+    SaleContext sale = evidenceReader.findSaleContext(consignmentSaleId).orElse(null);
+    if (sale == null) {
+      log.warn("Không tìm thấy giao dịch ký gửi #{} khi tạo khiếu nại ITEM_CONDITION", consignmentSaleId);
+      return;
+    }
+
+    Instant now = clock.instant();
+    String description =
+        ("Yêu cầu trả hàng ký gửi bị từ chối: " + buyerReason + " | Ghi chú Lab: " + labNote).trim();
+    if (description.length() < 20) {
+      description = "Khiếu nại tình trạng thiết bị ký gửi: " + description;
+    }
+    if (description.length() > 2000) {
+      description = description.substring(0, 2000);
+    }
+
+    Optional<Complaint> existing =
+        complaintRepository.findOpenByConsignmentSaleAndTypeForUpdate(
+            consignmentSaleId, ComplaintType.ITEM_CONDITION);
+    if (existing.isPresent()) {
+      ComplaintStatement statement = new ComplaintStatement();
+      statement.setComplaintId(existing.get().getId());
+      statement.setAuthorAccountId(buyerAccountId);
+      statement.setContent(description);
+      statement.setCreatedAt(now);
+      statementRepository.saveAndFlush(statement);
+      return;
+    }
+
+    Complaint complaint = new Complaint();
+    complaint.setComplaintCode(generateComplaintCode(now));
+    complaint.setRaisedByAccountId(buyerAccountId);
+    complaint.setConsignmentSaleId(consignmentSaleId);
+    complaint.setComplaintType(ComplaintType.ITEM_CONDITION);
+    complaint.setDescription(description);
+    complaint.setStatus(ComplaintStatus.OPEN);
+    complaint = complaintRepository.saveAndFlush(complaint);
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.COMPLAINT_SUBMITTED,
+            AuditTargetType.COMPLAINT,
+            complaint.getId(),
+            "Hệ thống tự mở khiếu nại ITEM_CONDITION cho giao dịch ký gửi #" + sale.saleId(),
+            null,
+            Map.of(
+                "complaintCode", complaint.getComplaintCode(),
+                "consignmentSaleId", consignmentSaleId,
+                "complaintType", ComplaintType.ITEM_CONDITION.name())));
   }
 
   @Override

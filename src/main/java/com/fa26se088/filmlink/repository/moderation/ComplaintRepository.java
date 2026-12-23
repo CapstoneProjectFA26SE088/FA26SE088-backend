@@ -30,6 +30,18 @@ public interface ComplaintRepository extends JpaRepository<Complaint, Long> {
       @Param("serviceOrderId") Long serviceOrderId,
       @Param("complaintType") ComplaintType complaintType);
 
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query(
+      """
+      SELECT c FROM Complaint c
+      WHERE c.consignmentSaleId = :consignmentSaleId
+        AND c.complaintType = :complaintType
+        AND c.status <> com.fa26se088.filmlink.entity.moderation.enums.ComplaintStatus.RESOLVED
+      """)
+  Optional<Complaint> findOpenByConsignmentSaleAndTypeForUpdate(
+      @Param("consignmentSaleId") Long consignmentSaleId,
+      @Param("complaintType") ComplaintType complaintType);
+
   @Query(
       """
       SELECT c.id FROM Complaint c

@@ -55,6 +55,10 @@ public interface ComplaintService {
   void openOrMergePayAtLabDispute(
       Long serviceOrderId, Long photographerAccountId, String reason);
 
+  /** UC66 → UC51: tạo khiếu nại ITEM_CONDITION khi Film Lab từ chối yêu cầu trả hàng ký gửi. */
+  void openConsignmentReturnComplaint(
+      Long consignmentSaleId, Long buyerAccountId, String buyerReason, String labNote);
+
   /** UC52 job: chuyển các khiếu nại AWAITING_INFORMATION quá hạn về OPEN. */
   int processExpiredInformationRequests();
 }

@@ -184,6 +184,37 @@ public class PayoutServiceImpl implements PayoutService {
 
   @Override
   @Transactional
+  public List<Long> cancelUnpaidPayoutsForReturnedSale(Long consignmentSaleId) {
+    if (consignmentSaleId == null) {
+      return List.of();
+    }
+    List<PayoutItem> items = payoutItemRepository.findByConsignmentSaleIdIn(List.of(consignmentSaleId));
+    if (items.isEmpty()) {
+      return List.of();
+    }
+    List<Long> alreadyPaidIds = new ArrayList<>();
+    for (PayoutItem item : items) {
+      Payout payout = item.getPayout();
+      if (payout.getStatus() == PayoutStatus.PAID) {
+        alreadyPaidIds.add(payout.getId());
+        continue;
+      }
+      long remainingAmount = payout.getAmountVnd() - item.getAmountVnd();
+      payoutItemRepository.delete(item);
+      if (remainingAmount <= 0L) {
+        payout.setStatus(PayoutStatus.FAILED);
+        payout.setFailureReason("Huỷ giải ngân do giao dịch ký gửi được chấp nhận trả hàng (BR-56).");
+        payoutRepository.save(payout);
+      } else {
+        payout.setAmountVnd(remainingAmount);
+        payoutRepository.save(payout);
+      }
+    }
+    return alreadyPaidIds;
+  }
+
+  @Override
+  @Transactional
   public int generateDuePayouts() {
     Instant now = clock.instant();
     List<Commission> due =

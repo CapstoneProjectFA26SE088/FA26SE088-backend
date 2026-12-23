@@ -58,6 +58,8 @@ public interface CommissionRepository
 
   Optional<Commission> findByServiceOrderIdAndKind(Long serviceOrderId, CommissionKind kind);
 
+  Optional<Commission> findByConsignmentSaleIdAndKind(Long consignmentSaleId, CommissionKind kind);
+
   List<Commission> findByServiceOrderIdInAndKind(
       Collection<Long> serviceOrderIds, CommissionKind kind);
 
