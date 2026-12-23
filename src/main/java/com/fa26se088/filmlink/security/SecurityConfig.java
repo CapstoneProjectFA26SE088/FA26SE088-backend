@@ -44,7 +44,14 @@ public class SecurityConfig {
     "/api/v1/auth/reset-password",
     "/api/v1/public/lab-applications",
     // UC30: VNPay gọi IPN server-to-server (không có token)
-    "/api/v1/payments/vnpay/ipn"
+    "/api/v1/payments/vnpay/ipn",
+    // UC21: webhook đối tác giao nhận (xác thực bằng secret header riêng)
+    "/api/v1/delivery/webhooks/*"
+  };
+
+  /** UC08: ứng viên bổ sung hồ sơ đăng ký lab khi ở trạng thái AWAITING_INFORMATION. */
+  private static final String[] PUBLIC_PUT_PATHS = {
+    "/api/v1/public/lab-applications/*"
   };
 
   /**
@@ -109,6 +116,8 @@ public class SecurityConfig {
         .authorizeHttpRequests(
             auth ->
                 auth.requestMatchers(HttpMethod.POST, PUBLIC_POST_PATHS)
+                    .permitAll()
+                    .requestMatchers(HttpMethod.PUT, PUBLIC_PUT_PATHS)
                     .permitAll()
                     .requestMatchers(HttpMethod.GET, PUBLIC_GET_PATHS)
                     .permitAll()

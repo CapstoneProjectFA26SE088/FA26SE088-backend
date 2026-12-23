@@ -40,6 +40,7 @@ filmlink:
     tmn-code: ${VNPAY_TMN_CODE:}
     hash-secret: ${VNPAY_HASH_SECRET:}
     pay-url: ${VNPAY_PAY_URL:https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
+    api-url: ${VNPAY_API_URL:https://sandbox.vnpayment.vn/merchant_webapi/api/transaction}
     return-url: ${VNPAY_RETURN_URL:}
     allowed-return-urls: ${VNPAY_ALLOWED_RETURN_URLS:http://localhost:3000/payments/vnpay-return}
   # Lưu trữ file (client/storage). DB chỉ lưu blobKey, link tải là link ký có hạn.
@@ -135,6 +136,14 @@ filmlink:
       cron: "0 */15 * * * *"
     scan-retention-reminder:     # BX-06d Trí — nhắc lab xoá bản scan hết hạn lưu (UC75)
       cron: "0 0 9 * * *"
+    pay-at-lab-confirmation:     # P01 Phát — nhắc Photographer xác nhận thu tiền tại lab (UC31)
+      cron: "0 0 9 * * *"
+    complaint-information-timeout:  # P03 Phát — tự mở lại khiếu nại quá hạn bổ sung thông tin (UC52)
+      cron: "0 0 * * * *"
+    consignment-collection-reminder: # P12 Phát — nhắc người mua nhận thiết bị ký gửi ngày 7/12/14
+      cron: "0 0 10 * * *"
+    payment-reconciliation:      # P13 Phát — đối soát QueryDR giao dịch VNPay PENDING (UH-19)
+      cron: "0 */15 * * * *"
 
 spring:
   config:
@@ -187,7 +196,7 @@ spring:
     multipart:
       # Trần chung của request; giới hạn theo loại file nằm ở StoragePurpose.
       max-file-size: 30MB
-      max-request-size: 50MB
+      max-request-size: 105MB
   mvc:
     problemdetails:
       enabled: true
@@ -202,7 +211,10 @@ springdoc:
 # Delivery Partner (UC21). GHN tắt mặc định để CI / máy dev khởi động không cần biến môi trường;
 # khi tắt và chưa có provider nào thì API giao nhận trả 503 DELIVERY_PROVIDER_UNAVAILABLE.
 delivery:
-  default-provider: ${DELIVERY_PROVIDER:ghn}
+  default-provider: ${DELIVERY_PROVIDER:mock}
+
+  mock:
+    webhook-secret: ${MOCK_WEBHOOK_SECRET:}
 
   ghn:
     enabled: ${GHN_ENABLED:false}
