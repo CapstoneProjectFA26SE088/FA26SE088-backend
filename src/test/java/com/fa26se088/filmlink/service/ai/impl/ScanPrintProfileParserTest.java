@@ -22,7 +22,7 @@ class ScanPrintProfileParserTest {
       """;
 
   @Test
-  @DisplayName("B1-09 JSON đúng: đọc đủ giá trị, giải thích thiếu thành chuỗi rỗng")
+  @DisplayName("Func111-UTCID01 parse valid JSON reads all values, missing explanation is empty")
   void parse_valid() {
     Optional<Parsed> parsed = ScanPrintProfileParser.parse(VALID);
 
@@ -39,7 +39,7 @@ class ScanPrintProfileParserTest {
   }
 
   @Test
-  @DisplayName("B1-09 giá trị ngoài khoảng giữ nguyên (chưa kẹp), số thập phân được làm tròn")
+  @DisplayName("Func111-UTCID02 parse keeps out-of-range value (not clamped) and rounds decimals")
   void parse_keepsOutOfRangeValues() {
     Parsed parsed =
         ScanPrintProfileParser.parse(VALID.replace("\"temperature\":30", "\"temperature\":180.4"))
@@ -48,7 +48,7 @@ class ScanPrintProfileParserTest {
   }
 
   @Test
-  @DisplayName("B1-09 giải thích dài hơn 80 ký tự bị cắt")
+  @DisplayName("Func111-UTCID03 parse cuts an explanation longer than 80 chars")
   void parse_truncatesLongExplanation() {
     String longText = "a".repeat(120);
     Parsed parsed =
@@ -57,14 +57,14 @@ class ScanPrintProfileParserTest {
   }
 
   @Test
-  @DisplayName("B1-09 relevant = false: không đọc phần còn lại")
+  @DisplayName("Func111-UTCID04 parse relevant=false skips the rest of the JSON")
   void parse_notRelevant() {
     Parsed parsed = ScanPrintProfileParser.parse("{\"relevant\": false}").orElseThrow();
     assertThat(parsed.relevant()).isFalse();
     assertThat(parsed.profile()).isNull();
   }
 
-  @ParameterizedTest
+  @ParameterizedTest(name = "Func111-UTCID05 [{index}] {0}")
   @ValueSource(
       strings = {
         "not json",
@@ -74,21 +74,69 @@ class ScanPrintProfileParserTest {
         "{\"relevant\": true, \"scan\": {}, \"print\": {}}",
         "{\"relevant\": \"yes\"}"
       })
-  @DisplayName("B1-09 JSON hỏng hoặc thiếu trường → rỗng (service dùng dự phòng)")
+  @DisplayName("Func111-UTCID05 parse broken or incomplete JSON returns empty (6 inputs)")
   void parse_invalid(String content) {
     assertThat(ScanPrintProfileParser.parse(content)).isEmpty();
   }
 
   @Test
-  @DisplayName("B1-09 thiếu density hoặc paperSurface lạ → rỗng")
+  @DisplayName("Func111-UTCID06 parse missing density or unknown paperSurface returns empty")
   void parse_missingOrUnknownField() {
     assertThat(ScanPrintProfileParser.parse(VALID.replace(",\"density\":0.3", ""))).isEmpty();
     assertThat(ScanPrintProfileParser.parse(VALID.replace("MATTE", "CANVAS"))).isEmpty();
   }
 
   @Test
-  @DisplayName("B1-09 JSON bọc trong khối ```json vẫn đọc được")
+  @DisplayName("Func111-UTCID07 parse JSON wrapped in a ```json code fence")
   void parse_codeFence() {
     assertThat(ScanPrintProfileParser.parse("```json\n" + VALID + "\n```")).isPresent();
+  }
+
+  @Test
+  @DisplayName("Func111-UTCID08 parse null content returns empty")
+  void parse_nullContent() {
+    assertThat(ScanPrintProfileParser.parse(null)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("Func111-UTCID09 parse blank content returns empty")
+  void parse_blankContent() {
+    assertThat(ScanPrintProfileParser.parse("   ")).isEmpty();
+  }
+
+  @Test
+  @DisplayName("Func111-UTCID10 parse keeps an explanation of exactly 80 chars")
+  void parse_explanationOfExactly80CharsIsKept() {
+    String text = "a".repeat(ScanPrintProfileParser.EXPLANATION_MAX);
+
+    Parsed parsed = ScanPrintProfileParser.parse(VALID.replace("Ấm hơn.", text)).orElseThrow();
+
+    assertThat(parsed.explanations().get("temperature")).isEqualTo(text);
+  }
+
+  @Test
+  @DisplayName("Func111-UTCID11 parse reads paperSurface \" matte \" as MATTE")
+  void parse_paperSurfaceIgnoresCaseAndSpaces() {
+    Parsed parsed =
+        ScanPrintProfileParser.parse(VALID.replace("\"MATTE\"", "\" matte \"")).orElseThrow();
+
+    assertThat(parsed.profile().print().paperSurface()).isEqualTo(PaperSurface.MATTE);
+  }
+
+  @Test
+  @DisplayName("Func111-UTCID12 parse number written as string \"-5\" returns empty")
+  void parse_numberAsStringIsRejected() {
+    assertThat(ScanPrintProfileParser.parse(VALID.replace("\"tint\":-5", "\"tint\":\"-5\"")))
+        .isEmpty();
+  }
+
+  @Test
+  @DisplayName("Func111-UTCID13 parse rounds 180.5 up to 181")
+  void parse_halfRoundsUp() {
+    Parsed parsed =
+        ScanPrintProfileParser.parse(VALID.replace("\"temperature\":30", "\"temperature\":180.5"))
+            .orElseThrow();
+
+    assertThat(parsed.profile().scan().temperature()).isEqualTo(181);
   }
 }
