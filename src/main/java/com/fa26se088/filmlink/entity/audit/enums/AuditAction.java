@@ -40,6 +40,18 @@ public enum AuditAction {
   /** UC10: Admin từ chối hồ sơ Expert; after ghi {@code accountId} và lý do. */
   EXPERT_APPLICATION_REJECTED,
 
+  /** Wave OTP-1: xác thực OTP thành công (không ghi mã OTP thô). */
+  ACCOUNT_OTP_VERIFIED,
+
+  /** Wave OTP-1: gửi lại mã OTP (không ghi mã OTP thô). */
+  ACCOUNT_OTP_RESENT,
+
+  /** Wave OTP-1: job định kỳ dọn dẹp OTP và token đặt lại mật khẩu đã hết hạn / tiêu thụ. */
+  ACCOUNT_OTP_PURGED,
+
+  /** Wave OTP-1: ghi nhận yêu cầu đặt lại mật khẩu qua email (không ghi mã OTP thô). */
+  ACCOUNT_PASSWORD_RESET_REQUESTED,
+
   // --- masterdata (MD-02, UC54) ---
   MASTERDATA_CREATED,
   MASTERDATA_UPDATED,

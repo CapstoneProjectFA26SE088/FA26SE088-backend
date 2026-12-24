@@ -3,6 +3,7 @@ package com.fa26se088.filmlink.service.account.impl;
 import com.fa26se088.filmlink.client.notification.EmailClient;
 import com.fa26se088.filmlink.client.storage.StorageClient;
 import com.fa26se088.filmlink.client.storage.StoragePurpose;
+import com.fa26se088.filmlink.config.OtpProperties;
 import com.fa26se088.filmlink.dto.account.request.ChangePasswordRequest;
 import com.fa26se088.filmlink.dto.account.request.CreateAdminRequest;
 import com.fa26se088.filmlink.dto.account.request.ForgotPasswordRequest;
@@ -19,6 +20,7 @@ import com.fa26se088.filmlink.dto.account.response.TokenResponse;
 import com.fa26se088.filmlink.dto.account.response.UserAccountResponse;
 import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
 import com.fa26se088.filmlink.entity.account.OtpCode;
+import com.fa26se088.filmlink.entity.account.PasswordResetToken;
 import com.fa26se088.filmlink.entity.account.UserAccount;
 import com.fa26se088.filmlink.entity.account.enums.OtpPurpose;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
@@ -29,23 +31,28 @@ import com.fa26se088.filmlink.exception.BusinessException;
 import com.fa26se088.filmlink.exception.ErrorCode;
 import com.fa26se088.filmlink.mapper.account.UserAccountMapper;
 import com.fa26se088.filmlink.repository.account.OtpCodeRepository;
+import com.fa26se088.filmlink.repository.account.PasswordResetTokenRepository;
 import com.fa26se088.filmlink.repository.account.UserAccountRepository;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
-import com.fa26se088.filmlink.security.JwtTokenProvider;
 import com.fa26se088.filmlink.service.account.AuthenticationService;
 import com.fa26se088.filmlink.service.account.UserAccountService;
 import com.fa26se088.filmlink.service.account.event.UserAccountPasswordChangedEvent;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.utils.EmailUtils;
-import io.jsonwebtoken.JwtException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -84,18 +91,21 @@ public class UserAccountServiceImpl implements UserAccountService {
   static final Duration UNVERIFIED_PURGE_AFTER = Duration.ofHours(24);
 
   private static final int OTP_BOUND = 1_000_000;
+  private static final int RESET_TOKEN_BYTES = 32;
   private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
   private final UserAccountRepository userAccountRepository;
   private final OtpCodeRepository otpCodeRepository;
+  private final PasswordResetTokenRepository passwordResetTokenRepository;
   private final PasswordEncoder passwordEncoder;
   private final EmailClient emailClient;
   private final AuthenticationService authenticationService;
   private final UserAccountMapper userAccountMapper;
   private final AuditLogService auditLogService;
   private final ApplicationEventPublisher eventPublisher;
-  private final JwtTokenProvider jwtTokenProvider;
   private final StorageClient storageClient;
+  private final OtpProperties otpProperties;
+  private final Clock clock;
 
   /**
    * BR-01: tài khoản tự đăng ký luôn có role PHOTOGRAPHER, không nhận role từ request.
@@ -116,6 +126,7 @@ public class UserAccountServiceImpl implements UserAccountService {
       throw registrationRejected();
     }
 
+    Instant now = clock.instant();
     UserAccount account = new UserAccount();
     account.setEmail(email);
     account.setPasswordHash(passwordEncoder.encode(request.password()));
@@ -123,14 +134,14 @@ public class UserAccountServiceImpl implements UserAccountService {
     account.setPhoneNumber(blankToNull(request.phoneNumber()));
     account.setRole(UserAccountRole.PHOTOGRAPHER);
     account.setStatus(UserAccountStatus.PENDING_VERIFICATION);
-    account.setTermsAcceptedAt(Instant.now());
+    account.setTermsAcceptedAt(now);
     try {
       userAccountRepository.saveAndFlush(account);
     } catch (DataIntegrityViolationException ex) {
       throw registrationRejected();
     }
 
-    sendEmailVerificationOtp(account, Instant.now());
+    sendEmailVerificationOtp(account, now);
     return toResponse(account);
   }
 
@@ -144,7 +155,7 @@ public class UserAccountServiceImpl implements UserAccountService {
   @Override
   @Transactional(noRollbackFor = BusinessException.class)
   public TokenResponse verifyEmail(VerifyEmailRequest request) {
-    Instant now = Instant.now();
+    Instant now = clock.instant();
     UserAccount account =
         userAccountRepository
             .findByEmail(EmailUtils.normalize(request.email()))
@@ -154,7 +165,7 @@ public class UserAccountServiceImpl implements UserAccountService {
         otpCodeRepository
             .findFirstByUserAccountIdAndPurposeOrderByCreatedAtDesc(
                 account.getId(), OtpPurpose.EMAIL_VERIFICATION)
-            .filter(code -> code.isUsableAt(now))
+            .filter(code -> code.isUsableAt(now, otpProperties.maxFailedAttempts()))
             .orElseThrow(UserAccountServiceImpl::otpInvalid);
 
     if (!passwordEncoder.matches(request.otp(), otpCode.getCodeHash())) {
@@ -165,30 +176,47 @@ public class UserAccountServiceImpl implements UserAccountService {
     otpCode.setConsumedAt(now);
     account.setStatus(UserAccountStatus.ACTIVE);
     account.setEmailVerifiedAt(now);
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.ACCOUNT_OTP_VERIFIED,
+            AuditTargetType.USER_ACCOUNT,
+            account.getId(),
+            "Xác thực OTP email thành công",
+            null,
+            Map.of("purpose", OtpPurpose.EMAIL_VERIFICATION.name())));
     return authenticationService.issueTokens(account.getId());
   }
 
   /**
-   * UC06 / UH-36: gửi lại mã OTP qua email.
-   *
-   * <ul>
-   *   <li>Khoá dòng tài khoản ({@code findByEmailForUpdate}) để tuần tự hoá các yêu cầu gửi lại
-   *       song song.
-   *   <li>Kiểm tra tài khoản tồn tại và đang ở trạng thái {@link
-   *       UserAccountStatus#PENDING_VERIFICATION}.
-   *   <li>Kiểm tra quy tắc 60 giây (UH-36): khoảng cách với lần tạo mã gần nhất phải ≥ 60 giây.
-   *   <li>Kiểm tra quy tắc 15 phút (UH-36): trong 15 phút gần nhất không quá 3 lần tạo mã.
-   *   <li>Vô hiệu hoá toàn bộ mã OTP cũ chưa sử dụng (đặt {@code consumed_at = now}).
-   *   <li>Sinh mã OTP mới, băm BCrypt, lưu và gửi mã gốc qua email.
-   * </ul>
+   * UC06 / UH-36 / AUD-06: gửi lại mã OTP qua email theo đúng {@code purpose}.
    */
   @Override
   @Transactional
   public void resendOtp(ResendOtpRequest request) {
-    Instant now = Instant.now();
+    Instant now = clock.instant();
     String email = EmailUtils.normalize(request.email());
     OtpPurpose purpose =
         request.purpose() != null ? request.purpose() : OtpPurpose.EMAIL_VERIFICATION;
+
+    if (purpose == OtpPurpose.PASSWORD_RESET) {
+      Optional<UserAccount> accountOpt = userAccountRepository.findByEmailForUpdate(email);
+      if (accountOpt.isEmpty() || accountOpt.get().getStatus() != UserAccountStatus.ACTIVE) {
+        return;
+      }
+      UserAccount account = accountOpt.get();
+      enforceOtpRateLimit(account.getId(), OtpPurpose.PASSWORD_RESET, now);
+      otpCodeRepository.invalidateAllUnconsumed(account.getId(), OtpPurpose.PASSWORD_RESET, now);
+      sendPasswordResetOtp(account, now);
+      auditLogService.recordSuccess(
+          new AuditEntry(
+              AuditAction.ACCOUNT_OTP_RESENT,
+              AuditTargetType.USER_ACCOUNT,
+              account.getId(),
+              "Gửi lại mã OTP đặt lại mật khẩu",
+              null,
+              Map.of("purpose", OtpPurpose.PASSWORD_RESET.name())));
+      return;
+    }
 
     UserAccount account =
         userAccountRepository
@@ -203,41 +231,17 @@ public class UserAccountServiceImpl implements UserAccountService {
           ErrorCode.BUSINESS_RULE_VIOLATION, "Tài khoản không ở trạng thái chờ xác thực email.");
     }
 
-    // Quy tắc 60 giây: khoảng cách với lần tạo mã gần nhất phải ≥ 60 giây
-    Optional<OtpCode> latestOtp =
-        otpCodeRepository.findFirstByUserAccountIdAndPurposeOrderByCreatedAtDesc(
-            account.getId(), purpose);
-    if (latestOtp.isPresent() && latestOtp.get().getCreatedAt() != null) {
-      long secondsSinceLast = Duration.between(latestOtp.get().getCreatedAt(), now).getSeconds();
-      if (secondsSinceLast < OTP_RESEND_COOLDOWN_SECONDS) {
-        throw new BusinessException(
-            ErrorCode.ACCOUNT_OTP_RESEND_TOO_FAST,
-            "Vui lòng đợi ít nhất "
-                + (OTP_RESEND_COOLDOWN_SECONDS - secondsSinceLast)
-                + " giây trước khi yêu cầu gửi lại mã OTP.");
-      }
-    }
-
-    // Quy tắc tối đa 3 lần / 15 phút
-    Instant windowStart = now.minus(OTP_RESEND_WINDOW);
-    long countInWindow =
-        otpCodeRepository.countByUserAccountIdAndPurposeAndCreatedAtAfter(
-            account.getId(), purpose, windowStart);
-    if (countInWindow >= OTP_MAX_PER_WINDOW) {
-      throw new BusinessException(
-          ErrorCode.ACCOUNT_OTP_RESEND_LIMIT_EXCEEDED,
-          "Bạn đã vượt quá số lần yêu cầu gửi mã OTP (tối đa "
-              + OTP_MAX_PER_WINDOW
-              + " lần trong "
-              + OTP_RESEND_WINDOW.toMinutes()
-              + " phút). Vui lòng thử lại sau.");
-    }
-
-    // Vô hiệu hoá mọi mã OTP cũ chưa tiêu thụ
-    otpCodeRepository.invalidateAllUnconsumed(account.getId(), purpose, now);
-
-    // Phát hành mã mới và gửi email
+    enforceOtpRateLimit(account.getId(), OtpPurpose.EMAIL_VERIFICATION, now);
+    otpCodeRepository.invalidateAllUnconsumed(account.getId(), OtpPurpose.EMAIL_VERIFICATION, now);
     sendEmailVerificationOtp(account, now);
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.ACCOUNT_OTP_RESENT,
+            AuditTargetType.USER_ACCOUNT,
+            account.getId(),
+            "Gửi lại mã OTP xác thực email",
+            null,
+            Map.of("purpose", OtpPurpose.EMAIL_VERIFICATION.name())));
   }
 
   @Override
@@ -325,6 +329,7 @@ public class UserAccountServiceImpl implements UserAccountService {
 
     account.setPasswordHash(passwordEncoder.encode(request.newPassword()));
     account.setMustChangePassword(false);
+    account.incrementTokenVersion();
     userAccountRepository.saveAndFlush(account);
 
     authenticationService.revokeAllTokens(accountId);
@@ -360,85 +365,50 @@ public class UserAccountServiceImpl implements UserAccountService {
   @Override
   @Transactional
   public void forgotPassword(ForgotPasswordRequest request) {
-    Instant now = Instant.now();
+    Instant now = clock.instant();
     String email = EmailUtils.normalize(request.email());
 
-    // 1. Tìm tài khoản. Nếu không tồn tại hoặc không ACTIVE: trả về bình thường, không tiết lộ sự tồn tại của email
     Optional<UserAccount> accountOpt = userAccountRepository.findByEmailForUpdate(email);
-    if (accountOpt.isEmpty() || accountOpt.get().getStatus() != UserAccountStatus.ACTIVE) {
-      log.info(
-          "[ForgotPassword] Yêu cầu đặt lại mật khẩu cho email không tồn tại hoặc tài khoản không active.");
+    if (accountOpt.isEmpty()) {
+      log.info("[ForgotPassword] Yêu cầu đặt lại mật khẩu cho email không tồn tại.");
       return;
     }
 
     UserAccount account = accountOpt.get();
-
-    // 2. Quy tắc 60 giây (UH-36): khoảng cách với lần tạo mã PASSWORD_RESET gần nhất phải ≥ 60 giây
-    Optional<OtpCode> latestOtp =
-        otpCodeRepository.findFirstByUserAccountIdAndPurposeOrderByCreatedAtDesc(
-            account.getId(), OtpPurpose.PASSWORD_RESET);
-    if (latestOtp.isPresent() && latestOtp.get().getCreatedAt() != null) {
-      long secondsSinceLast = Duration.between(latestOtp.get().getCreatedAt(), now).getSeconds();
-      if (secondsSinceLast < OTP_RESEND_COOLDOWN_SECONDS) {
-        throw new BusinessException(
-            ErrorCode.ACCOUNT_OTP_RESEND_TOO_FAST,
-            "Vui lòng đợi ít nhất "
-                + (OTP_RESEND_COOLDOWN_SECONDS - secondsSinceLast)
-                + " giây trước khi yêu cầu gửi lại mã OTP.");
-      }
+    if (account.getStatus() == UserAccountStatus.PENDING_VERIFICATION) {
+      emailClient.send(
+          account.getEmail(),
+          "FilmLink - Tài khoản chưa xác thực email",
+          "Tài khoản FilmLink của bạn chưa hoàn tất xác thực email nên chưa thể đặt lại mật khẩu. "
+              + "Vui lòng sử dụng chức năng gửi lại mã OTP xác thực email để kích hoạt tài khoản.");
+      return;
+    }
+    if (account.getStatus() != UserAccountStatus.ACTIVE) {
+      log.info("[ForgotPassword] Yêu cầu đặt lại mật khẩu cho tài khoản không ACTIVE.");
+      return;
     }
 
-    // 3. Quy tắc tối đa 3 lần / 15 phút (UH-36)
-    Instant windowStart = now.minus(OTP_RESEND_WINDOW);
-    long countInWindow =
-        otpCodeRepository.countByUserAccountIdAndPurposeAndCreatedAtAfter(
-            account.getId(), OtpPurpose.PASSWORD_RESET, windowStart);
-    if (countInWindow >= OTP_MAX_PER_WINDOW) {
-      throw new BusinessException(
-          ErrorCode.ACCOUNT_OTP_RESEND_LIMIT_EXCEEDED,
-          "Bạn đã vượt quá số lần yêu cầu gửi mã OTP (tối đa "
-              + OTP_MAX_PER_WINDOW
-              + " lần trong "
-              + OTP_RESEND_WINDOW.toMinutes()
-              + " phút). Vui lòng thử lại sau.");
-    }
-
-    // 4. Vô hiệu hoá mọi mã OTP đặt lại mật khẩu cũ chưa tiêu thụ
+    enforceOtpRateLimit(account.getId(), OtpPurpose.PASSWORD_RESET, now);
     otpCodeRepository.invalidateAllUnconsumed(account.getId(), OtpPurpose.PASSWORD_RESET, now);
-
-    // 5. Sinh mã OTP 6 số mới, lưu hash BCrypt và gửi qua EmailClient (ngoại lệ trừ OTP)
-    String code = String.format("%06d", SECURE_RANDOM.nextInt(OTP_BOUND));
-    OtpCode otpCode = new OtpCode();
-    otpCode.setUserAccount(account);
-    otpCode.setPurpose(OtpPurpose.PASSWORD_RESET);
-    otpCode.setCodeHash(passwordEncoder.encode(code));
-    otpCode.setExpiresAt(now.plus(OTP_TTL));
-    otpCodeRepository.save(otpCode);
-
-    emailClient.send(
-        account.getEmail(),
-        "FilmLink - Đặt lại mật khẩu",
-        "Mã xác nhận đặt lại mật khẩu của bạn là "
-            + code
-            + ". Mã có hiệu lực trong "
-            + OTP_TTL.toMinutes()
-            + " phút. Nếu bạn không yêu cầu đặt lại mật khẩu, vui lòng bỏ qua email này.");
+    sendPasswordResetOtp(account, now);
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.ACCOUNT_PASSWORD_RESET_REQUESTED,
+            AuditTargetType.USER_ACCOUNT,
+            account.getId(),
+            "Yêu cầu gửi mã OTP đặt lại mật khẩu",
+            null,
+            null));
   }
 
   /**
-   * SCR-03 bước 2: xác thực mã OTP đặt lại mật khẩu.
-   *
-   * <ul>
-   *   <li>Tìm tài khoản ACTIVE; nếu không có ném ACCOUNT_OTP_INVALID chung để không lộ thông tin.
-   *   <li>Tìm mã OTP PASSWORD_RESET gần nhất còn hiệu lực.
-   *   <li>So khớp hash BCrypt: sai thì tăng failed_attempts và ném ACCOUNT_OTP_INVALID.
-   *   <li>Đúng thì đánh dấu consumed và cấp reset token JWT ngắn hạn (15 phút).
-   * </ul>
+   * SCR-03 bước 2 (AUD-01): xác thực mã OTP đặt lại mật khẩu và cấp token ngẫu nhiên dùng một lần
+   * (lưu SHA-256 hex trong {@code password_reset_tokens}).
    */
   @Override
   @Transactional(noRollbackFor = BusinessException.class)
   public PasswordResetTokenResponse verifyPasswordResetOtp(VerifyPasswordResetOtpRequest request) {
-    Instant now = Instant.now();
+    Instant now = clock.instant();
     String email = EmailUtils.normalize(request.email());
 
     UserAccount account =
@@ -451,7 +421,7 @@ public class UserAccountServiceImpl implements UserAccountService {
         otpCodeRepository
             .findFirstByUserAccountIdAndPurposeOrderByCreatedAtDesc(
                 account.getId(), OtpPurpose.PASSWORD_RESET)
-            .filter(code -> code.isUsableAt(now))
+            .filter(code -> code.isUsableAt(now, otpProperties.maxFailedAttempts()))
             .orElseThrow(UserAccountServiceImpl::otpInvalid);
 
     if (!passwordEncoder.matches(request.otp(), otpCode.getCodeHash())) {
@@ -460,70 +430,78 @@ public class UserAccountServiceImpl implements UserAccountService {
     }
 
     otpCode.setConsumedAt(now);
-    String resetToken =
-        jwtTokenProvider.generatePasswordResetToken(account.getId(), account.getEmail());
-    return new PasswordResetTokenResponse(resetToken);
+    passwordResetTokenRepository.invalidateAllActiveByAccountId(account.getId(), now);
+
+    byte[] randomBytes = new byte[RESET_TOKEN_BYTES];
+    SECURE_RANDOM.nextBytes(randomBytes);
+    String rawResetToken = Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes);
+
+    PasswordResetToken resetToken = new PasswordResetToken();
+    resetToken.setUserAccount(account);
+    resetToken.setTokenHash(sha256Hex(rawResetToken));
+    resetToken.setCreatedAt(now);
+    resetToken.setExpiresAt(now.plus(otpProperties.resetTokenTtl()));
+    passwordResetTokenRepository.save(resetToken);
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.ACCOUNT_OTP_VERIFIED,
+            AuditTargetType.USER_ACCOUNT,
+            account.getId(),
+            "Xác thực OTP đặt lại mật khẩu thành công",
+            null,
+            Map.of("purpose", OtpPurpose.PASSWORD_RESET.name())));
+
+    return new PasswordResetTokenResponse(rawResetToken);
   }
 
   /**
-   * SCR-03 bước 3: đặt mật khẩu mới bằng reset token.
-   *
-   * <ul>
-   *   <li>Giải mã và xác thực reset token. Sai/hết hạn ném ACCOUNT_INVALID_TOKEN.
-   *   <li>Tìm tài khoản ACTIVE tương ứng.
-   *   <li>Kiểm tra mật khẩu mới khác mật khẩu cũ: trùng ném ACCOUNT_NEW_PASSWORD_SAME_AS_OLD.
-   *   <li>Lưu mật khẩu mới băm BCrypt.
-   *   <li>Reset failed_login_count về 0 và huỷ login_locked_until nếu có.
-   *   <li>Thu hồi toàn bộ refresh token cũ của tài khoản qua AuthenticationService.
-   *   <li>Phát sự kiện UserAccountPasswordChangedEvent để domain notification gửi email cảnh báo bảo mật.
-   *   <li>Ghi audit log SUCCESS (ACCOUNT_PASSWORD_RESET).
-   * </ul>
+   * SCR-03 bước 3 (AUD-01): đặt mật khẩu mới bằng token dùng một lần. Thu hồi toàn bộ refresh
+   * token, tăng {@code token_version} để vô hiệu hoá access JWT cũ ngay lập tức, và vô hiệu hoá
+   * toàn bộ OTP/reset token còn lại.
    */
   @Override
   @Transactional
   public void resetPassword(ResetPasswordRequest request) {
-    Long accountId;
-    try {
-      accountId = jwtTokenProvider.parsePasswordResetToken(request.resetToken());
-    } catch (JwtException | IllegalArgumentException ex) {
-      throw new BusinessException(
-          ErrorCode.ACCOUNT_INVALID_TOKEN, "Token đặt lại mật khẩu không hợp lệ hoặc đã hết hạn.");
-    }
+    Instant now = clock.instant();
+    String tokenHash = sha256Hex(request.resetToken());
+    PasswordResetToken resetToken =
+        passwordResetTokenRepository
+            .findByTokenHashForUpdate(tokenHash)
+            .filter(token -> token.isUsableAt(now))
+            .orElseThrow(UserAccountServiceImpl::otpInvalid);
 
-    UserAccount account =
-        userAccountRepository
-            .findById(accountId)
-            .filter(found -> found.getStatus() == UserAccountStatus.ACTIVE)
-            .orElseThrow(
-                () ->
-                    new BusinessException(
-                        ErrorCode.RESOURCE_NOT_FOUND, "Không tìm thấy tài khoản."));
+    UserAccount account = resetToken.getUserAccount();
+    if (account == null || account.getStatus() != UserAccountStatus.ACTIVE) {
+      throw otpInvalid();
+    }
 
     if (passwordEncoder.matches(request.newPassword(), account.getPasswordHash())) {
       throw new BusinessException(
           ErrorCode.ACCOUNT_NEW_PASSWORD_SAME_AS_OLD, "Mật khẩu mới phải khác mật khẩu hiện tại.");
     }
 
+    resetToken.setConsumedAt(now);
     account.setPasswordHash(passwordEncoder.encode(request.newPassword()));
     account.setMustChangePassword(false);
     account.setFailedLoginCount((short) 0);
     account.setLoginLockedUntil(null);
+    account.incrementTokenVersion();
     userAccountRepository.saveAndFlush(account);
 
-    // Thu hồi toàn bộ refresh token cũ của tài khoản (đăng xuất mọi phiên)
-    authenticationService.revokeAllTokens(accountId);
+    authenticationService.revokeAllTokens(account.getId());
+    otpCodeRepository.invalidateAllUnconsumedByAccountId(account.getId(), now);
+    passwordResetTokenRepository.invalidateAllActiveByAccountId(account.getId(), now);
 
-    // Phát sự kiện để domain notification gửi email cảnh báo bảo mật sau khi commit transaction
     eventPublisher.publishEvent(
         new UserAccountPasswordChangedEvent(
             account.getId(), account.getEmail(), account.getFullName()));
 
-    // Ghi audit log
     auditLogService.recordSuccess(
         new AuditEntry(
             AuditAction.ACCOUNT_PASSWORD_RESET,
             AuditTargetType.USER_ACCOUNT,
-            accountId,
+            account.getId(),
             "Người dùng đặt lại mật khẩu thành công qua luồng quên mật khẩu (SCR-03)",
             null,
             null));
@@ -619,6 +597,27 @@ public class UserAccountServiceImpl implements UserAccountService {
     return toResponse(account);
   }
 
+  @Override
+  @Transactional
+  public int cleanupExpiredOtpsAndResetTokens() {
+    Instant now = clock.instant();
+    Instant cutoff = now.minus(otpProperties.retention());
+    int deletedOtps = otpCodeRepository.deleteOldInactive(cutoff, now);
+    int deletedResetTokens = passwordResetTokenRepository.deleteOldInactive(cutoff, now);
+    int total = deletedOtps + deletedResetTokens;
+    if (total > 0) {
+      auditLogService.recordSuccess(
+          new AuditEntry(
+              AuditAction.ACCOUNT_OTP_PURGED,
+              AuditTargetType.USER_ACCOUNT,
+              null,
+              "Dọn dẹp " + deletedOtps + " OTP và " + deletedResetTokens + " reset token cũ",
+              null,
+              Map.of("deletedOtps", deletedOtps, "deletedResetTokens", deletedResetTokens)));
+    }
+    return total;
+  }
+
   /** UC06 bước 2: sinh OTP bằng {@link SecureRandom}, chỉ lưu BCrypt hash, gửi mã gốc qua email. */
   private void sendEmailVerificationOtp(UserAccount account, Instant now) {
     String code = String.format("%06d", SECURE_RANDOM.nextInt(OTP_BOUND));
@@ -626,7 +625,7 @@ public class UserAccountServiceImpl implements UserAccountService {
     otpCode.setUserAccount(account);
     otpCode.setPurpose(OtpPurpose.EMAIL_VERIFICATION);
     otpCode.setCodeHash(passwordEncoder.encode(code));
-    otpCode.setExpiresAt(now.plus(OTP_TTL));
+    otpCode.setExpiresAt(now.plus(otpProperties.ttl()));
     otpCodeRepository.save(otpCode);
 
     emailClient.send(
@@ -635,8 +634,68 @@ public class UserAccountServiceImpl implements UserAccountService {
         "Mã xác thực của bạn là "
             + code
             + ". Mã có hiệu lực trong "
-            + OTP_TTL.toMinutes()
+            + otpProperties.ttlMinutes()
             + " phút. Không chia sẻ mã này cho bất kỳ ai.");
+  }
+
+  private void sendPasswordResetOtp(UserAccount account, Instant now) {
+    String code = String.format("%06d", SECURE_RANDOM.nextInt(OTP_BOUND));
+    OtpCode otpCode = new OtpCode();
+    otpCode.setUserAccount(account);
+    otpCode.setPurpose(OtpPurpose.PASSWORD_RESET);
+    otpCode.setCodeHash(passwordEncoder.encode(code));
+    otpCode.setExpiresAt(now.plus(otpProperties.ttl()));
+    otpCodeRepository.save(otpCode);
+
+    emailClient.send(
+        account.getEmail(),
+        "FilmLink - Đặt lại mật khẩu",
+        "Mã xác nhận đặt lại mật khẩu của bạn là "
+            + code
+            + ". Mã có hiệu lực trong "
+            + otpProperties.ttlMinutes()
+            + " phút. Nếu bạn không yêu cầu đặt lại mật khẩu, vui lòng bỏ qua email này.");
+  }
+
+  private void enforceOtpRateLimit(Long accountId, OtpPurpose purpose, Instant now) {
+    Optional<OtpCode> latestOtp =
+        otpCodeRepository.findFirstByUserAccountIdAndPurposeOrderByCreatedAtDesc(accountId, purpose);
+    if (latestOtp.isPresent() && latestOtp.get().getCreatedAt() != null) {
+      long secondsSinceLast = Duration.between(latestOtp.get().getCreatedAt(), now).getSeconds();
+      int cooldown = otpProperties.resendCooldownSeconds();
+      if (secondsSinceLast < cooldown) {
+        long retryAfter = Math.max(1L, cooldown - secondsSinceLast);
+        throw new BusinessException(
+            ErrorCode.ACCOUNT_OTP_RESEND_TOO_FAST,
+            "Vui lòng đợi ít nhất " + retryAfter + " giây trước khi yêu cầu gửi lại mã OTP.",
+            Map.of("retryAfterSeconds", retryAfter));
+      }
+    }
+
+    Instant windowStart = now.minus(otpProperties.window());
+    long countInWindow =
+        otpCodeRepository.countByUserAccountIdAndPurposeAndCreatedAtAfter(
+            accountId, purpose, windowStart);
+    if (countInWindow >= otpProperties.maxResendsPerWindow()) {
+      long retryAfter = otpProperties.window().toSeconds();
+      throw new BusinessException(
+          ErrorCode.ACCOUNT_OTP_RESEND_LIMIT_EXCEEDED,
+          "Bạn đã vượt quá số lần yêu cầu gửi mã OTP (tối đa "
+              + otpProperties.maxResendsPerWindow()
+              + " lần trong "
+              + otpProperties.windowMinutes()
+              + " phút). Vui lòng thử lại sau.",
+          Map.of("retryAfterSeconds", retryAfter));
+    }
+  }
+
+  private static String sha256Hex(String value) {
+    try {
+      MessageDigest digest = MessageDigest.getInstance("SHA-256");
+      return HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
+    } catch (NoSuchAlgorithmException ex) {
+      throw new IllegalStateException("JVM thiếu SHA-256", ex);
+    }
   }
 
   private static String blankToNull(String value) {
@@ -899,14 +958,18 @@ public class UserAccountServiceImpl implements UserAccountService {
                     new BusinessException(
                         ErrorCode.RESOURCE_NOT_FOUND, "Không tìm thấy tài khoản với id: " + id));
 
+    Instant now = clock.instant();
     if (account.getStatus() != UserAccountStatus.INACTIVE) {
       account.setStatus(UserAccountStatus.INACTIVE);
-      account.setDeletedAt(Instant.now());
+      account.setDeletedAt(now);
+      account.incrementTokenVersion();
       userAccountRepository.save(account);
     }
 
-    // Đăng xuất và thu hồi mọi session / refresh token
+    // Đăng xuất, thu hồi mọi refresh token, OTP và reset token còn hiệu lực
     authenticationService.revokeAllTokens(id);
+    otpCodeRepository.invalidateAllUnconsumedByAccountId(id, now);
+    passwordResetTokenRepository.invalidateAllActiveByAccountId(id, now);
 
     auditLogService.recordSuccess(
         new AuditEntry(

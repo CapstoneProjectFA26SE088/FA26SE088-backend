@@ -48,6 +48,27 @@ class JwtTokenProviderTest {
         .isInstanceOf(WeakKeyException.class);
   }
 
+  @Test
+  void passwordResetJwtIsRejectedAsAccessToken() {
+    JwtTokenProvider provider = provider(randomKey(32), Duration.ofMinutes(15));
+    String resetJwt = provider.generatePasswordResetToken(42L, "a@example.com");
+
+    assertThatThrownBy(() -> provider.parseAccountId(resetJwt))
+        .isInstanceOf(JwtException.class);
+    assertThatThrownBy(() -> provider.parseAccessToken(resetJwt))
+        .isInstanceOf(JwtException.class);
+  }
+
+  @Test
+  void accessTokenCarriesTokenVersion() {
+    JwtTokenProvider provider = provider(randomKey(32), Duration.ofMinutes(15));
+    String token = provider.generateAccessToken(42L, "a@example.com", UserAccountRole.ADMIN, 7);
+
+    JwtTokenProvider.AccessTokenClaims claims = provider.parseAccessToken(token);
+    assertThat(claims.accountId()).isEqualTo(42L);
+    assertThat(claims.tokenVersion()).isEqualTo(7);
+  }
+
   private static JwtTokenProvider provider(String secret, Duration ttl) {
     return new JwtTokenProvider(new JwtProperties(secret, ttl, Duration.ofDays(7)));
   }

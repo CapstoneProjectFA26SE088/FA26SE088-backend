@@ -126,7 +126,7 @@ public class SecurityConfig {
                         new ProblemDetailAuthenticationEntryPoint(exceptionResolver))
                     .accessDeniedHandler(new ProblemDetailAccessDeniedHandler(exceptionResolver)))
         .addFilterBefore(
-            new JwtAuthenticationFilter(jwtTokenProvider, authenticationService),
+            new JwtAuthenticationFilter(jwtTokenProvider, authenticationService, exceptionResolver),
             UsernamePasswordAuthenticationFilter.class)
         .build();
   }

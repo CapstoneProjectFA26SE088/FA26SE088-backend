@@ -51,6 +51,11 @@ public class OtpCode extends BaseEntity {
 
   /** Mã còn được phép nhập thử tại thời điểm {@code now}. */
   public boolean isUsableAt(Instant now) {
-    return consumedAt == null && expiresAt.isAfter(now) && failedAttempts < MAX_FAILED_ATTEMPTS;
+    return isUsableAt(now, MAX_FAILED_ATTEMPTS);
+  }
+
+  /** Mã còn được phép nhập thử tại thời điểm {@code now} với ngưỡng sai tối đa cấu hình. */
+  public boolean isUsableAt(Instant now, int maxFailedAttempts) {
+    return consumedAt == null && expiresAt.isAfter(now) && failedAttempts < maxFailedAttempts;
   }
 }

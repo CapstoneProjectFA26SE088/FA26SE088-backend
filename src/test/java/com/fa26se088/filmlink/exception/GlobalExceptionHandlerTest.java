@@ -30,16 +30,33 @@ class GlobalExceptionHandlerTest {
 
   @Test
   void businessExceptionCarriesErrorCodeMessageCodeAndProperties() {
-    ProblemDetail problem =
+    ResponseEntity<ProblemDetail> response =
         handler.handleBusinessException(
             new BusinessException(
                 ErrorCode.ACCOUNT_INVALID_CREDENTIALS, "x", Map.of("extra", "value")));
+    ProblemDetail problem = response.getBody();
 
+    assertThat(problem).isNotNull();
     assertThat(problem.getStatus()).isEqualTo(401);
     assertThat(problem.getProperties())
         .containsEntry("errorCode", "ACCOUNT_INVALID_CREDENTIALS")
         .containsEntry("messageCode", "MSG09")
         .containsEntry("extra", "value");
+  }
+
+  @Test
+  void businessExceptionWithRetryAfterSetsHttpHeader() {
+    ResponseEntity<ProblemDetail> response =
+        handler.handleBusinessException(
+            new BusinessException(
+                ErrorCode.ACCOUNT_OTP_RESEND_TOO_FAST,
+                "Đợi 45 giây.",
+                Map.of("retryAfterSeconds", 45L)));
+
+    assertThat(response.getStatusCode().value()).isEqualTo(429);
+    assertThat(response.getHeaders().getFirst("Retry-After")).isEqualTo("45");
+    assertThat(response.getBody()).isNotNull();
+    assertThat(response.getBody().getProperties()).containsEntry("retryAfterSeconds", 45L);
   }
 
   /** Multipart vượt {@code spring.servlet.multipart.*}: 413 với mã của storage. */
@@ -61,10 +78,15 @@ class GlobalExceptionHandlerTest {
   @DisplayName("HD-02 VALIDATION_ERROR chỉ có property field -> vẫn có errors[].field")
   void validationErrorWithFieldPropertyGetsErrors() {
     ProblemDetail problem =
-        handler.handleBusinessException(
-            new BusinessException(
-                ErrorCode.VALIDATION_ERROR, "Cần 1–10 ảnh.", Map.of("field", "photos", "max", 10)));
+        handler
+            .handleBusinessException(
+                new BusinessException(
+                    ErrorCode.VALIDATION_ERROR,
+                    "Cần 1–10 ảnh.",
+                    Map.of("field", "photos", "max", 10)))
+            .getBody();
 
+    assertThat(problem).isNotNull();
     assertThat(problem.getProperties())
         .containsEntry("field", "photos")
         .containsEntry("max", 10)

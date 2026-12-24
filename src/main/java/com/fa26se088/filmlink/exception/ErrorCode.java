@@ -64,6 +64,12 @@ public enum ErrorCode {
   EXPERT_ALREADY_GRANTED(HttpStatus.CONFLICT, null),
   /** UC10: hồ sơ Expert không còn chờ duyệt, kể cả khi hai Admin quyết định cùng lúc. */
   EXPERT_APPLICATION_ALREADY_DECIDED(HttpStatus.CONFLICT, null),
+  /** Wave OTP-1 (AUD-03): tài khoản bắt buộc đổi mật khẩu tạm trước khi gọi API nghiệp vụ. */
+  ACCOUNT_MUST_CHANGE_PASSWORD(HttpStatus.FORBIDDEN, null),
+  /** Wave OTP-1 (AUD-05): tài khoản đã bị vô hiệu hoá (INACTIVE). */
+  ACCOUNT_INACTIVE(HttpStatus.FORBIDDEN, null),
+  /** Wave OTP-1: vượt quá giới hạn tần suất yêu cầu. */
+  RATE_LIMIT_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, null),
 
   // --- lab ---
   LAB_NOT_FOUND(HttpStatus.NOT_FOUND, null),
