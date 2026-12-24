@@ -96,6 +96,24 @@ class NotificationServiceImplTest {
   }
 
   @Test
+  void notify_securityType_sendsEmailEvenWhenEmailNotificationDisabled() {
+    when(userAccountService.getNotificationPreference(ACCOUNT_ID))
+        .thenReturn(
+            Optional.of(
+                new AccountNotificationPreferenceResponse(
+                    ACCOUNT_ID, EMAIL, FULL_NAME, false, true, true, true)));
+
+    notificationService.notify(
+        ACCOUNT_ID,
+        NotificationType.SECURITY,
+        "Cảnh báo bảo mật: Mật khẩu đã được thay đổi",
+        "Mật khẩu tài khoản FilmLink của bạn vừa được thay đổi.",
+        null);
+
+    verify(emailClient).send(eq(EMAIL), anyString(), anyString());
+  }
+
+  @Test
   void notify_whenAccountNotFound_doesNotSendEmail() {
     when(userAccountService.getNotificationPreference(ACCOUNT_ID)).thenReturn(Optional.empty());
 

@@ -1952,10 +1952,24 @@ public class ServiceOrderServiceImpl implements ServiceOrderService {
     }
     ServiceOrder order = found.get();
     if (order.getStatus() != ServiceOrderStatus.AWAITING_PAYMENT) {
-      log.info(
-          "PaymentSucceededEvent for service order {} in status {}, skipping",
+      log.warn(
+          "PaymentSucceededEvent for service order {} in status {}, skipping state transition",
           order.getId(),
           order.getStatus());
+      if (order.getStatus() == ServiceOrderStatus.CANCELLED) {
+        auditLogService.recordSuccess(
+            new AuditEntry(
+                AuditAction.ORDER_FLAGGED_FOR_ADMIN,
+                AuditTargetType.SERVICE_ORDER,
+                order.getId(),
+                "Nhận PaymentSucceededEvent cho đơn dịch vụ đã CANCELLED; cần Admin đối soát hoàn"
+                    + " tiền.",
+                Map.of("status", order.getStatus().name()),
+                Map.of(
+                    "reason", "LATE_PAYMENT_ON_CANCELLED_ORDER",
+                    "paymentId", event.paymentId(),
+                    "amountVnd", event.amountVnd())));
+      }
       return;
     }
 

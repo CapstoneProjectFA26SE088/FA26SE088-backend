@@ -59,8 +59,8 @@ public interface PaymentGatewayClient {
 
   /**
    * Như {@link #buildPaymentUrl(String, long, String, String, String, String, String)} nhưng truyền
-   * mốc {@code createdAt} và {@code expiresAt} đã lưu của giao dịch để cổng đồng bộ hạn URL và
-   * đối soát QueryDR.
+   * mốc {@code createdAt} và {@code expiresAt} đã lưu của giao dịch để cổng đồng bộ hạn URL (AUD-04)
+   * và đối soát QueryDR.
    */
   default String buildPaymentUrl(
       String txnRef,

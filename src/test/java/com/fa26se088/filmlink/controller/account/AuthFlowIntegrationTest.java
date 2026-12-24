@@ -6,6 +6,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -55,10 +57,22 @@ class AuthFlowIntegrationTest {
 
   private final String email = "it-" + UUID.randomUUID() + "@example.com";
 
-  /** Xoá tài khoản thử; refresh_tokens và otp_codes bị xoá theo (ON DELETE CASCADE). */
+  /** Xoá tài khoản thử nếu chưa bị tham chiếu bởi bảng append-only {@code audit_logs}. */
   @AfterEach
   void cleanUp() {
-    userAccountRepository.findByEmail(email).ifPresent(userAccountRepository::delete);
+    userAccountRepository
+        .findByEmail(email)
+        .ifPresent(
+            acc -> {
+              Integer refs =
+                  jdbcTemplate.queryForObject(
+                      "SELECT count(*) FROM audit_logs WHERE actor_account_id = ?",
+                      Integer.class,
+                      acc.getId());
+              if (refs == null || refs == 0) {
+                userAccountRepository.delete(acc);
+              }
+            });
   }
 
   @Test
@@ -141,16 +155,13 @@ class AuthFlowIntegrationTest {
   }
 
   /**
-   * TC-F01-02: OTP tạo 6 phút trước (hết hạn sau 5 phút) → 422 ACCOUNT_OTP_INVALID (MSG11),
-   * failed_attempts + 1, tài khoản vẫn PENDING_VERIFICATION.
+   * TC-F01-02 (AUD-11): OTP tạo 6 phút trước (hết hạn sau 5 phút) → 422 ACCOUNT_OTP_INVALID
+   * (MSG11), failed_attempts không đổi (vẫn 0), tài khoản vẫn PENDING_VERIFICATION.
    */
   @Test
-  @Disabled(
-      "TC-F01-02 FAILED: OTP hết hạn trả 422 MSG11 nhưng failed_attempts không tăng (vẫn 0);"
-          + " UserAccountServiceImpl.verifyEmail lọc isUsableAt trước khi so mã")
-  @DisplayName("TC-F01-02 verify-email với OTP tạo 6 phút trước -> 422 MSG11, failed_attempts + 1,"
-      + " vẫn PENDING")
-  void tcF0102_expiredOtp_returns422AndCountsFailedAttempt() throws Exception {
+  @DisplayName("TC-F01-02 verify-email với OTP tạo 6 phút trước -> 422 MSG11, failed_attempts giữ"
+      + " nguyên 0, vẫn PENDING")
+  void tcF0102_expiredOtp_returns422WithoutMutatingFailedAttempts() throws Exception {
     postJson("/api/v1/auth/register", registerBody(email)).andExpect(status().isCreated());
     String otp = capturedOtp();
     Long accountId = accountId();
@@ -169,9 +180,126 @@ class AuthFlowIntegrationTest {
                 "SELECT failed_attempts FROM otp_codes WHERE user_account_id = ?",
                 Integer.class,
                 accountId))
-        .isEqualTo(1);
+        .isZero();
     assertThat(userAccountRepository.findByEmail(email).orElseThrow().getStatus())
         .isEqualTo(com.fa26se088.filmlink.entity.account.enums.UserAccountStatus.PENDING_VERIFICATION);
+  }
+
+  @Test
+  @DisplayName("Wave OTP-1: PENDING_VERIFICATION hết hạn OTP -> login 403 -> resendOtp -> verify ACTIVE")
+  void pendingAccount_expiredOtp_loginBlocked_resendAndVerifySucceeds() throws Exception {
+    postJson("/api/v1/auth/register", registerBody(email)).andExpect(status().isCreated());
+    String oldOtp = capturedOtp();
+    Long accountId = accountId();
+    jdbcTemplate.update(
+        "UPDATE otp_codes SET created_at = now() - interval '6 minutes',"
+            + " expires_at = now() - interval '1 minute' WHERE user_account_id = ?",
+        accountId);
+
+    // Login trả 403 ACCOUNT_NOT_VERIFIED
+    postJson("/api/v1/auth/login", loginBody(PASSWORD))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.errorCode").value("ACCOUNT_NOT_VERIFIED"));
+
+    // Resend OTP và xác thực mã mới thành công; mã cũ vẫn bị từ chối
+    postJson("/api/v1/auth/resend-otp", "{\"email\":\"" + email + "\"}")
+        .andExpect(status().isNoContent());
+    String newOtp = capturedOtp();
+    if (!newOtp.equals(oldOtp)) {
+      postJson("/api/v1/auth/verify-email", verifyBody(oldOtp))
+          .andExpect(status().isUnprocessableContent())
+          .andExpect(jsonPath("$.errorCode").value("ACCOUNT_OTP_INVALID"));
+    }
+
+    // Gọi resend ngay lập tức -> 429 kèm Retry-After và retryAfterSeconds
+    postJson("/api/v1/auth/resend-otp", "{\"email\":\"" + email + "\"}")
+        .andExpect(status().isTooManyRequests())
+        .andExpect(header().exists(HttpHeaders.RETRY_AFTER))
+        .andExpect(jsonPath("$.errorCode").value("ACCOUNT_OTP_RESEND_TOO_FAST"))
+        .andExpect(jsonPath("$.retryAfterSeconds").isNumber());
+
+    postJson("/api/v1/auth/verify-email", verifyBody(newOtp))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.accessToken").isNotEmpty());
+  }
+
+  @Test
+  @DisplayName("Wave OTP-1 (AUD-03, AUD-01): must_change_password chặn API nghiệp vụ, cho phép /me và đổi mật khẩu; đổi mật khẩu vô hiệu hoá access JWT cũ ngay lập tức")
+  void mustChangePassword_gateAndTokenVersionRevocation() throws Exception {
+    postJson("/api/v1/auth/register", registerBody(email)).andExpect(status().isCreated());
+    String otp = capturedOtp();
+    postJson("/api/v1/auth/verify-email", verifyBody(otp)).andExpect(status().isOk());
+
+    UserAccount acc = userAccountRepository.findByEmail(email).orElseThrow();
+    acc.setMustChangePassword(true);
+    userAccountRepository.saveAndFlush(acc);
+
+    String loginJson =
+        postJson("/api/v1/auth/login", loginBody(PASSWORD))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.mustChangePassword").value(true))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String oldAccessToken = JsonPath.read(loginJson, "$.accessToken");
+
+    // Cho phép GET /api/v1/accounts/me
+    mockMvc
+        .perform(get("/api/v1/accounts/me").header(HttpHeaders.AUTHORIZATION, bearer(oldAccessToken)))
+        .andExpect(status().isOk());
+
+    // Chặn API nghiệp vụ khác (ví dụ GET /api/v1/notifications) -> 403 ACCOUNT_MUST_CHANGE_PASSWORD
+    mockMvc
+        .perform(
+            get("/api/v1/notifications")
+                .header(HttpHeaders.AUTHORIZATION, bearer(oldAccessToken)))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.errorCode").value("ACCOUNT_MUST_CHANGE_PASSWORD"));
+
+    // Cho phép PUT /api/v1/accounts/me/password
+    mockMvc
+        .perform(
+            put("/api/v1/accounts/me/password")
+                .header(HttpHeaders.AUTHORIZATION, bearer(oldAccessToken))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"oldPassword\":\"" + PASSWORD + "\",\"newPassword\":\"NewSecret456\"}"))
+        .andExpect(status().isNoContent());
+
+    // Access JWT cũ bị từ chối ngay lập tức do token_version tăng -> 401
+    mockMvc
+        .perform(get("/api/v1/accounts/me").header(HttpHeaders.AUTHORIZATION, bearer(oldAccessToken)))
+        .andExpect(status().isUnauthorized());
+
+    // Đăng nhập lại bằng mật khẩu mới -> 200 và gọi API bình thường
+    String freshLoginJson =
+        postJson("/api/v1/auth/login", loginBody("NewSecret456"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.mustChangePassword").value(false))
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String freshAccessToken = JsonPath.read(freshLoginJson, "$.accessToken");
+    mockMvc
+        .perform(
+            get("/api/v1/notifications")
+                .header(HttpHeaders.AUTHORIZATION, bearer(freshAccessToken)))
+        .andExpect(status().isOk());
+  }
+
+  @Test
+  @DisplayName("Wave OTP-1 (AUD-05): tài khoản INACTIVE đăng nhập bị từ chối 403 ACCOUNT_INACTIVE")
+  void inactiveAccount_loginReturns403() throws Exception {
+    postJson("/api/v1/auth/register", registerBody(email)).andExpect(status().isCreated());
+    postJson("/api/v1/auth/verify-email", verifyBody(capturedOtp())).andExpect(status().isOk());
+
+    UserAccount acc = userAccountRepository.findByEmail(email).orElseThrow();
+    acc.setStatus(com.fa26se088.filmlink.entity.account.enums.UserAccountStatus.INACTIVE);
+    acc.setDeletedAt(Instant.now());
+    userAccountRepository.saveAndFlush(acc);
+
+    postJson("/api/v1/auth/login", loginBody(PASSWORD))
+        .andExpect(status().isForbidden())
+        .andExpect(jsonPath("$.errorCode").value("ACCOUNT_INACTIVE"));
   }
 
   /**

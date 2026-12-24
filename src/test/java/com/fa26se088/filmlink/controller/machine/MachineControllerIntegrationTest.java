@@ -1181,7 +1181,22 @@ class MachineControllerIntegrationTest {
 
       String wf04OwnerToken =
           jwtTokenProvider.generateAccessToken(
-              wf04Owner.getId(), wf04Owner.getEmail(), wf04Owner.getRole());
+              wf04Owner.getId(), wf04Owner.getEmail(), wf04Owner.getRole(), wf04Owner.getTokenVersion());
+
+      // Wave OTP-1 (AUD-03): Chủ Lab mới duyệt có must_change_password=true phải bị chặn 403 trước khi đổi mật khẩu tạm
+      assertThat(wf04Owner.isMustChangePassword()).isTrue();
+      mockMvc
+          .perform(
+              post("/api/v1/film-labs/me/packages")
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + wf04OwnerToken)
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content("{}"))
+          .andExpect(status().isForbidden())
+          .andExpect(jsonPath("$.errorCode", is("ACCOUNT_MUST_CHANGE_PASSWORD")));
+
+      // Giả lập chủ Lab đã hoàn tất đổi mật khẩu tạm để tiếp tục WF-04
+      wf04Owner.setMustChangePassword(false);
+      userAccountRepository.saveAndFlush(wf04Owner);
 
       // Bước 3 (UC13 & BR-57): Tạo gói ON_SALE nhưng chưa có máy -> bật nhận đơn bị chặn 422 MSG32
       String packageBody =

@@ -37,4 +37,16 @@ public interface AuthenticationService {
    * không ACTIVE.
    */
   Optional<AuthenticatedAccount> loadActiveAccount(Long accountId);
+
+  /**
+   * Nạp phiên tài khoản ACTIVE kèm {@code tokenVersion} và {@code mustChangePassword} cho {@code
+   * JwtAuthenticationFilter} (AUD-01, AUD-03).
+   */
+  default Optional<ActiveAccountSession> loadActiveAccountSession(Long accountId) {
+    return loadActiveAccount(accountId)
+        .map(principal -> new ActiveAccountSession(principal, 0, false));
+  }
+
+  record ActiveAccountSession(
+      AuthenticatedAccount principal, int tokenVersion, boolean mustChangePassword) {}
 }

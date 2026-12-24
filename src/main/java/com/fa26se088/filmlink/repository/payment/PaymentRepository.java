@@ -142,6 +142,25 @@ public interface PaymentRepository
       @Param("purposes") Collection<PaymentPurpose> purposes,
       @Param("now") Instant now);
 
+  /** Danh sách ID các lượt thu tiền PENDING quá hạn link để job xử lý từng bản ghi trong REQUIRES_NEW. */
+  @Query(
+      """
+      SELECT p.id FROM Payment p
+      WHERE p.status = :status
+        AND p.direction = :direction
+        AND p.purpose IN :purposes
+        AND p.paymentUrlExpiresAt < :now
+      ORDER BY p.id
+      """)
+  List<Long> findStalePendingIds(
+      @Param("status") PaymentStatus status,
+      @Param("direction") PaymentDirection direction,
+      @Param("purposes") Collection<PaymentPurpose> purposes,
+      @Param("now") Instant now);
+
+  /** Kiểm tra đã tồn tại giao dịch hoàn tiền theo giao dịch gốc và mục đích hay chưa (chống trùng IPN muộn). */
+  boolean existsByRefundedPaymentIdAndPurpose(Long refundedPaymentId, PaymentPurpose purpose);
+
   List<Payment> findByCommissionDebtIdAndStatus(Long commissionDebtId, PaymentStatus status);
 
   /** UH-19: danh sách ID giao dịch VNPAY PENDING quá 15 phút và trong cửa sổ 24 giờ để đối soát QueryDR. */

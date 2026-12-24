@@ -129,6 +129,12 @@ public interface UserAccountService {
   void purgeUnverifiedAccounts();
 
   /**
+   * Wave OTP-1 (AUD-09): dọn dẹp các bản ghi {@code otp_codes} và {@code password_reset_tokens}
+   * cũ đã hết hạn, đã tiêu thụ hoặc đã vô hiệu hoá. Idempotent.
+   */
+  int cleanupExpiredOtpsAndResetTokens();
+
+  /**
    * Tạo tài khoản Admin mới (yêu cầu quyền ADMIN, BR-32 ghi audit log).
    *
    * <p>Tài khoản có role ADMIN, trạng thái ACTIVE ngay lập tức.

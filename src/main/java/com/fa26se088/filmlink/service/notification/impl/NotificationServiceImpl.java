@@ -98,8 +98,8 @@ public class NotificationServiceImpl implements NotificationService {
       return;
     }
 
-    // 2. Tôn trọng cờ is_email_notification_enabled của người dùng
-    if (!preference.emailNotificationEnabled()) {
+    // 2. Tôn trọng cờ is_email_notification_enabled, trừ cảnh báo bảo mật (SECURITY) luôn gửi
+    if (type != NotificationType.SECURITY && !preference.emailNotificationEnabled()) {
       log.info(
           "[Notification] Bỏ qua gửi email tới accountId={} ({}) do người dùng đã tắt tuỳ chọn nhận thông báo qua email (is_email_notification_enabled = false). Type={}, Title={}",
           accountId,

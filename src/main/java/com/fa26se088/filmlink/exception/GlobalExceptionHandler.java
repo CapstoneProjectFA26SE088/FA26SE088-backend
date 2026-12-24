@@ -51,7 +51,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
   private static final String INVALID_DATA = "Dữ liệu gửi lên không hợp lệ.";
 
   @ExceptionHandler(BusinessException.class)
-  public ProblemDetail handleBusinessException(BusinessException ex) {
+  public ResponseEntity<ProblemDetail> handleBusinessException(BusinessException ex) {
     ProblemDetail problem = toProblem(ex.getErrorCode(), ex.getMessage());
     ex.getProperties().forEach(problem::setProperty);
     // Service chỉ gửi property "field": bổ sung errors[] để FE đọc mọi lỗi validation một kiểu.
@@ -60,7 +60,12 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         && ex.getProperties().get(FIELD) instanceof String field) {
       problem.setProperty(ERRORS, List.of(new FieldViolation(field, ex.getMessage())));
     }
-    return problem;
+    ResponseEntity.BodyBuilder responseBuilder = ResponseEntity.status(problem.getStatus());
+    Object retryAfter = ex.getProperties().get("retryAfterSeconds");
+    if (retryAfter instanceof Number seconds && seconds.longValue() > 0) {
+      responseBuilder.header(HttpHeaders.RETRY_AFTER, String.valueOf(seconds.longValue()));
+    }
+    return responseBuilder.body(problem);
   }
 
   /** Chưa đăng nhập hoặc access token không hợp lệ. */

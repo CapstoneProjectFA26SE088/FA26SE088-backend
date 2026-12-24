@@ -98,9 +98,10 @@ class ChangePasswordIntegrationTest {
     account.setMustChangePassword(false);
     userAccountRepository.save(account);
 
-    // Cấp access token cho request
+    // Cấp access token cho request (khớp tokenVersion hiện tại)
     accessToken =
-        jwtTokenProvider.generateAccessToken(account.getId(), account.getEmail(), account.getRole());
+        jwtTokenProvider.generateAccessToken(
+            account.getId(), account.getEmail(), account.getRole(), account.getTokenVersion());
   }
 
   @Test

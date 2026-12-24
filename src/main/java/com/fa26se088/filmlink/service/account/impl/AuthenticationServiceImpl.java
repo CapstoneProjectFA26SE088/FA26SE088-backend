@@ -130,6 +130,9 @@ public class AuthenticationServiceImpl implements AuthenticationService {
               ErrorCode.ACCOUNT_LOCKED,
               "Tài khoản đã bị khoá.",
               Map.of("lockReason", account.getLockReason()));
+      case INACTIVE ->
+          throw new BusinessException(
+              ErrorCode.ACCOUNT_INACTIVE, "Tài khoản đã bị vô hiệu hoá.");
       case PENDING_VERIFICATION ->
           throw new BusinessException(
               ErrorCode.ACCOUNT_NOT_VERIFIED, "Tài khoản chưa xác thực email.");
@@ -209,10 +212,21 @@ public class AuthenticationServiceImpl implements AuthenticationService {
   @Override
   @Transactional(readOnly = true)
   public Optional<AuthenticatedAccount> loadActiveAccount(Long accountId) {
+    return loadActiveAccountSession(accountId).map(ActiveAccountSession::principal);
+  }
+
+  @Override
+  @Transactional(readOnly = true)
+  public Optional<ActiveAccountSession> loadActiveAccountSession(Long accountId) {
     return userAccountRepository
         .findById(accountId)
         .filter(account -> account.getStatus() == UserAccountStatus.ACTIVE)
-        .map(account -> new AuthenticatedAccount(account.getId(), account.getEmail(), account.getRole()));
+        .map(
+            account ->
+                new ActiveAccountSession(
+                    new AuthenticatedAccount(account.getId(), account.getEmail(), account.getRole()),
+                    account.getTokenVersion(),
+                    account.isMustChangePassword()));
   }
 
   // ─── Helpers: khoá tạm do Moderator (UC50) ─────────────────────────────────
@@ -312,7 +326,8 @@ public class AuthenticationServiceImpl implements AuthenticationService {
     refreshTokenRepository.save(refreshToken);
 
     String accessToken =
-        jwtTokenProvider.generateAccessToken(account.getId(), account.getEmail(), account.getRole());
+        jwtTokenProvider.generateAccessToken(
+            account.getId(), account.getEmail(), account.getRole(), account.getTokenVersion());
     TokenResponse response =
         new TokenResponse(
             accessToken,
