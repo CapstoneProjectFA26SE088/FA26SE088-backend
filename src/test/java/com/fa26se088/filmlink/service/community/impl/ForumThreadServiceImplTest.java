@@ -9,9 +9,14 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
+import com.fa26se088.filmlink.dto.community.request.LockForumThreadRequest;
 import com.fa26se088.filmlink.dto.community.response.ForumThreadResponse;
+import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
+import com.fa26se088.filmlink.entity.audit.enums.AuditTargetType;
 import com.fa26se088.filmlink.entity.community.ForumAnswer;
 import com.fa26se088.filmlink.entity.community.ForumThread;
 import com.fa26se088.filmlink.entity.community.enums.ContentStatus;
@@ -26,6 +31,7 @@ import com.fa26se088.filmlink.repository.community.ForumThreadRepository;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -42,8 +48,9 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.test.util.ReflectionTestUtils;
 
 /**
- * UC41: tác giả thread chọn câu trả lời hay nhất ({@link ForumThreadServiceImpl#acceptAnswer}).
- * Report 5: Func115. Repository, reader và event publisher đều là mock.
+ * UC41: tác giả thread chọn câu trả lời hay nhất ({@link ForumThreadServiceImpl#acceptAnswer},
+ * Report 5: Func115); BR-15, BR-32: Moderator khoá thread ({@link ForumThreadServiceImpl#lock},
+ * Func129). Repository, reader và event publisher đều là mock.
  */
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
@@ -54,6 +61,9 @@ class ForumThreadServiceImplTest {
   private static final long THREAD_ID = 100L;
   private static final long ANSWER_ID = 500L;
   private static final long PREVIOUS_ANSWER_ID = 400L;
+  private static final long MODERATOR_ID = 40L;
+  private static final Instant NOW = Instant.parse("2026-12-23T03:00:00Z");
+  private static final String LOCK_REASON = "Nội dung tranh cãi gay gắt";
 
   @Mock private ForumThreadRepository threadRepository;
   @Mock private ForumAnswerRepository answerRepository;
@@ -125,7 +135,7 @@ class ForumThreadServiceImplTest {
     ForumThreadResponse response = service.acceptAnswer(AUTHOR_ID, THREAD_ID, ANSWER_ID);
 
     verify(threadRepository, never()).updateAcceptedAnswer(anyLong(), any());
-    verify(eventPublisher, never()).publishEvent(any());
+    verifyNoInteractions(eventPublisher);
     assertThat(response.acceptedAnswerId()).isEqualTo(ANSWER_ID);
   }
 
@@ -210,14 +220,103 @@ class ForumThreadServiceImplTest {
         ErrorCode.FORUM_THREAD_NOT_FOUND);
   }
 
+  // ---------------------------------------------------------------- Func129 lock
+
+  @Test
+  @DisplayName("Func129-UTCID01 lock saves the lock, writes an audit and notifies the author")
+  void lock_openThread_locksAuditsAndNotifies() {
+    lock(LOCK_REASON);
+
+    verify(threadRepository).updateLock(THREAD_ID, NOW, MODERATOR_ID);
+    ArgumentCaptor<AuditEntry> audit = ArgumentCaptor.forClass(AuditEntry.class);
+    verify(auditLogService).recordSuccess(audit.capture());
+    assertThat(audit.getValue().action()).isEqualTo(AuditAction.FORUM_THREAD_LOCKED);
+    assertThat(audit.getValue().targetType()).isEqualTo(AuditTargetType.FORUM_THREAD);
+    assertThat(audit.getValue().targetId()).isEqualTo(THREAD_ID);
+    assertThat(audit.getValue().reason()).isEqualTo(LOCK_REASON);
+    assertThat(audit.getValue().before()).containsEntry("locked", false);
+    assertThat(audit.getValue().after()).containsEntry("locked", true);
+    NotificationEvent event = lockNotification();
+    assertThat(event.accountId()).isEqualTo(AUTHOR_ID);
+    assertThat(event.type()).isEqualTo(NotificationType.COMMUNITY);
+    assertThat(event.body()).contains("Hỏi về Portra 400 khi chụp đêm", LOCK_REASON);
+  }
+
+  @Test
+  @DisplayName("Func129-UTCID02 lock with a 10 character reason after trimming is allowed")
+  void lock_tenCharacterReason_isAllowed() {
+    lock("  1234567890  ");
+
+    verify(threadRepository).updateLock(THREAD_ID, NOW, MODERATOR_ID);
+    assertThat(lockNotification().body()).endsWith("Lý do: 1234567890");
+  }
+
+  @Test
+  @DisplayName("Func129-UTCID03 lock shortens a 150 character title to 100 in the notification")
+  void lock_longTitle_isShortenedInNotification() {
+    thread.setTitle("a".repeat(150));
+
+    lock(LOCK_REASON);
+
+    assertThat(lockNotification().body())
+        .contains("\"" + "a".repeat(99) + "…\"")
+        .endsWith(LOCK_REASON);
+  }
+
+  @Test
+  @DisplayName("Func129-UTCID04 lock with a 9 character reason after trimming is refused")
+  void lock_nineCharacterReason_isInvalid() {
+    assertLockRefused(THREAD_ID, "  123456789  ", ErrorCode.VALIDATION_ERROR);
+  }
+
+  @Test
+  @DisplayName("Func129-UTCID05 lock counts 9 emoji as 9 characters and refuses the reason")
+  void lock_nineEmojiReason_isInvalid() {
+    assertLockRefused(THREAD_ID, "😀".repeat(9), ErrorCode.VALIDATION_ERROR);
+  }
+
+  @Test
+  @DisplayName("Func129-UTCID06 lock an already locked thread is FORUM_THREAD_LOCK_INVALID")
+  void lock_alreadyLocked_isInvalid() {
+    ReflectionTestUtils.setField(thread, "lockedAt", NOW.minusSeconds(60));
+
+    assertLockRefused(THREAD_ID, LOCK_REASON, ErrorCode.FORUM_THREAD_LOCK_INVALID);
+  }
+
+  @Test
+  @DisplayName("Func129-UTCID07 lock a thread that does not exist is FORUM_THREAD_NOT_FOUND")
+  void lock_threadMissing_isNotFound() {
+    assertLockRefused(999L, LOCK_REASON, ErrorCode.FORUM_THREAD_NOT_FOUND);
+  }
+
   // --- helpers ---
+
+  private void lock(String reason) {
+    when(clock.instant()).thenReturn(NOW);
+    service.lock(MODERATOR_ID, THREAD_ID, new LockForumThreadRequest(reason));
+  }
+
+  private NotificationEvent lockNotification() {
+    ArgumentCaptor<Object> event = ArgumentCaptor.forClass(Object.class);
+    verify(eventPublisher).publishEvent(event.capture());
+    return (NotificationEvent) event.getValue();
+  }
+
+  private void assertLockRefused(long threadId, String reason, ErrorCode expected) {
+    assertThatThrownBy(
+            () -> service.lock(MODERATOR_ID, threadId, new LockForumThreadRequest(reason)))
+        .isInstanceOfSatisfying(
+            BusinessException.class, ex -> assertThat(ex.getErrorCode()).isEqualTo(expected));
+    verify(threadRepository, never()).updateLock(anyLong(), any(), any());
+    verifyNoInteractions(auditLogService, eventPublisher);
+  }
 
   private void assertErrorAndNoChange(Runnable call, ErrorCode expected) {
     assertThatThrownBy(call::run)
         .isInstanceOfSatisfying(
             BusinessException.class, ex -> assertThat(ex.getErrorCode()).isEqualTo(expected));
     verify(threadRepository, never()).updateAcceptedAnswer(anyLong(), any());
-    verify(eventPublisher, never()).publishEvent(any());
+    verifyNoInteractions(eventPublisher);
   }
 
   private void givenAnswer(long id, long threadId, long authorId, ContentStatus status) {
