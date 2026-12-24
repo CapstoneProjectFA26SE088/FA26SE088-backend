@@ -64,6 +64,16 @@ public enum ErrorCode {
   EXPERT_ALREADY_GRANTED(HttpStatus.CONFLICT, null),
   /** UC10: hồ sơ Expert không còn chờ duyệt, kể cả khi hai Admin quyết định cùng lúc. */
   EXPERT_APPLICATION_ALREADY_DECIDED(HttpStatus.CONFLICT, null),
+  /** UC11: Admin không được tự khoá chính tài khoản đang đăng nhập. */
+  ACCOUNT_SELF_LOCK_NOT_ALLOWED(HttpStatus.CONFLICT, null),
+  /** UC11, BR-36: chủ lab đang có đơn mở; yêu cầu xác nhận trước khi khoá tài khoản. */
+  ACCOUNT_LOCK_CONFIRMATION_REQUIRED(HttpStatus.CONFLICT, null),
+  /** UC11: không thể thu hồi quyền Moderator của tài khoản không phải Moderator. */
+  ACCOUNT_ROLE_CHANGE_NOT_ALLOWED(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** UC11: trạng thái tài khoản không hợp lệ cho thao tác khoá / mở khoá / cấp lại mật khẩu. */
+  ACCOUNT_STATUS_INVALID(HttpStatus.CONFLICT, null),
+  /** UC08: hồ sơ đăng ký Film Lab phải có ít nhất 1 tài liệu loại BUSINESS_LICENSE. */
+  LAB_APPLICATION_LICENSE_REQUIRED(HttpStatus.BAD_REQUEST, null),
 
   // --- lab ---
   LAB_NOT_FOUND(HttpStatus.NOT_FOUND, null),
@@ -141,6 +151,8 @@ public enum ErrorCode {
   ORDER_EXPRESS_NOT_OFFERED(HttpStatus.UNPROCESSABLE_CONTENT, null),
   /** BR-61, UH-54: lab hết suất Express trong khoảng ngày cam kết. */
   ORDER_EXPRESS_FULL(HttpStatus.CONFLICT, null),
+  /** UC31, BR-24: đơn PAY_AT_LAB chưa được Photographer xác nhận thu tiền nên chưa thể đóng. */
+  ORDER_PAY_AT_LAB_NOT_CONFIRMED(HttpStatus.CONFLICT, null),
 
   // --- archive ---
   /** UC26: link file gốc không truy cập được (không trả 2xx, quá thời gian, host nội bộ). */
@@ -175,6 +187,12 @@ public enum ErrorCode {
   COMMISSION_RATE_RULE_NOT_FOUND(HttpStatus.NOT_FOUND, null),
   COMMISSION_RATE_RULE_ALREADY_EXISTS(HttpStatus.CONFLICT, null),
   COMMISSION_RATE_RULE_INVALID_TARGET(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** UC31: số tiền thu tại lab không khớp tổng tiền cần thu của đơn hàng. */
+  PAY_AT_LAB_AMOUNT_MISMATCH(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** UC31: đơn hàng đã được ghi nhận thu tiền tại lab trước đó (hoặc đã vượt giới hạn ghi lại). */
+  PAY_AT_LAB_ALREADY_RECORDED(HttpStatus.CONFLICT, null),
+  /** UC31: đơn hàng không dùng PAY_AT_LAB hoặc chưa ở trạng thái cho phép ghi nhận thu tiền. */
+  PAY_AT_LAB_NOT_ALLOWED(HttpStatus.CONFLICT, null),
 
   // --- marketplace (consignment WF-05) ---
   CONSIGNMENT_NOT_ACCEPTING(HttpStatus.UNPROCESSABLE_CONTENT, null),
@@ -192,6 +210,12 @@ public enum ErrorCode {
   CONSIGNMENT_SALE_NOT_FOUND(HttpStatus.NOT_FOUND, null),
   CONSIGNMENT_OFFER_EXPIRED(HttpStatus.CONFLICT, null),
   CONSIGNMENT_OFFER_MAX_ROUNDS_EXCEEDED(HttpStatus.CONFLICT, "MSG35"),
+  /** UC48: tin ký gửi đang bị khoá giữ chỗ (LOCKED) hoặc đã bán (SOLD), không thể chỉnh sửa. */
+  LISTING_LOCKED(HttpStatus.CONFLICT, null),
+  /** UC48: xung đột phiên bản (Optimistic Locking) khi cập nhật tin ký gửi. */
+  LISTING_VERSION_CONFLICT(HttpStatus.CONFLICT, null),
+  /** UC66: đã quá thời hạn 7 ngày kể từ lúc bàn giao để yêu cầu trả hàng ký gửi. */
+  CONSIGNMENT_RETURN_WINDOW_EXPIRED(HttpStatus.UNPROCESSABLE_CONTENT, null),
 
   // --- community (UC37, UC38, UC39, UC43, UC44) ---
   /** Đơn chưa có đánh giá, hoặc đánh giá không thuộc người gọi (không lộ là có tồn tại). */
@@ -251,6 +275,16 @@ public enum ErrorCode {
   MODERATION_SANCTION_NOT_ALLOWED(HttpStatus.BAD_REQUEST, null),
   /** UH-31: action không đủ điều kiện hoàn tác. */
   MODERATION_RESTORE_INVALID(HttpStatus.CONFLICT, null),
+  /** UC51, UC52: khiếu nại không tồn tại hoặc người gọi không thuộc hai bên liên quan. */
+  COMPLAINT_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** UC51: đơn hàng đã quá thời hạn khiếu nại kể từ ngày đóng đơn. */
+  COMPLAINT_WINDOW_EXPIRED(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** UC52: trạng thái khiếu nại không hợp lệ cho thao tác yêu cầu. */
+  COMPLAINT_STATUS_INVALID(HttpStatus.CONFLICT, null),
+  /** UC52: số tiền hoàn vượt quá số tiền thực thu ròng của đơn hàng. */
+  COMPLAINT_REFUND_EXCEEDS_PAID(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** UC51: file bằng chứng khiếu nại vượt giới hạn số lượng, dung lượng hoặc định dạng. */
+  COMPLAINT_EVIDENCE_INVALID(HttpStatus.BAD_REQUEST, null),
 
   // --- delivery / geocoding (client/maps, client/delivery) ---
   /** DEL-GEO-01: API key Google Maps chưa được cấu hình. */
@@ -261,6 +295,12 @@ public enum ErrorCode {
   GEOCODING_API_ERROR(HttpStatus.BAD_GATEWAY, null),
   /** Chưa bật Delivery Partner nào (ví dụ {@code GHN_ENABLED=false} trên CI / máy dev). */
   DELIVERY_PROVIDER_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, null),
+  /** UC21, UC27: vận đơn không tồn tại hoặc không thuộc quyền xem của người gọi. */
+  SHIPMENT_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** UC21, BR-41: trạng thái hoặc chế độ vận đơn không hợp lệ cho thao tác yêu cầu. */
+  SHIPMENT_STATUS_INVALID(HttpStatus.CONFLICT, null),
+  /** UC21: webhook đối tác giao nhận không hợp lệ hoặc thiếu secret xác thực. */
+  DELIVERY_WEBHOOK_UNAUTHORIZED(HttpStatus.UNAUTHORIZED, null),
 
   // --- notification / email (client/notification) ---
   NOTIFICATION_NOT_FOUND(HttpStatus.NOT_FOUND, null),

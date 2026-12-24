@@ -1,5 +1,6 @@
 package com.fa26se088.filmlink.client.payment;
 
+import java.time.Instant;
 import java.util.Map;
 
 /**
@@ -54,6 +55,27 @@ public interface PaymentGatewayClient {
       String clientIp,
       String returnUrl) {
     return buildPaymentUrl(txnRef, amountVnd, orderInfo, bankCode, locale, clientIp);
+  }
+
+  /**
+   * Như {@link #buildPaymentUrl(String, long, String, String, String, String, String)} nhưng truyền
+   * mốc {@code createdAt} và {@code expiresAt} đã lưu của giao dịch để cổng đồng bộ hạn URL và
+   * đối soát QueryDR.
+   */
+  default String buildPaymentUrl(
+      String txnRef,
+      long amountVnd,
+      String orderInfo,
+      String bankCode,
+      String locale,
+      String clientIp,
+      String returnUrl,
+      Instant createdAt,
+      Instant expiresAt) {
+    if (returnUrl == null || returnUrl.isBlank()) {
+      return buildPaymentUrl(txnRef, amountVnd, orderInfo, bankCode, locale, clientIp);
+    }
+    return buildPaymentUrl(txnRef, amountVnd, orderInfo, bankCode, locale, clientIp, returnUrl);
   }
 
   /** {@code returnUrl} có nằm trong danh sách được phép hay không. */

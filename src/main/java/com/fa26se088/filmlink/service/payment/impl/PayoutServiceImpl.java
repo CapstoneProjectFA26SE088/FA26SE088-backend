@@ -36,13 +36,17 @@ import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.lab.FilmLabService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.notification.NotificationService;
+import com.fa26se088.filmlink.service.payment.CommissionService;
 import com.fa26se088.filmlink.service.payment.PaymentService;
 import com.fa26se088.filmlink.service.payment.PayoutService;
 import com.fa26se088.filmlink.service.payment.impl.PaymentReferenceLabelReader.AccountLabel;
+import com.fa26se088.filmlink.service.payment.impl.PaymentReferenceLabelReader.EligibleCancellationFeeOrder;
 import com.fa26se088.filmlink.service.payment.impl.PaymentReferenceLabelReader.OrderRef;
 import com.fa26se088.filmlink.service.payment.impl.PaymentReferenceLabelReader.SaleRef;
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
@@ -51,6 +55,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -89,6 +94,7 @@ public class PayoutServiceImpl implements PayoutService {
   private final StorageClient storageClient;
   private final Clock clock;
   private final PaymentReferenceLabelReader labelReader;
+  private final CommissionService commissionService;
 
   @Autowired
   public PayoutServiceImpl(
@@ -105,7 +111,8 @@ public class PayoutServiceImpl implements PayoutService {
       NotificationService notificationService,
       StorageClient storageClient,
       Clock clock,
-      PaymentReferenceLabelReader labelReader) {
+      PaymentReferenceLabelReader labelReader,
+      CommissionService commissionService) {
     this.payoutRepository = payoutRepository;
     this.payoutItemRepository = payoutItemRepository;
     this.payoutAccountRepository = payoutAccountRepository;
@@ -120,6 +127,7 @@ public class PayoutServiceImpl implements PayoutService {
     this.storageClient = storageClient;
     this.clock = clock;
     this.labelReader = labelReader;
+    this.commissionService = commissionService;
   }
 
   /** Constructor tương thích ngược cho unit test hiện hữu. */
@@ -151,6 +159,7 @@ public class PayoutServiceImpl implements PayoutService {
         notificationService,
         storageClient,
         clock,
+        null,
         null);
   }
 
@@ -175,6 +184,37 @@ public class PayoutServiceImpl implements PayoutService {
 
   @Override
   @Transactional
+  public List<Long> cancelUnpaidPayoutsForReturnedSale(Long consignmentSaleId) {
+    if (consignmentSaleId == null) {
+      return List.of();
+    }
+    List<PayoutItem> items = payoutItemRepository.findByConsignmentSaleIdIn(List.of(consignmentSaleId));
+    if (items.isEmpty()) {
+      return List.of();
+    }
+    List<Long> alreadyPaidIds = new ArrayList<>();
+    for (PayoutItem item : items) {
+      Payout payout = item.getPayout();
+      if (payout.getStatus() == PayoutStatus.PAID) {
+        alreadyPaidIds.add(payout.getId());
+        continue;
+      }
+      long remainingAmount = payout.getAmountVnd() - item.getAmountVnd();
+      payoutItemRepository.delete(item);
+      if (remainingAmount <= 0L) {
+        payout.setStatus(PayoutStatus.FAILED);
+        payout.setFailureReason("Huỷ giải ngân do giao dịch ký gửi được chấp nhận trả hàng (BR-56).");
+        payoutRepository.save(payout);
+      } else {
+        payout.setAmountVnd(remainingAmount);
+        payoutRepository.save(payout);
+      }
+    }
+    return alreadyPaidIds;
+  }
+
+  @Override
+  @Transactional
   public int generateDuePayouts() {
     Instant now = clock.instant();
     List<Commission> due =
@@ -190,16 +230,44 @@ public class PayoutServiceImpl implements PayoutService {
                 Collectors.groupingBy(
                     Commission::getFilmLabId, LinkedHashMap::new, Collectors.toList()));
 
+    List<EligibleCancellationFeeOrder> cancelledOrders =
+        labelReader != null && commissionService != null
+            ? labelReader.findPayableCancellationFeeOrders()
+            : List.of();
+    Map<Long, List<EligibleCancellationFeeOrder>> cancelledByLab =
+        cancelledOrders.stream()
+            .collect(
+                Collectors.groupingBy(
+                    EligibleCancellationFeeOrder::filmLabId,
+                    LinkedHashMap::new,
+                    Collectors.toList()));
+    Map<Long, List<Long>> orderPackageIds =
+        cancelledOrders.isEmpty()
+            ? Map.of()
+            : labelReader.findOrderPackageIds(
+                cancelledOrders.stream()
+                    .map(EligibleCancellationFeeOrder::serviceOrderId)
+                    .toList());
+
+    Set<Long> labIds = new LinkedHashSet<>();
+    labIds.addAll(byLab.keySet());
+    labIds.addAll(cancelledByLab.keySet());
+
     int created = 0;
-    for (Map.Entry<Long, List<Commission>> entry : byLab.entrySet()) {
-      if (createPayoutForLab(entry.getKey(), entry.getValue())) {
+    for (Long labId : labIds) {
+      if (createPayoutForLab(
+          labId,
+          byLab.getOrDefault(labId, List.of()),
+          cancelledByLab.getOrDefault(labId, List.of()),
+          orderPackageIds)) {
         created++;
       }
     }
     log.info(
-        "[PayoutService] Sinh payout: {} hoa hồng đủ điều kiện, {} lab, tạo {} đợt",
+        "[PayoutService] Sinh payout: {} hoa hồng đơn đóng, {} đơn huỷ có phí, {} lab, tạo {} đợt",
         due.size(),
-        byLab.size(),
+        cancelledOrders.size(),
+        labIds.size(),
         created);
     return created;
   }
@@ -711,17 +779,31 @@ public class PayoutServiceImpl implements PayoutService {
       for (PayoutItem item : itemsByPayout.getOrDefault(payout.getId(), List.of())) {
         if (item.getServiceOrderId() != null) {
           OrderRef ref = orderRefs.get(item.getServiceOrderId());
-          Long commVnd = orderCommissions.get(item.getServiceOrderId());
-          Long grossVnd =
-              commVnd != null && item.getAmountVnd() != null
-                  ? item.getAmountVnd() + commVnd
-                  : (ref != null ? ref.effectiveTotalVnd() : null);
+          boolean isCancelled = ref != null && "CANCELLED".equals(ref.status());
+          String itemType = isCancelled ? "CANCELLATION_FEE" : "ORDER_REVENUE";
+          Long commVnd;
+          Long grossVnd;
+          if (isCancelled) {
+            grossVnd =
+                ref.cancellationFeeVnd() != null ? ref.cancellationFeeVnd() : item.getAmountVnd();
+            commVnd =
+                grossVnd != null && item.getAmountVnd() != null
+                    ? Math.max(0L, grossVnd - item.getAmountVnd())
+                    : null;
+          } else {
+            commVnd = orderCommissions.get(item.getServiceOrderId());
+            grossVnd =
+                commVnd != null && item.getAmountVnd() != null
+                    ? item.getAmountVnd() + commVnd
+                    : (ref != null ? ref.effectiveTotalVnd() : null);
+          }
           mappedItems.add(
               new PayoutItemResponse(
                   item.getId(),
                   item.getServiceOrderId(),
                   null,
                   ref != null ? ref.orderCode() : null,
+                  itemType,
                   grossVnd,
                   commVnd,
                   item.getAmountVnd()));
@@ -733,6 +815,7 @@ public class PayoutServiceImpl implements PayoutService {
                   null,
                   item.getConsignmentSaleId(),
                   saleRef != null ? saleRef.saleCode() : null,
+                  "CONSIGNMENT_SALE",
                   saleRef != null ? saleRef.itemPriceVnd() : null,
                   saleRef != null ? saleRef.commissionVnd() : null,
                   item.getAmountVnd()));
@@ -744,7 +827,11 @@ public class PayoutServiceImpl implements PayoutService {
     return responses;
   }
 
-  private boolean createPayoutForLab(Long filmLabId, List<Commission> commissions) {
+  private boolean createPayoutForLab(
+      Long filmLabId,
+      List<Commission> commissions,
+      List<EligibleCancellationFeeOrder> cancelledOrders,
+      Map<Long, List<Long>> orderPackageIds) {
     List<PayoutItem> items = new ArrayList<>();
     long total = 0;
     for (Commission commission : commissions) {
@@ -760,6 +847,38 @@ public class PayoutServiceImpl implements PayoutService {
       }
       PayoutItem item = new PayoutItem();
       item.setServiceOrderId(commission.getServiceOrderId());
+      item.setRecipientType(PayoutRecipientType.FILM_LAB);
+      item.setAmountVnd(amount);
+      items.add(item);
+      total += amount;
+    }
+
+    // BE2-03 (KG-23, HD-04): đưa phần phí huỷ 20% của đơn ONLINE vào payout lab sau khi trừ
+    // hoàn tiền phát sinh từ khiếu nại và trừ hoa hồng nền tảng.
+    for (EligibleCancellationFeeOrder cancelled : cancelledOrders) {
+      long netRetained = paymentService.netPaidForOrder(cancelled.serviceOrderId());
+      long feeBase = Math.min(cancelled.cancellationFeeVnd(), Math.max(0L, netRetained));
+      if (feeBase <= 0) {
+        continue;
+      }
+      BigDecimal rate =
+          commissionService.resolveCommissionRate(
+              filmLabId, orderPackageIds.getOrDefault(cancelled.serviceOrderId(), List.of()));
+      long commissionOnFee =
+          BigDecimal.valueOf(feeBase)
+              .multiply(rate)
+              .divide(BigDecimal.valueOf(100), 0, RoundingMode.HALF_UP)
+              .longValue();
+      long amount = feeBase - commissionOnFee;
+      if (amount <= 0) {
+        log.warn(
+            "[PayoutService] Bỏ qua phí huỷ đơn #{}: số tiền chi trả {} VND không dương",
+            cancelled.serviceOrderId(),
+            amount);
+        continue;
+      }
+      PayoutItem item = new PayoutItem();
+      item.setServiceOrderId(cancelled.serviceOrderId());
       item.setRecipientType(PayoutRecipientType.FILM_LAB);
       item.setAmountVnd(amount);
       items.add(item);

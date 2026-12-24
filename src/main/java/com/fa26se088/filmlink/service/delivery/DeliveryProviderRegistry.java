@@ -21,7 +21,8 @@ public class DeliveryProviderRegistry {
     public DeliveryProviderRegistry(ObjectProvider<DeliveryProvider> providers) {
         // toUnmodifiableMap ném lỗi nếu hai provider trùng code → phát hiện sớm khi khởi động
         this.byCode = providers.orderedStream()
-                .collect(Collectors.toUnmodifiableMap(DeliveryProvider::code, Function.identity()));
+                .collect(Collectors.toUnmodifiableMap(
+                        p -> p.code().toLowerCase(java.util.Locale.ROOT), Function.identity()));
     }
 
     public DeliveryProvider get(String code) {
@@ -29,9 +30,17 @@ public class DeliveryProviderRegistry {
             throw new BusinessException(ErrorCode.DELIVERY_PROVIDER_UNAVAILABLE,
                     "Chưa có Delivery Partner nào được bật.");
         }
-        DeliveryProvider p = byCode.get(code);
+        String key = code == null ? "" : code.trim().toLowerCase(java.util.Locale.ROOT);
+        DeliveryProvider p = byCode.get(key);
         if (p == null) throw new UnknownProviderException(code);
         return p;
+    }
+
+    public java.util.Optional<DeliveryProvider> find(String code) {
+        if (code == null || code.isBlank()) {
+            return java.util.Optional.empty();
+        }
+        return java.util.Optional.ofNullable(byCode.get(code.trim().toLowerCase(java.util.Locale.ROOT)));
     }
 
     public Set<String> availableCodes() {

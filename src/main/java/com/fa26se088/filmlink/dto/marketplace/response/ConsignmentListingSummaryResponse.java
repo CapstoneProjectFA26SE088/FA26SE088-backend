@@ -20,4 +20,6 @@ public record ConsignmentListingSummaryResponse(
     ConsignmentListingStatus status,
     String thumbnailUrl,
     Instant publishedAt,
-    Instant expiresAt) {}
+    Instant expiresAt,
+    String hiddenReason,
+    Integer version) {}

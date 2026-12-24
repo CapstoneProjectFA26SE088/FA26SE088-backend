@@ -19,6 +19,7 @@ public class GhnStatusMapper {
                     DeliveryStatus.RETURNING;
             case "returned" -> DeliveryStatus.RETURNED;
             case "cancel" -> DeliveryStatus.CANCELLED;
+            case "lost", "damage" -> DeliveryStatus.LOST;
             default -> null;   // trạng thái lạ: bỏ qua thay vì làm lỗi cả webhook
         };
     }

@@ -1,6 +1,7 @@
 package com.fa26se088.filmlink.controller.order;
 
 import com.fa26se088.filmlink.dto.common.PageResponse;
+import com.fa26se088.filmlink.dto.delivery.response.ShipmentResponse;
 import com.fa26se088.filmlink.dto.order.request.AnswerScheduleChangeRequest;
 import com.fa26se088.filmlink.dto.order.request.CancelServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.request.CreateServiceOrderRequest;
@@ -12,7 +13,10 @@ import com.fa26se088.filmlink.dto.order.response.ServiceOrderDetailResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderQuoteResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderResponse;
 import com.fa26se088.filmlink.dto.order.response.ServiceOrderSummaryResponse;
+import com.fa26se088.filmlink.dto.payment.request.DisputePayAtLabRequest;
+import com.fa26se088.filmlink.dto.payment.response.PayAtLabCollectionResponse;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
+import com.fa26se088.filmlink.service.order.OrderPayAtLabService;
 import com.fa26se088.filmlink.service.order.PhotographerOrderProgressService;
 import com.fa26se088.filmlink.service.order.ServiceOrderService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -95,6 +99,7 @@ public class ServiceOrderController {
 
   private final ServiceOrderService serviceOrderService;
   private final PhotographerOrderProgressService photographerOrderProgressService;
+  private final OrderPayAtLabService orderPayAtLabService;
 
   @GetMapping
   @Operation(
@@ -145,6 +150,15 @@ public class ServiceOrderController {
   public PhotographerOrderProgressResponse getMyOrderProgress(
       @AuthenticationPrincipal AuthenticatedAccount account, @PathVariable Long id) {
     return photographerOrderProgressService.getProgress(account.id(), id);
+  }
+
+  @GetMapping("/{id}/shipments")
+  @Operation(
+      summary = "Danh sách vận đơn giao nhận của đơn dịch vụ (UC21, UC27)",
+      description = "Đơn không tồn tại hoặc của người khác -> 404 ORDER_NOT_FOUND.")
+  public java.util.List<ShipmentResponse> getMyOrderShipments(
+      @AuthenticationPrincipal AuthenticatedAccount account, @PathVariable Long id) {
+    return serviceOrderService.getMyOrderShipments(account.id(), id);
   }
 
   @PostMapping("/quote")
@@ -277,5 +291,31 @@ public class ServiceOrderController {
       @PathVariable Long id,
       @Valid @RequestBody CancelServiceOrderRequest request) {
     return serviceOrderService.cancel(account.id(), id, request);
+  }
+
+  @PostMapping("/{id}/pay-at-lab-collection/confirm")
+  @Operation(
+      summary = "Photographer xác nhận bản ghi thu tiền tại lab (UC31, BR-24)",
+      description =
+          "UC31, BR-24: chuyển bản ghi PAY_AT_LAB mới nhất từ AWAITING_CONFIRMATION sang"
+              + " CONFIRMED, mở khoá hoàn tất đơn hàng. Mã lỗi: ORDER_NOT_FOUND (404),"
+              + " PAY_AT_LAB_NOT_ALLOWED (409).")
+  public PayAtLabCollectionResponse confirmPayAtLabCollection(
+      @AuthenticationPrincipal AuthenticatedAccount account, @PathVariable Long id) {
+    return orderPayAtLabService.confirmCollection(account.id(), id);
+  }
+
+  @PostMapping("/{id}/pay-at-lab-collection/dispute")
+  @Operation(
+      summary = "Photographer phản đối bản ghi thu tiền tại lab (UC31, UC51)",
+      description =
+          "UC31: chuyển bản ghi PAY_AT_LAB mới nhất từ AWAITING_CONFIRMATION sang DISPUTED và tự"
+              + " động tạo khiếu nại PAYMENT_DISPUTE. Mã lỗi: ORDER_NOT_FOUND (404),"
+              + " PAY_AT_LAB_NOT_ALLOWED (409), VALIDATION_ERROR (400).")
+  public PayAtLabCollectionResponse disputePayAtLabCollection(
+      @AuthenticationPrincipal AuthenticatedAccount account,
+      @PathVariable Long id,
+      @Valid @RequestBody DisputePayAtLabRequest request) {
+    return orderPayAtLabService.disputeCollection(account.id(), id, request);
   }
 }
