@@ -14,6 +14,7 @@ import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
 import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
 import com.fa26se088.filmlink.entity.audit.enums.AuditTargetType;
 import com.fa26se088.filmlink.entity.masterdata.enums.SystemParameterKey;
+import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.entity.payment.Payment;
 import com.fa26se088.filmlink.entity.payment.PaymentGatewayEvent;
 import com.fa26se088.filmlink.entity.payment.enums.PaymentConfirmationStatus;
@@ -30,6 +31,7 @@ import com.fa26se088.filmlink.repository.payment.PaymentRepository;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
+import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import com.fa26se088.filmlink.service.payment.PaymentService;
 import com.fa26se088.filmlink.service.payment.event.PaymentSucceededEvent;
 import java.security.SecureRandom;
@@ -39,23 +41,28 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import lombok.RequiredArgsConstructor;
+import java.util.function.BooleanSupplier;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Triển khai dịch vụ thanh toán lõi (UC30, BR-09, BR-17, BR-18).
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class PaymentServiceImpl implements PaymentService {
 
   private static final String DEFAULT_LOCALE = "vn";
   private static final String TXN_REF_ALPHABET = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ";
   private static final int TXN_REF_LENGTH = 12;
+  private static final int DEFAULT_PAYMENT_TTL_MINUTES = 15;
   private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
   private final PaymentRepository paymentRepository;
@@ -66,7 +73,41 @@ public class PaymentServiceImpl implements PaymentService {
   private final SystemParameterService systemParameterService;
   private final ApplicationEventPublisher eventPublisher;
   private final Clock clock;
-  private final VnPayClient vnPayClient; // Giữ để phục vụ method spike sandbox URL cũ
+  private final VnPayClient vnPayClient;
+  private final NamedParameterJdbcTemplate jdbcTemplate;
+  private final TransactionTemplate requiresNewTx;
+
+  @Autowired
+  public PaymentServiceImpl(
+      PaymentRepository paymentRepository,
+      PaymentGatewayEventRepository paymentGatewayEventRepository,
+      PaymentGatewayClient paymentGatewayClient,
+      PaymentMapper paymentMapper,
+      AuditLogService auditLogService,
+      SystemParameterService systemParameterService,
+      ApplicationEventPublisher eventPublisher,
+      Clock clock,
+      VnPayClient vnPayClient,
+      NamedParameterJdbcTemplate jdbcTemplate,
+      PlatformTransactionManager transactionManager) {
+    this.paymentRepository = paymentRepository;
+    this.paymentGatewayEventRepository = paymentGatewayEventRepository;
+    this.paymentGatewayClient = paymentGatewayClient;
+    this.paymentMapper = paymentMapper;
+    this.auditLogService = auditLogService;
+    this.systemParameterService = systemParameterService;
+    this.eventPublisher = eventPublisher;
+    this.clock = clock;
+    this.vnPayClient = vnPayClient;
+    this.jdbcTemplate = jdbcTemplate;
+    if (transactionManager != null) {
+      TransactionTemplate template = new TransactionTemplate(transactionManager);
+      template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+      this.requiresNewTx = template;
+    } else {
+      this.requiresNewTx = null;
+    }
+  }
 
   /**
    * UC30: tạo giao dịch ORDER_PAYMENT (IN, VNPAY, PENDING) và URL VNPay. Số tiền do {@code order}
@@ -150,15 +191,15 @@ public class PaymentServiceImpl implements PaymentService {
               existing.getAmountVnd(),
               orderInfo,
               clientIp,
-              returnUrl);
+              returnUrl,
+              existing.getCreatedAt() != null ? existing.getCreatedAt() : now,
+              existing.getPaymentUrlExpiresAt());
       return new PaymentLink(
           existing.getId(), existing.getTransactionCode(), url, existing.getPaymentUrlExpiresAt());
     }
 
     String txnRef = generateTxnRef();
-    Integer configuredTtl =
-        systemParameterService.getInteger(SystemParameterKey.PAYMENT_LINK_TTL_MINUTES);
-    int ttlMinutes = configuredTtl != null ? configuredTtl : 15;
+    int ttlMinutes = resolvePaymentLinkTtlMinutes();
     Instant expiresAt = now.plus(Duration.ofMinutes(ttlMinutes));
 
     Payment payment = new Payment();
@@ -189,8 +230,9 @@ public class PaymentServiceImpl implements PaymentService {
             null,
             null));
 
+    Instant createdAt = saved.getCreatedAt() != null ? saved.getCreatedAt() : now;
     String paymentUrl =
-        buildGatewayUrl(txnRef, amountVnd, orderInfo, clientIp, returnUrl);
+        buildGatewayUrl(txnRef, amountVnd, orderInfo, clientIp, returnUrl, createdAt, expiresAt);
     return new PaymentLink(saved.getId(), txnRef, paymentUrl, expiresAt);
   }
 
@@ -267,29 +309,58 @@ public class PaymentServiceImpl implements PaymentService {
   }
 
   @Override
-  @Transactional
   public int expireStalePendingPayments() {
-    List<Payment> stale =
-        paymentRepository.findStalePendingForUpdate(
+    Instant now = clock.instant();
+    List<Long> staleIds =
+        paymentRepository.findStalePendingIds(
             PaymentStatus.PENDING,
             PaymentDirection.IN,
             List.of(PaymentPurpose.ORDER_PAYMENT, PaymentPurpose.ORDER_TOP_UP),
-            clock.instant());
-    for (Payment p : stale) {
-      p.setStatus(PaymentStatus.EXPIRED);
-      p.setFailureReason("Link thanh toán đã hết hạn hiệu lực.");
-      Payment saved = paymentRepository.save(p);
-      auditLogService.recordSuccess(
-          new AuditEntry(
-              AuditAction.PAYMENT_EXPIRED,
-              AuditTargetType.PAYMENT,
-              saved.getId(),
-              "Hết hạn lượt thanh toán " + saved.getTransactionCode(),
-              Map.of("status", PaymentStatus.PENDING.name()),
-              Map.of("status", saved.getStatus().name())));
+            now);
+    int expiredCount = 0;
+    for (Long paymentId : staleIds) {
+      try {
+        boolean expired = executeInRequiresNew(() -> expireSinglePendingPayment(paymentId, now));
+        if (expired) {
+          expiredCount++;
+        }
+      } catch (RuntimeException ex) {
+        log.error(
+            "[PaymentService] Lỗi khi hết hạn giao dịch paymentId={}, bỏ qua để tiếp tục batch: {}",
+            paymentId,
+            ex.getMessage());
+      }
     }
-    log.info("[PaymentService] Hết hạn {} lượt thanh toán chưa có IPN.", stale.size());
-    return stale.size();
+    log.info(
+        "[PaymentService] Hết hạn {}/{} lượt thanh toán chưa có IPN.",
+        expiredCount,
+        staleIds.size());
+    return expiredCount;
+  }
+
+  private boolean expireSinglePendingPayment(Long paymentId, Instant now) {
+    Optional<Payment> opt = paymentRepository.findByIdForUpdate(paymentId);
+    if (opt.isEmpty()) {
+      return false;
+    }
+    Payment payment = opt.get();
+    if (payment.getStatus() != PaymentStatus.PENDING
+        || payment.getPaymentUrlExpiresAt() == null
+        || !payment.getPaymentUrlExpiresAt().isBefore(now)) {
+      return false;
+    }
+    payment.setStatus(PaymentStatus.EXPIRED);
+    payment.setFailureReason("Link thanh toán đã hết hạn hiệu lực.");
+    Payment saved = paymentRepository.save(payment);
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.PAYMENT_EXPIRED,
+            AuditTargetType.PAYMENT,
+            saved.getId(),
+            "Hết hạn lượt thanh toán " + saved.getTransactionCode(),
+            Map.of("status", PaymentStatus.PENDING.name()),
+            Map.of("status", saved.getStatus().name())));
+    return true;
   }
 
   @Override
@@ -366,6 +437,9 @@ public class PaymentServiceImpl implements PaymentService {
           "Đơn hàng đã bị huỷ, không thể tạo lại link thanh toán.");
     }
 
+    // AUD-07: kiểm tra read-only trạng thái đơn dịch vụ (không inject Tier 3 từ Tier 2)
+    ensureServiceOrderPayableForRetry(serviceOrderId);
+
     Instant now = clock.instant();
     for (Payment p : inbound) {
       if (p.getStatus() == PaymentStatus.PENDING
@@ -434,13 +508,15 @@ public class PaymentServiceImpl implements PaymentService {
               existing.getAmountVnd(),
               orderInfo,
               clientIp,
-              returnUrl);
+              returnUrl,
+              existing.getCreatedAt() != null ? existing.getCreatedAt() : now,
+              existing.getPaymentUrlExpiresAt());
       return new PaymentLink(
           existing.getId(), existing.getTransactionCode(), url, existing.getPaymentUrlExpiresAt());
     }
 
     String txnRef = generateTxnRef();
-    int ttlMinutes = systemParameterService.getInteger(SystemParameterKey.PAYMENT_LINK_TTL_MINUTES);
+    int ttlMinutes = resolvePaymentLinkTtlMinutes();
     Instant expiresAt = now.plus(Duration.ofMinutes(ttlMinutes));
 
     Payment payment = new Payment();
@@ -474,8 +550,9 @@ public class PaymentServiceImpl implements PaymentService {
             null,
             null));
 
+    Instant createdAt = saved.getCreatedAt() != null ? saved.getCreatedAt() : now;
     String paymentUrl =
-        buildGatewayUrl(txnRef, amountVnd, orderInfo, clientIp, returnUrl);
+        buildGatewayUrl(txnRef, amountVnd, orderInfo, clientIp, returnUrl, createdAt, expiresAt);
     return new PaymentLink(saved.getId(), txnRef, paymentUrl, expiresAt);
   }
 
@@ -527,9 +604,19 @@ public class PaymentServiceImpl implements PaymentService {
     Payment payment = optPayment.get();
     event.setPaymentId(payment.getId());
 
-    // 4. Chỉ xử lý giao dịch đang PENDING; mọi trạng thái khác trả idempotent để tránh ghi đè
+    // 4. Chỉ xử lý giao dịch đang PENDING; nếu IPN báo 00/00 đến muộn sau khi giao dịch đã
+    // EXPIRED/CANCELLED thì xếp hàng hoàn tiền thủ công (AUD-02) và không phát PaymentSucceededEvent.
     if (payment.getStatus() != PaymentStatus.PENDING) {
       saveGatewayEventIfAbsent(event);
+      boolean lateGatewaySuccess =
+          "00".equals(vnpResponseCode)
+              && (vnpTransactionStatus == null || "00".equals(vnpTransactionStatus));
+      if (lateGatewaySuccess
+          && payment.getDirection() == PaymentDirection.IN
+          && (payment.getStatus() == PaymentStatus.EXPIRED
+              || payment.getStatus() == PaymentStatus.CANCELLED)) {
+        return handleLateSuccessIpn(payment, amountStr, vnpTransactionNo);
+      }
       log.info(
           "[VNPay IPN] Giao dịch không ở trạng thái PENDING (hiện tại: {}): txnRef={}",
           payment.getStatus(),
@@ -783,6 +870,8 @@ public class PaymentServiceImpl implements PaymentService {
     }
     String txnRef = generateTxnRef();
     String locale = request.locale() == null ? DEFAULT_LOCALE : request.locale();
+    Instant now = clock.instant();
+    Instant expiresAt = now.plus(Duration.ofMinutes(resolvePaymentLinkTtlMinutes()));
     String paymentUrl =
         vnPayClient.buildPaymentUrl(
             txnRef,
@@ -790,7 +879,10 @@ public class PaymentServiceImpl implements PaymentService {
             "Thanh toan thu nghiem FilmLink " + txnRef,
             request.bankCode(),
             locale,
-            clientIp);
+            clientIp,
+            null,
+            now,
+            expiresAt);
     return new VnPayPaymentUrlResponse(paymentUrl);
   }
 
@@ -1062,13 +1154,203 @@ public class PaymentServiceImpl implements PaymentService {
   }
 
   private String buildGatewayUrl(
-      String txnRef, long amountVnd, String orderInfo, String clientIp, String returnUrl) {
-    if (returnUrl == null || returnUrl.isBlank()) {
-      return paymentGatewayClient.buildPaymentUrl(
-          txnRef, amountVnd, orderInfo, null, DEFAULT_LOCALE, clientIp);
-    }
+      String txnRef,
+      long amountVnd,
+      String orderInfo,
+      String clientIp,
+      String returnUrl,
+      Instant createdAt,
+      Instant expiresAt) {
     return paymentGatewayClient.buildPaymentUrl(
-        txnRef, amountVnd, orderInfo, null, DEFAULT_LOCALE, clientIp, returnUrl);
+        txnRef,
+        amountVnd,
+        orderInfo,
+        null,
+        DEFAULT_LOCALE,
+        clientIp,
+        returnUrl != null && !returnUrl.isBlank() ? returnUrl : null,
+        createdAt,
+        expiresAt);
+  }
+
+  private int resolvePaymentLinkTtlMinutes() {
+    Integer configuredTtl =
+        systemParameterService.getInteger(SystemParameterKey.PAYMENT_LINK_TTL_MINUTES);
+    return configuredTtl != null && configuredTtl > 0 ? configuredTtl : DEFAULT_PAYMENT_TTL_MINUTES;
+  }
+
+  /**
+   * AUD-02: IPN VNPay báo thành công (00/00) đến muộn sau khi giao dịch gốc đã EXPIRED/CANCELLED.
+   * Tạo idempotent đúng 1 bản ghi hoàn tiền {@code AWAITING_MANUAL}, ghi audit log và thông báo
+   * Admin + khách hàng; tuyệt đối không phát {@link PaymentSucceededEvent}.
+   */
+  private VnPayIpnResponse handleLateSuccessIpn(
+      Payment originPayment, String amountStr, String vnpTransactionNo) {
+    long expectedAmountX100 = originPayment.getAmountVnd() * 100;
+    long receivedAmountX100;
+    try {
+      receivedAmountX100 = Long.parseLong(amountStr != null ? amountStr : "0");
+    } catch (NumberFormatException ex) {
+      log.warn(
+          "[VNPay IPN muộn] Không đọc được số tiền cho txnRef={}",
+          originPayment.getTransactionCode());
+      return VnPayIpnResponse.invalidAmount();
+    }
+    if (expectedAmountX100 != receivedAmountX100) {
+      log.warn(
+          "[VNPay IPN muộn] Sai lệch số tiền cho txnRef={}: kỳ vọng={}, nhận={}",
+          originPayment.getTransactionCode(),
+          expectedAmountX100,
+          receivedAmountX100);
+      return VnPayIpnResponse.invalidAmount();
+    }
+
+    PaymentPurpose refundPurpose;
+    if (originPayment.getServiceOrderId() != null) {
+      refundPurpose = PaymentPurpose.ORDER_REFUND;
+    } else if (originPayment.getConsignmentSaleId() != null) {
+      refundPurpose = PaymentPurpose.SALE_REFUND;
+    } else {
+      log.warn(
+          "[VNPay IPN muộn] Giao dịch txnRef={} (purpose={}) không thuộc đơn hàng hay ký gửi,"
+              + " bỏ qua xếp hàng hoàn tiền tự động.",
+          originPayment.getTransactionCode(),
+          originPayment.getPurpose());
+      return VnPayIpnResponse.alreadyConfirmed();
+    }
+
+    if (paymentRepository.existsByRefundedPaymentIdAndPurpose(
+        originPayment.getId(), refundPurpose)) {
+      log.info(
+          "[VNPay IPN muộn] Đã tồn tại yêu cầu hoàn tiền cho paymentId={}, bỏ qua trùng lặp.",
+          originPayment.getId());
+      return VnPayIpnResponse.alreadyConfirmed();
+    }
+
+    Payment refund = new Payment();
+    refund.setTransactionCode("RF" + generateTxnRef());
+    refund.setPurpose(refundPurpose);
+    refund.setDirection(PaymentDirection.OUT);
+    refund.setMethod(PaymentMethod.VNPAY);
+    refund.setStatus(PaymentStatus.AWAITING_MANUAL);
+    refund.setAmountVnd(originPayment.getAmountVnd());
+    refund.setServiceOrderId(originPayment.getServiceOrderId());
+    refund.setConsignmentSaleId(originPayment.getConsignmentSaleId());
+    refund.setCounterpartyAccountId(originPayment.getCounterpartyAccountId());
+    refund.setRefundedPaymentId(originPayment.getId());
+    refund.setConfirmationStatus(PaymentConfirmationStatus.NOT_REQUIRED);
+    refund.setFailureReason(
+        "IPN VNPay báo thành công (00/00) đến muộn sau khi giao dịch gốc đã "
+            + originPayment.getStatus()
+            + " (Mã GD cổng: "
+            + (vnpTransactionNo != null ? vnpTransactionNo : "N/A")
+            + "). Chờ Admin hoàn tiền thủ công.");
+
+    Payment savedRefund = paymentRepository.save(refund);
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.PAYMENT_LATE_IPN_REFUND_QUEUED,
+            AuditTargetType.PAYMENT,
+            savedRefund.getId(),
+            "Xếp hàng hoàn tiền thủ công do IPN VNPay 00/00 đến muộn cho giao dịch "
+                + originPayment.getTransactionCode()
+                + " (trạng thái gốc: "
+                + originPayment.getStatus()
+                + ")",
+            Map.of(
+                "originPaymentId", originPayment.getId(),
+                "originStatus", originPayment.getStatus().name()),
+            Map.of(
+                "refundPaymentId", savedRefund.getId(),
+                "status", PaymentStatus.AWAITING_MANUAL.name(),
+                "amountVnd", savedRefund.getAmountVnd())));
+
+    String targetLabel =
+        originPayment.getServiceOrderId() != null
+            ? "đơn dịch vụ #" + originPayment.getServiceOrderId()
+            : "giao dịch ký gửi #" + originPayment.getConsignmentSaleId();
+
+    for (Long adminId : findActiveAdminAccountIds()) {
+      eventPublisher.publishEvent(
+          new NotificationEvent(
+              adminId,
+              NotificationType.PAYMENT,
+              "Cần hoàn tiền thủ công cho IPN VNPay đến muộn",
+              "Giao dịch "
+                  + originPayment.getTransactionCode()
+                  + " ("
+                  + targetLabel
+                  + ", "
+                  + originPayment.getAmountVnd()
+                  + " VND) nhận IPN 00/00 sau khi đã "
+                  + originPayment.getStatus()
+                  + ". Đã tạo lệnh hoàn tiền thủ công "
+                  + savedRefund.getTransactionCode()
+                  + ".",
+              null));
+    }
+
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            originPayment.getCounterpartyAccountId(),
+            NotificationType.PAYMENT,
+            "Khoản thanh toán đến muộn đang chờ hoàn tiền",
+            "Khoản thanh toán "
+                + originPayment.getAmountVnd()
+                + " VND cho "
+                + targetLabel
+                + " được cổng thanh toán xác nhận sau khi liên kết đã hết hạn. Quản trị viên đã được"
+                + " thông báo để hoàn tiền thủ công cho bạn.",
+            null));
+
+    log.warn(
+        "[VNPay IPN muộn] Đã tạo lệnh hoàn tiền thủ công {} cho giao dịch gốc {} (status={}).",
+        savedRefund.getTransactionCode(),
+        originPayment.getTransactionCode(),
+        originPayment.getStatus());
+    return VnPayIpnResponse.alreadyConfirmed();
+  }
+
+  /** AUD-07: kiểm tra read-only trạng thái đơn dịch vụ trước khi tạo lại link thanh toán. */
+  private void ensureServiceOrderPayableForRetry(Long serviceOrderId) {
+    if (jdbcTemplate == null || serviceOrderId == null) {
+      return;
+    }
+    List<String> statuses =
+        jdbcTemplate.queryForList(
+            "SELECT status FROM service_orders WHERE id = :orderId",
+            Map.of("orderId", serviceOrderId),
+            String.class);
+    if (statuses.isEmpty()) {
+      return;
+    }
+    String orderStatus = statuses.get(0);
+    if (!"AWAITING_PAYMENT".equals(orderStatus) && !"AWAITING_TOP_UP".equals(orderStatus)) {
+      throw new BusinessException(
+          ErrorCode.PAYMENT_INVALID_STATE,
+          "Đơn hàng hiện ở trạng thái "
+              + orderStatus
+              + ", không thể tạo lại link thanh toán.");
+    }
+  }
+
+  private List<Long> findActiveAdminAccountIds() {
+    if (jdbcTemplate == null) {
+      return List.of();
+    }
+    return jdbcTemplate.queryForList(
+        "SELECT id FROM user_accounts WHERE role = 'ADMIN' AND status = 'ACTIVE'",
+        Map.of(),
+        Long.class);
+  }
+
+  private boolean executeInRequiresNew(BooleanSupplier action) {
+    if (requiresNewTx == null) {
+      return action.getAsBoolean();
+    }
+    Boolean result = requiresNewTx.execute(status -> action.getAsBoolean());
+    return Boolean.TRUE.equals(result);
   }
 
   /** Return URL do FE gửi chỉ được dùng khi nằm trong allowlist cấu hình (P-06). */
@@ -1106,7 +1388,10 @@ public class PaymentServiceImpl implements PaymentService {
         orderInfo,
         null,
         DEFAULT_LOCALE,
-        safeIp);
+        safeIp,
+        null,
+        payment.getCreatedAt() != null ? payment.getCreatedAt() : clock.instant(),
+        payment.getPaymentUrlExpiresAt());
   }
 
   private void checkPaymentAccess(Payment payment, AuthenticatedAccount currentAccount) {
@@ -1133,10 +1418,12 @@ public class PaymentServiceImpl implements PaymentService {
     boolean first = true;
     for (Map.Entry<String, String> entry : map.entrySet()) {
       if (!first) sb.append(", ");
+      String rawValue =
+          "vnp_securehash".equalsIgnoreCase(entry.getKey()) ? "<REDACTED>" : entry.getValue();
       sb.append("\"")
           .append(jsonEscape(entry.getKey()))
           .append("\": \"")
-          .append(jsonEscape(entry.getValue()))
+          .append(jsonEscape(rawValue))
           .append("\"");
       first = false;
     }

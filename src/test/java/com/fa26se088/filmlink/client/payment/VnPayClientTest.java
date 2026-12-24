@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -48,6 +49,22 @@ class VnPayClientTest {
 
     assertThat(unconfigured.isConfigured()).isFalse();
     assertThat(client.isConfigured()).isTrue();
+  }
+
+  @Test
+  void reusedPendingLinkPreservesOriginalCreateAndExpireDatesInHoChiMinhZone() {
+    Instant createdAt = Instant.parse("2026-11-12T10:00:00Z"); // 17:00:00 +07
+    Instant expiresAt = Instant.parse("2026-11-12T10:15:00Z"); // 17:15:00 +07
+
+    String url =
+        client.buildPaymentUrl(
+            "TXN_REUSE", 250_000, "Thanh toan don", null, "vn", "127.0.0.1", null, createdAt, expiresAt);
+
+    Map<String, String> params = queryParams(url);
+    assertThat(params)
+        .containsEntry("vnp_CreateDate", "20261112170000")
+        .containsEntry("vnp_ExpireDate", "20261112171500");
+    assertThat(client.verifySignature(params)).isTrue();
   }
 
   private static Map<String, String> queryParams(String url) {

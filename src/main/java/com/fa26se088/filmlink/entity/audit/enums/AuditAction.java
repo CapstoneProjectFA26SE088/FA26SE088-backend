@@ -234,6 +234,9 @@ public enum AuditAction {
   PAYOUT_ACCOUNT_UPDATED,
   PAYMENT_EXPIRED,
 
+  /** Wave OTP-2 (AUD-02): IPN VNPay báo 00/00 sau khi giao dịch đã EXPIRED/CANCELLED, xếp hàng hoàn tiền thủ công. */
+  PAYMENT_LATE_IPN_REFUND_QUEUED,
+
   // --- marketplace (consignment WF-05) ---
   CONSIGNMENT_SETTINGS_UPDATED,
   CONSIGNMENT_BOOKING_CREATED,

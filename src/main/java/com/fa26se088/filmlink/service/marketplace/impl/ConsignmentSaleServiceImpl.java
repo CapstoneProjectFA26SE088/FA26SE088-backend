@@ -64,19 +64,23 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import lombok.RequiredArgsConstructor;
+import java.util.function.BooleanSupplier;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 /** Thực thi mua thiết bị ký gửi, bàn giao bằng chứng và phân chia doanh thu (F-22, UC62–UC64). */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
 
   private static final BigDecimal DEFAULT_CONSIGNMENT_FEE_RATE = new BigDecimal("10.00");
@@ -84,6 +88,8 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
   private static final int DEFAULT_PAYMENT_TTL_MINUTES = 15;
   private static final int DEFAULT_RETURN_WINDOW_DAYS = 7;
   private static final int MAX_HANDOVER_PHOTOS = 10;
+  private static final int MAX_EXPIRED_LOCKS_PER_LISTING_24H = 2;
+  private static final Duration ANTI_HOARDING_WINDOW = Duration.ofHours(24);
 
   private static final SecureRandom RANDOM = new SecureRandom();
   private static final String CODE_ALPHABET = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -105,6 +111,56 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
   private final AuditLogService auditLogService;
   private final ApplicationEventPublisher eventPublisher;
   private final Clock clock;
+  private final NamedParameterJdbcTemplate jdbcTemplate;
+  private final TransactionTemplate requiresNewTx;
+
+  @Autowired
+  public ConsignmentSaleServiceImpl(
+      ConsignmentListingRepository listingRepository,
+      ConsignmentItemRepository itemRepository,
+      ConsignmentLabSettingsRepository settingsRepository,
+      ConsignmentSaleRepository saleRepository,
+      ConsignmentHandoverRepository handoverRepository,
+      ConsignmentHandoverPhotoRepository handoverPhotoRepository,
+      ConsignmentMapper consignmentMapper,
+      PaymentService paymentService,
+      CommissionService commissionService,
+      PayoutService payoutService,
+      FilmLabService filmLabService,
+      LabAccessService labAccessService,
+      SystemParameterService systemParameterService,
+      StorageClient storageClient,
+      AuditLogService auditLogService,
+      ApplicationEventPublisher eventPublisher,
+      Clock clock,
+      NamedParameterJdbcTemplate jdbcTemplate,
+      PlatformTransactionManager transactionManager) {
+    this.listingRepository = listingRepository;
+    this.itemRepository = itemRepository;
+    this.settingsRepository = settingsRepository;
+    this.saleRepository = saleRepository;
+    this.handoverRepository = handoverRepository;
+    this.handoverPhotoRepository = handoverPhotoRepository;
+    this.consignmentMapper = consignmentMapper;
+    this.paymentService = paymentService;
+    this.commissionService = commissionService;
+    this.payoutService = payoutService;
+    this.filmLabService = filmLabService;
+    this.labAccessService = labAccessService;
+    this.systemParameterService = systemParameterService;
+    this.storageClient = storageClient;
+    this.auditLogService = auditLogService;
+    this.eventPublisher = eventPublisher;
+    this.clock = clock;
+    this.jdbcTemplate = jdbcTemplate;
+    if (transactionManager != null) {
+      TransactionTemplate template = new TransactionTemplate(transactionManager);
+      template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+      this.requiresNewTx = template;
+    } else {
+      this.requiresNewTx = null;
+    }
+  }
 
   /**
    * UC62, UH-46, BR-54: khoá dòng tin đăng bằng {@code PESSIMISTIC_WRITE}, chuyển {@code ON_SALE ->
@@ -150,9 +206,32 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
           ErrorCode.CONSIGNMENT_LISTING_UNAVAILABLE,
           "Tin đăng ký gửi hiện không còn ở trạng thái mở bán (ON_SALE).");
     }
+    final Instant now = clock.instant();
+    if (listing.getExpiresAt() != null && !listing.getExpiresAt().isAfter(now)) {
+      throw new BusinessException(
+          ErrorCode.CONSIGNMENT_LISTING_UNAVAILABLE,
+          "Tin đăng ký gửi đã hết thời hạn ký gửi, không thể đặt mua.");
+    }
     if (!listing.isPickupAtLab()) {
       throw new BusinessException(
           ErrorCode.VALIDATION_ERROR, "Tin đăng này không hỗ trợ nhận thiết bị trực tiếp tại Lab.");
+    }
+
+    // AUD-07: chống giữ hàng lặp lại — tối đa 2 lần hết hạn thanh toán trong 24 giờ trên cùng tin
+    long recentExpiredLocks =
+        saleRepository
+            .countByBuyerAccountIdAndConsignmentListingIdAndStatusAndCancellationReasonAndCancelledAtAfter(
+                buyerAccount.id(),
+                listing.getId(),
+                ConsignmentSaleStatus.CANCELLED,
+                ConsignmentSaleCancellationReason.PAYMENT_EXPIRED,
+                now.minus(ANTI_HOARDING_WINDOW));
+    if (recentExpiredLocks >= MAX_EXPIRED_LOCKS_PER_LISTING_24H) {
+      throw new BusinessException(
+          ErrorCode.RATE_LIMIT_EXCEEDED,
+          "Bạn đã để hết hạn thanh toán cho sản phẩm này quá "
+              + MAX_EXPIRED_LOCKS_PER_LISTING_24H
+              + " lần trong 24 giờ. Vui lòng thử lại sau.");
     }
 
     ConsignmentItem item =
@@ -168,7 +247,6 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
           "Người bán không thể tự đặt mua thiết bị ký gửi của chính mình.");
     }
 
-    final Instant now = clock.instant();
     final int ttlMinutes =
         intParam(SystemParameterKey.PAYMENT_LINK_TTL_MINUTES, DEFAULT_PAYMENT_TTL_MINUTES);
 
@@ -500,49 +578,147 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
   }
 
   @Override
-  @Transactional
   public int expireUnpaidSales() {
     Instant now = clock.instant();
-    List<ConsignmentSale> overdue =
-        saleRepository.findOverdueForUpdate(ConsignmentSaleStatus.AWAITING_PAYMENT, now);
-    for (ConsignmentSale sale : overdue) {
-      sale.setStatus(ConsignmentSaleStatus.CANCELLED);
-      sale.setCancellationReason(ConsignmentSaleCancellationReason.PAYMENT_EXPIRED);
-      sale.setCancelledAt(now);
-      saleRepository.save(sale);
-
-      listingRepository
-          .findByIdForUpdate(sale.getConsignmentListingId())
-          .filter(listing -> listing.getStatus() == ConsignmentListingStatus.LOCKED)
-          .ifPresent(
-              listing -> {
-                listing.setStatus(ConsignmentListingStatus.ON_SALE);
-                listingRepository.save(listing);
-              });
-
-      paymentService.expirePendingSalePayments(sale.getId(), "Quá hạn thanh toán giao dịch ký gửi");
-
-      auditLogService.recordSuccess(
-          new AuditEntry(
-              AuditAction.CONSIGNMENT_SALE_EXPIRED,
-              AuditTargetType.CONSIGNMENT_SALE,
-              sale.getId(),
-              "Giao dịch ký gửi " + sale.getSaleCode() + " quá hạn thanh toán",
-              Map.of("status", ConsignmentSaleStatus.AWAITING_PAYMENT.name()),
-              Map.of(
-                  "status", ConsignmentSaleStatus.CANCELLED.name(),
-                  "cancellationReason", ConsignmentSaleCancellationReason.PAYMENT_EXPIRED.name())));
-
-      eventPublisher.publishEvent(
-          new NotificationEvent(
-              sale.getBuyerAccountId(),
-              NotificationType.MARKETPLACE,
-              "Giao dịch " + sale.getSaleCode() + " đã hết hạn thanh toán",
-              "Bạn chưa thanh toán trong thời hạn nên giao dịch đã bị huỷ và sản phẩm được mở bán lại.",
-              null));
+    List<Long> overdueIds =
+        saleRepository.findOverdueIds(ConsignmentSaleStatus.AWAITING_PAYMENT, now);
+    int expiredCount = 0;
+    for (Long saleId : overdueIds) {
+      try {
+        boolean expired = executeInRequiresNew(() -> expireSingleUnpaidSale(saleId, now));
+        if (expired) {
+          expiredCount++;
+        }
+      } catch (RuntimeException ex) {
+        log.error(
+            "[ConsignmentSaleService] Lỗi khi hết hạn giao dịch ký gửi saleId={}, bỏ qua để tiếp"
+                + " tục batch: {}",
+            saleId,
+            ex.getMessage());
+      }
     }
-    log.info("[ConsignmentSaleService] Hết hạn thanh toán {} giao dịch ký gửi.", overdue.size());
-    return overdue.size();
+    log.info(
+        "[ConsignmentSaleService] Hết hạn thanh toán {}/{} giao dịch ký gửi.",
+        expiredCount,
+        overdueIds.size());
+    return expiredCount;
+  }
+
+  private boolean expireSingleUnpaidSale(Long saleId, Instant now) {
+    Optional<ConsignmentSale> optSale = saleRepository.findByIdForUpdate(saleId);
+    if (optSale.isEmpty()) {
+      return false;
+    }
+    ConsignmentSale sale = optSale.get();
+    if (sale.getStatus() != ConsignmentSaleStatus.AWAITING_PAYMENT
+        || sale.getPaymentDueAt() == null
+        || !sale.getPaymentDueAt().isBefore(now)) {
+      return false;
+    }
+
+    sale.setStatus(ConsignmentSaleStatus.CANCELLED);
+    sale.setCancellationReason(ConsignmentSaleCancellationReason.PAYMENT_EXPIRED);
+    sale.setCancelledAt(now);
+    saleRepository.save(sale);
+
+    listingRepository
+        .findByIdForUpdate(sale.getConsignmentListingId())
+        .filter(listing -> listing.getStatus() == ConsignmentListingStatus.LOCKED)
+        .ifPresent(listing -> releaseLockedListingSafely(listing, now));
+
+    paymentService.expirePendingSalePayments(sale.getId(), "Quá hạn thanh toán giao dịch ký gửi");
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.CONSIGNMENT_SALE_EXPIRED,
+            AuditTargetType.CONSIGNMENT_SALE,
+            sale.getId(),
+            "Giao dịch ký gửi " + sale.getSaleCode() + " quá hạn thanh toán",
+            Map.of("status", ConsignmentSaleStatus.AWAITING_PAYMENT.name()),
+            Map.of(
+                "status", ConsignmentSaleStatus.CANCELLED.name(),
+                "cancellationReason", ConsignmentSaleCancellationReason.PAYMENT_EXPIRED.name())));
+
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            sale.getBuyerAccountId(),
+            NotificationType.MARKETPLACE,
+            "Giao dịch " + sale.getSaleCode() + " đã hết hạn thanh toán",
+            "Bạn chưa thanh toán trong thời hạn nên giao dịch đã bị huỷ.",
+            null));
+    return true;
+  }
+
+  /**
+   * AUD-07: trước khi nhả tin đăng {@code LOCKED -> ON_SALE}, kiểm tra:
+   * (1) chưa vượt quá thời hạn ký gửi 60 ngày ({@code expires_at <= now} -> chuyển {@code HIDDEN}
+   * và item sang {@code AWAITING_COLLECTION});
+   * (2) tài khoản người bán và chủ Lab vẫn {@code ACTIVE} (BR-36);
+   * (3) tin đăng chưa bị ẩn/gỡ bởi Lab hay Moderator (đã lọc {@code status == LOCKED}).
+   */
+  private void releaseLockedListingSafely(ConsignmentListing listing, Instant now) {
+    if (listing.getExpiresAt() != null && !listing.getExpiresAt().isAfter(now)) {
+      listing.setStatus(ConsignmentListingStatus.HIDDEN);
+      listing.setHiddenReason("Hết hạn ký gửi");
+      listingRepository.save(listing);
+      itemRepository
+          .findByIdWithBooking(listing.getConsignmentItemId())
+          .ifPresent(
+              item -> {
+                if (item.getStatus() == ConsignmentItemStatus.LISTED) {
+                  item.setStatus(ConsignmentItemStatus.AWAITING_COLLECTION);
+                  item.setClosingReason(ConsignmentClosingReason.EXPIRED_NO_RESPONSE);
+                  itemRepository.save(item);
+                }
+              });
+      return;
+    }
+
+    if (!areSellerAndLabAccountsActive(listing)) {
+      listing.setStatus(ConsignmentListingStatus.HIDDEN);
+      listing.setHiddenReason("Tài khoản người bán hoặc Lab không còn hoạt động");
+      listingRepository.save(listing);
+      return;
+    }
+
+    listing.setStatus(ConsignmentListingStatus.ON_SALE);
+    listingRepository.save(listing);
+  }
+
+  private boolean areSellerAndLabAccountsActive(ConsignmentListing listing) {
+    if (jdbcTemplate == null) {
+      return true;
+    }
+    List<String> statuses =
+        jdbcTemplate.queryForList(
+            """
+            SELECT ua.status
+            FROM user_accounts ua
+            WHERE ua.id IN (
+              SELECT cb.seller_account_id
+              FROM consignment_items ci
+              JOIN consignment_bookings cb ON cb.id = ci.consignment_booking_id
+              WHERE ci.id = :itemId
+              UNION
+              SELECT fl.owner_account_id
+              FROM film_labs fl
+              WHERE fl.id = :labId
+            )
+            """,
+            Map.of("itemId", listing.getConsignmentItemId(), "labId", listing.getFilmLabId()),
+            String.class);
+    if (statuses.isEmpty()) {
+      return true;
+    }
+    return statuses.stream().allMatch("ACTIVE"::equals);
+  }
+
+  private boolean executeInRequiresNew(BooleanSupplier action) {
+    if (requiresNewTx == null) {
+      return action.getAsBoolean();
+    }
+    Boolean result = requiresNewTx.execute(status -> action.getAsBoolean());
+    return Boolean.TRUE.equals(result);
   }
 
   /** P-13: người mua huỷ giao dịch ở trạng thái {@code AWAITING_HANDOVER}; hoàn tiền nếu ONLINE. */

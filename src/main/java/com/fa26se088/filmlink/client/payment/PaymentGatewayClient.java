@@ -1,5 +1,6 @@
 package com.fa26se088.filmlink.client.payment;
 
+import java.time.Instant;
 import java.util.Map;
 
 /**
@@ -54,6 +55,23 @@ public interface PaymentGatewayClient {
       String clientIp,
       String returnUrl) {
     return buildPaymentUrl(txnRef, amountVnd, orderInfo, bankCode, locale, clientIp);
+  }
+
+  /**
+   * Tạo đường dẫn thanh toán đồng bộ chính xác thời điểm tạo ({@code createdAt}) và thời điểm hết
+   * hạn ({@code expiresAt}) với giao dịch trong DB (AUD-04).
+   */
+  default String buildPaymentUrl(
+      String txnRef,
+      long amountVnd,
+      String orderInfo,
+      String bankCode,
+      String locale,
+      String clientIp,
+      String returnUrl,
+      Instant createdAt,
+      Instant expiresAt) {
+    return buildPaymentUrl(txnRef, amountVnd, orderInfo, bankCode, locale, clientIp, returnUrl);
   }
 
   /** {@code returnUrl} có nằm trong danh sách được phép hay không. */

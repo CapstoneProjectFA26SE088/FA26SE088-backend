@@ -4,6 +4,9 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -15,13 +18,12 @@ import java.util.TreeMap;
 import java.util.stream.Collectors;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
- * SPIKE — client VNPay 2.1.0: tạo URL thanh toán và kiểm chữ ký HMAC-SHA512.
- *
- * <p>Chưa nối Service Order, cụm payment chưa thiết kế DB; không dùng cho luồng thật. Chưa có bản
- * mock và chưa xử lý IPN.
+ * Client VNPay 2.1.0: tạo URL thanh toán (đồng bộ {@code vnp_CreateDate}/{@code vnp_ExpireDate}
+ * theo giờ {@code Asia/Ho_Chi_Minh}) và xác thực chữ ký HMAC-SHA512 cho Return URL / IPN.
  */
 @Component
 public class VnPayClient {
@@ -39,13 +41,20 @@ public class VnPayClient {
 
   private static final DateTimeFormatter VNPAY_TIME = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
 
-  /** Thời gian URL thanh toán còn hiệu lực. */
-  private static final long EXPIRE_MINUTES = 15;
+  /** Thời hạn mặc định (phút) chỉ dùng làm fallback khi caller không truyền {@code expiresAt}. */
+  private static final long DEFAULT_EXPIRE_MINUTES = 15;
 
   private final VnPayProperties properties;
+  private final Clock clock;
 
   public VnPayClient(VnPayProperties properties) {
+    this(properties, Clock.systemUTC());
+  }
+
+  @Autowired
+  public VnPayClient(VnPayProperties properties, Clock clock) {
     this.properties = properties;
+    this.clock = clock;
   }
 
   public boolean isConfigured() {
@@ -85,7 +94,33 @@ public class VnPayClient {
       String locale,
       String clientIp,
       String returnUrl) {
-    ZonedDateTime now = ZonedDateTime.now(VNPAY_ZONE);
+    return buildPaymentUrl(
+        txnRef, amountVnd, orderInfo, bankCode, locale, clientIp, returnUrl, null, null);
+  }
+
+  /**
+   * Tạo URL thanh toán đồng bộ {@code vnp_CreateDate} và {@code vnp_ExpireDate} với mốc thời gian
+   * của bản ghi {@code Payment} (AUD-04). Nếu {@code createdAt} hoặc {@code expiresAt} null thì tự
+   * fallback theo {@link Clock} và {@value #DEFAULT_EXPIRE_MINUTES} phút.
+   */
+  public String buildPaymentUrl(
+      String txnRef,
+      long amountVnd,
+      String orderInfo,
+      String bankCode,
+      String locale,
+      String clientIp,
+      String returnUrl,
+      Instant createdAt,
+      Instant expiresAt) {
+    Instant effectiveCreated = createdAt != null ? createdAt : clock.instant();
+    Instant effectiveExpires =
+        expiresAt != null
+            ? expiresAt
+            : effectiveCreated.plus(Duration.ofMinutes(DEFAULT_EXPIRE_MINUTES));
+    ZonedDateTime createTime = effectiveCreated.atZone(VNPAY_ZONE);
+    ZonedDateTime expireTime = effectiveExpires.atZone(VNPAY_ZONE);
+
     SortedMap<String, String> params = new TreeMap<>();
     params.put("vnp_Version", VERSION);
     params.put("vnp_Command", COMMAND_PAY);
@@ -103,8 +138,8 @@ public class VnPayClient {
         "vnp_ReturnUrl",
         returnUrl != null && !returnUrl.isBlank() ? returnUrl : properties.returnUrl());
     params.put("vnp_IpAddr", clientIp);
-    params.put("vnp_CreateDate", now.format(VNPAY_TIME));
-    params.put("vnp_ExpireDate", now.plusMinutes(EXPIRE_MINUTES).format(VNPAY_TIME));
+    params.put("vnp_CreateDate", createTime.format(VNPAY_TIME));
+    params.put("vnp_ExpireDate", expireTime.format(VNPAY_TIME));
 
     String query = toQueryString(params);
     return properties.payUrl() + "?" + query + "&" + SECURE_HASH + "=" + sign(query);

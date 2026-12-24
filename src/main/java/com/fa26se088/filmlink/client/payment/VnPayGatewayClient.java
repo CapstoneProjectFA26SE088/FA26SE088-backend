@@ -1,5 +1,6 @@
 package com.fa26se088.filmlink.client.payment;
 
+import java.time.Instant;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -49,6 +50,29 @@ public class VnPayGatewayClient implements PaymentGatewayClient {
       String returnUrl) {
     return vnPayClient.buildPaymentUrl(
         txnRef, amountVnd, orderInfo, bankCode, locale, clientIp, returnUrl);
+  }
+
+  @Override
+  public String buildPaymentUrl(
+      String txnRef,
+      long amountVnd,
+      String orderInfo,
+      String bankCode,
+      String locale,
+      String clientIp,
+      String returnUrl,
+      Instant createdAt,
+      Instant expiresAt) {
+    return vnPayClient.buildPaymentUrl(
+        txnRef,
+        amountVnd,
+        orderInfo,
+        bankCode,
+        locale,
+        clientIp,
+        returnUrl,
+        createdAt,
+        expiresAt);
   }
 
   @Override
