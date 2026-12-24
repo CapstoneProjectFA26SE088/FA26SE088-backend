@@ -74,4 +74,11 @@ public interface PayoutService {
 
   /** UC64: trạng thái đợt chi trả của từng giao dịch ký gửi (chỉ giao dịch đã có payout). */
   Map<Long, PayoutStatus> getPayoutStatusBySaleIds(Collection<Long> consignmentSaleIds);
+
+  /**
+   * UC66, BR-56: huỷ / loại bỏ các khoản giải ngân chưa chi trả (phí lab và phần người bán) khi
+   * giao dịch ký gửi bị hoàn trả. Trả về danh sách ID các đợt chi trả đã ở trạng thái {@code PAID}
+   * (nếu có) để tầng gọi ghi cảnh báo điều chỉnh và thông báo Admin.
+   */
+  java.util.List<Long> cancelUnpaidPayoutsForReturnedSale(Long consignmentSaleId);
 }

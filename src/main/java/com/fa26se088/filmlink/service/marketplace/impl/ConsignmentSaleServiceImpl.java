@@ -26,6 +26,7 @@ import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentHandoverMethod
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentItemStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentListingStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentPaymentMethod;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentReturnRequestStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentSaleCancellationReason;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentSaleStatus;
 import com.fa26se088.filmlink.entity.masterdata.enums.SystemParameterKey;
@@ -39,6 +40,7 @@ import com.fa26se088.filmlink.repository.marketplace.ConsignmentHandoverReposito
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentItemRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentLabSettingsRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentListingRepository;
+import com.fa26se088.filmlink.repository.marketplace.ConsignmentReturnRequestRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentSaleRepository;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
@@ -98,6 +100,7 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
   private final ConsignmentItemRepository itemRepository;
   private final ConsignmentLabSettingsRepository settingsRepository;
   private final ConsignmentSaleRepository saleRepository;
+  private final ConsignmentReturnRequestRepository returnRequestRepository;
   private final ConsignmentHandoverRepository handoverRepository;
   private final ConsignmentHandoverPhotoRepository handoverPhotoRepository;
   private final ConsignmentMapper consignmentMapper;
@@ -120,6 +123,7 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
       ConsignmentItemRepository itemRepository,
       ConsignmentLabSettingsRepository settingsRepository,
       ConsignmentSaleRepository saleRepository,
+      ConsignmentReturnRequestRepository returnRequestRepository,
       ConsignmentHandoverRepository handoverRepository,
       ConsignmentHandoverPhotoRepository handoverPhotoRepository,
       ConsignmentMapper consignmentMapper,
@@ -139,6 +143,7 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
     this.itemRepository = itemRepository;
     this.settingsRepository = settingsRepository;
     this.saleRepository = saleRepository;
+    this.returnRequestRepository = returnRequestRepository;
     this.handoverRepository = handoverRepository;
     this.handoverPhotoRepository = handoverPhotoRepository;
     this.consignmentMapper = consignmentMapper;
@@ -160,6 +165,130 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
     } else {
       this.requiresNewTx = null;
     }
+  }
+
+  public ConsignmentSaleServiceImpl(
+      ConsignmentListingRepository listingRepository,
+      ConsignmentItemRepository itemRepository,
+      ConsignmentLabSettingsRepository settingsRepository,
+      ConsignmentSaleRepository saleRepository,
+      ConsignmentHandoverRepository handoverRepository,
+      ConsignmentHandoverPhotoRepository handoverPhotoRepository,
+      ConsignmentMapper consignmentMapper,
+      PaymentService paymentService,
+      CommissionService commissionService,
+      PayoutService payoutService,
+      FilmLabService filmLabService,
+      LabAccessService labAccessService,
+      SystemParameterService systemParameterService,
+      StorageClient storageClient,
+      AuditLogService auditLogService,
+      ApplicationEventPublisher eventPublisher,
+      Clock clock,
+      NamedParameterJdbcTemplate jdbcTemplate,
+      PlatformTransactionManager transactionManager) {
+    this(
+        listingRepository,
+        itemRepository,
+        settingsRepository,
+        saleRepository,
+        null,
+        handoverRepository,
+        handoverPhotoRepository,
+        consignmentMapper,
+        paymentService,
+        commissionService,
+        payoutService,
+        filmLabService,
+        labAccessService,
+        systemParameterService,
+        storageClient,
+        auditLogService,
+        eventPublisher,
+        clock,
+        jdbcTemplate,
+        transactionManager);
+  }
+
+  public ConsignmentSaleServiceImpl(
+      ConsignmentListingRepository listingRepository,
+      ConsignmentItemRepository itemRepository,
+      ConsignmentLabSettingsRepository settingsRepository,
+      ConsignmentSaleRepository saleRepository,
+      ConsignmentReturnRequestRepository returnRequestRepository,
+      ConsignmentHandoverRepository handoverRepository,
+      ConsignmentHandoverPhotoRepository handoverPhotoRepository,
+      ConsignmentMapper consignmentMapper,
+      PaymentService paymentService,
+      CommissionService commissionService,
+      PayoutService payoutService,
+      FilmLabService filmLabService,
+      LabAccessService labAccessService,
+      SystemParameterService systemParameterService,
+      StorageClient storageClient,
+      AuditLogService auditLogService,
+      ApplicationEventPublisher eventPublisher,
+      Clock clock) {
+    this(
+        listingRepository,
+        itemRepository,
+        settingsRepository,
+        saleRepository,
+        returnRequestRepository,
+        handoverRepository,
+        handoverPhotoRepository,
+        consignmentMapper,
+        paymentService,
+        commissionService,
+        payoutService,
+        filmLabService,
+        labAccessService,
+        systemParameterService,
+        storageClient,
+        auditLogService,
+        eventPublisher,
+        clock,
+        null,
+        null);
+  }
+
+  public ConsignmentSaleServiceImpl(
+      ConsignmentListingRepository listingRepository,
+      ConsignmentItemRepository itemRepository,
+      ConsignmentLabSettingsRepository settingsRepository,
+      ConsignmentSaleRepository saleRepository,
+      ConsignmentHandoverRepository handoverRepository,
+      ConsignmentHandoverPhotoRepository handoverPhotoRepository,
+      ConsignmentMapper consignmentMapper,
+      PaymentService paymentService,
+      CommissionService commissionService,
+      PayoutService payoutService,
+      FilmLabService filmLabService,
+      LabAccessService labAccessService,
+      SystemParameterService systemParameterService,
+      StorageClient storageClient,
+      AuditLogService auditLogService,
+      ApplicationEventPublisher eventPublisher,
+      Clock clock) {
+    this(
+        listingRepository,
+        itemRepository,
+        settingsRepository,
+        saleRepository,
+        null,
+        handoverRepository,
+        handoverPhotoRepository,
+        consignmentMapper,
+        paymentService,
+        commissionService,
+        payoutService,
+        filmLabService,
+        labAccessService,
+        systemParameterService,
+        storageClient,
+        auditLogService,
+        eventPublisher,
+        clock);
   }
 
   /**
@@ -546,7 +675,18 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
         saleRepository.findByStatusAndReturnWindowEndsAtLessThanEqualOrderByIdAsc(
             ConsignmentSaleStatus.COMPLETED, now);
     int created = 0;
+    List<ConsignmentReturnRequestStatus> blockingReturnStatuses =
+        List.of(
+            ConsignmentReturnRequestStatus.PENDING,
+            ConsignmentReturnRequestStatus.ESCALATED,
+            ConsignmentReturnRequestStatus.ACCEPTED,
+            ConsignmentReturnRequestStatus.COMPLETED);
     for (ConsignmentSale sale : dueSales) {
+      if (returnRequestRepository != null
+          && returnRequestRepository.existsByConsignmentSaleIdAndStatusIn(
+              sale.getId(), blockingReturnStatuses)) {
+        continue;
+      }
       Optional<ConsignmentListing> listing =
           listingRepository.findById(sale.getConsignmentListingId());
       if (listing.isEmpty()) {

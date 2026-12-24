@@ -58,6 +58,8 @@ public interface CommissionRepository
 
   Optional<Commission> findByServiceOrderIdAndKind(Long serviceOrderId, CommissionKind kind);
 
+  Optional<Commission> findByConsignmentSaleIdAndKind(Long consignmentSaleId, CommissionKind kind);
+
   List<Commission> findByServiceOrderIdInAndKind(
       Collection<Long> serviceOrderIds, CommissionKind kind);
 
@@ -66,6 +68,8 @@ public interface CommissionRepository
   boolean existsByServiceOrderIdAndKind(Long serviceOrderId, CommissionKind kind);
 
   boolean existsByConsignmentSaleIdAndKind(Long consignmentSaleId, CommissionKind kind);
+
+  boolean existsByComplaintIdAndKind(Long complaintId, CommissionKind kind);
 
   Page<Commission> findByFilmLabId(Long filmLabId, Pageable pageable);
 

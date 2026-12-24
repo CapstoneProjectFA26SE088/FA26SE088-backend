@@ -496,7 +496,8 @@ class AdminLabApplicationControllerIntegrationTest {
                 "documents",
                 "giay_phep.pdf",
                 "application/pdf",
-                "%PDF-1.4 tc-f02-02".getBytes(StandardCharsets.UTF_8)));
+                "%PDF-1.4 tc-f02-02".getBytes(StandardCharsets.UTF_8)))
+        .param("documentTypes", "BUSINESS_LICENSE");
   }
 
   @Test

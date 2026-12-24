@@ -10,6 +10,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.stream.Collectors;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 class VnPayClientTest {
@@ -64,6 +65,39 @@ class VnPayClientTest {
     assertThat(params)
         .containsEntry("vnp_CreateDate", "20261112170000")
         .containsEntry("vnp_ExpireDate", "20261112171500");
+    assertThat(client.verifySignature(params)).isTrue();
+  }
+
+  @Test
+  @DisplayName(
+      "B4-01 buildPaymentUrl formats vnp_CreateDate and vnp_ExpireDate from payment instants in"
+          + " Asia/Ho_Chi_Minh")
+  void buildPaymentUrl_usesPaymentCreatedAtAndExpiresAtInVietnamTime() {
+    Instant createdAt = Instant.parse("2026-12-23T08:15:30Z");
+    Instant expiresAt = Instant.parse("2026-12-23T08:45:30Z");
+
+    String url =
+        client.buildPaymentUrl(
+            "TXN_B4_01", 200_000, "Thanh toan don #1", null, "vn", "127.0.0.1", null, createdAt, expiresAt);
+
+    Map<String, String> params = queryParams(url);
+    assertThat(params).containsEntry("vnp_CreateDate", "20261223151530");
+    assertThat(params).containsEntry("vnp_ExpireDate", "20261223154530");
+    assertThat(client.verifySignature(params)).isTrue();
+  }
+
+  @Test
+  @DisplayName("B4-02 buildPaymentUrl falls back to createdAt + 15m when expiresAt is null")
+  void buildPaymentUrl_nullExpiresAt_fallsBackToFifteenMinutesAfterCreatedAt() {
+    Instant createdAt = Instant.parse("2026-12-23T17:50:00Z");
+
+    String url =
+        client.buildPaymentUrl(
+            "TXN_B4_02", 100_000, "Thanh toan don #2", null, "vn", "127.0.0.1", null, createdAt, null);
+
+    Map<String, String> params = queryParams(url);
+    assertThat(params).containsEntry("vnp_CreateDate", "20261224005000");
+    assertThat(params).containsEntry("vnp_ExpireDate", "20261224010500");
     assertThat(client.verifySignature(params)).isTrue();
   }
 

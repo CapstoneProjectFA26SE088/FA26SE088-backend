@@ -59,6 +59,7 @@ public enum AuditTargetType {
   PRICE_OFFER,
   CONSIGNMENT_LISTING,
   CONSIGNMENT_SALE,
+  CONSIGNMENT_RETURN_REQUEST,
 
   // --- community ---
   /** UC37, UC38: đánh giá lab. */
@@ -76,5 +77,13 @@ public enum AuditTargetType {
 
   // --- ai ---
   /** Knowledge Base Entry (ERD #46): chunk của Expert Article đã duyệt (BR-29). */
-  KNOWLEDGE_BASE_ENTRY
+  KNOWLEDGE_BASE_ENTRY,
+
+  // --- delivery ---
+  /** UC21, UC27: vận đơn giao nhận phim với đối tác vận chuyển. */
+  SHIPMENT,
+
+  // --- moderation ---
+  /** UC51, UC52: khiếu nại tiền bạc / đơn hàng / giao dịch ký gửi. */
+  COMPLAINT
 }

@@ -943,7 +943,15 @@ class ConsignmentMarketplaceIntegrationTest {
     String webReturn = "https://web.example.test/payments/vnpay-return";
     when(paymentGatewayClient.isAllowedReturnUrl(webReturn)).thenReturn(true);
     when(paymentGatewayClient.buildPaymentUrl(
-            anyString(), anyLong(), anyString(), any(), anyString(), anyString(), anyString(), any(), any()))
+            anyString(),
+            anyLong(),
+            anyString(),
+            any(),
+            anyString(),
+            anyString(),
+            anyString(),
+            any(),
+            any()))
         .thenAnswer(i -> "https://sandbox.vnpayment.vn/pay?vnp_ReturnUrl=" + i.getArgument(6));
 
     mockMvc

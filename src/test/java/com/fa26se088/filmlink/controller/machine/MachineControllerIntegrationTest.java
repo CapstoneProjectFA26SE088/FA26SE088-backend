@@ -1123,7 +1123,11 @@ class MachineControllerIntegrationTest {
 
       String submitResponse =
           mockMvc
-              .perform(multipart("/api/v1/public/lab-applications").file(dataPart).file(pdfDoc))
+              .perform(
+                  multipart("/api/v1/public/lab-applications")
+                      .file(dataPart)
+                      .file(pdfDoc)
+                      .param("documentTypes", "BUSINESS_LICENSE"))
               .andExpect(status().isCreated())
               .andExpect(jsonPath("$.status", is("PENDING_REVIEW")))
               .andReturn()

@@ -44,6 +44,9 @@ public class UserAccount extends BaseEntity {
   @Column(name = "avatar_blob_key", length = 500)
   private String avatarBlobKey;
 
+  @Column(name = "cover_blob_key", length = 500)
+  private String coverBlobKey;
+
   @Enumerated(EnumType.STRING)
   @Column(name = "role", nullable = false, length = 30)
   private UserAccountRole role;

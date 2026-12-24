@@ -64,15 +64,7 @@ public class VnPayGatewayClient implements PaymentGatewayClient {
       Instant createdAt,
       Instant expiresAt) {
     return vnPayClient.buildPaymentUrl(
-        txnRef,
-        amountVnd,
-        orderInfo,
-        bankCode,
-        locale,
-        clientIp,
-        returnUrl,
-        createdAt,
-        expiresAt);
+        txnRef, amountVnd, orderInfo, bankCode, locale, clientIp, returnUrl, createdAt, expiresAt);
   }
 
   @Override

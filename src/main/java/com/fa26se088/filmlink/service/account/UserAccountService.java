@@ -183,6 +183,12 @@ public interface UserAccountService {
   /** ACC-09: gỡ ảnh đại diện của chính mình. Không lỗi nếu chưa có ảnh. */
   void deleteAvatar(Long accountId);
 
+  /** N-08, BE2-09: tải lên hoặc thay ảnh bìa hồ sơ của chính mình (JPEG/PNG <= 10 MB, xoá EXIF). */
+  UserAccountResponse updateCover(Long accountId, MultipartFile file);
+
+  /** N-08, BE2-09: gỡ ảnh bìa hồ sơ của chính mình (idempotent). */
+  void deleteCover(Long accountId);
+
   /**
    * ACC-09: Vô hiệu hoá tài khoản / xóa mềm (Soft Delete).
    * Chuyển trạng thái sang INACTIVE, đặt thời điểm deletedAt, đăng xuất và thu hồi mọi session/token.

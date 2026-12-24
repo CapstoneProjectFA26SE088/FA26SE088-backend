@@ -2,6 +2,7 @@ package com.fa26se088.filmlink.service.payment.impl;
 
 import com.fa26se088.filmlink.client.payment.PaymentGatewayClient;
 import com.fa26se088.filmlink.client.payment.VnPayClient;
+import com.fa26se088.filmlink.client.payment.VnPayQueryDrResponse;
 import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
 import com.fa26se088.filmlink.dto.payment.request.CreateVnPayPaymentUrlRequest;
 import com.fa26se088.filmlink.dto.payment.response.OrderPaymentSummaryResponse;
@@ -29,6 +30,7 @@ import com.fa26se088.filmlink.mapper.payment.PaymentMapper;
 import com.fa26se088.filmlink.repository.payment.PaymentGatewayEventRepository;
 import com.fa26se088.filmlink.repository.payment.PaymentRepository;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
+import com.fa26se088.filmlink.security.CurrentAccount;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
@@ -63,6 +65,9 @@ public class PaymentServiceImpl implements PaymentService {
   private static final String TXN_REF_ALPHABET = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ";
   private static final int TXN_REF_LENGTH = 12;
   private static final int DEFAULT_PAYMENT_TTL_MINUTES = 15;
+  private static final int DEFAULT_RECONCILE_MINUTES = 15;
+  private static final int RECONCILE_WINDOW_HOURS = 24;
+  private static final int MAX_QUERY_DR_ATTEMPTS = 5;
   private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
   private final PaymentRepository paymentRepository;
@@ -73,8 +78,9 @@ public class PaymentServiceImpl implements PaymentService {
   private final SystemParameterService systemParameterService;
   private final ApplicationEventPublisher eventPublisher;
   private final Clock clock;
-  private final VnPayClient vnPayClient;
+  private final VnPayClient vnPayClient; // Giữ để phục vụ method spike sandbox URL và QueryDR
   private final NamedParameterJdbcTemplate jdbcTemplate;
+  private final PlatformTransactionManager transactionManager;
   private final TransactionTemplate requiresNewTx;
 
   @Autowired
@@ -100,6 +106,7 @@ public class PaymentServiceImpl implements PaymentService {
     this.clock = clock;
     this.vnPayClient = vnPayClient;
     this.jdbcTemplate = jdbcTemplate;
+    this.transactionManager = transactionManager;
     if (transactionManager != null) {
       TransactionTemplate template = new TransactionTemplate(transactionManager);
       template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -107,6 +114,30 @@ public class PaymentServiceImpl implements PaymentService {
     } else {
       this.requiresNewTx = null;
     }
+  }
+
+  public PaymentServiceImpl(
+      PaymentRepository paymentRepository,
+      PaymentGatewayEventRepository paymentGatewayEventRepository,
+      PaymentGatewayClient paymentGatewayClient,
+      PaymentMapper paymentMapper,
+      AuditLogService auditLogService,
+      SystemParameterService systemParameterService,
+      ApplicationEventPublisher eventPublisher,
+      Clock clock,
+      VnPayClient vnPayClient) {
+    this(
+        paymentRepository,
+        paymentGatewayEventRepository,
+        paymentGatewayClient,
+        paymentMapper,
+        auditLogService,
+        systemParameterService,
+        eventPublisher,
+        clock,
+        vnPayClient,
+        null,
+        null);
   }
 
   /**
@@ -185,15 +216,7 @@ public class PaymentServiceImpl implements PaymentService {
             now);
     if (pending.isPresent()) {
       Payment existing = pending.get();
-      String url =
-          buildGatewayUrl(
-              existing.getTransactionCode(),
-              existing.getAmountVnd(),
-              orderInfo,
-              clientIp,
-              returnUrl,
-              existing.getCreatedAt() != null ? existing.getCreatedAt() : now,
-              existing.getPaymentUrlExpiresAt());
+      String url = buildGatewayUrl(existing, orderInfo, clientIp, returnUrl);
       return new PaymentLink(
           existing.getId(), existing.getTransactionCode(), url, existing.getPaymentUrlExpiresAt());
     }
@@ -230,9 +253,7 @@ public class PaymentServiceImpl implements PaymentService {
             null,
             null));
 
-    Instant createdAt = saved.getCreatedAt() != null ? saved.getCreatedAt() : now;
-    String paymentUrl =
-        buildGatewayUrl(txnRef, amountVnd, orderInfo, clientIp, returnUrl, createdAt, expiresAt);
+    String paymentUrl = buildGatewayUrl(saved, orderInfo, clientIp, returnUrl);
     return new PaymentLink(saved.getId(), txnRef, paymentUrl, expiresAt);
   }
 
@@ -502,15 +523,7 @@ public class PaymentServiceImpl implements PaymentService {
             serviceOrderId, purpose, PaymentStatus.PENDING, amountVnd, now);
     if (pending.isPresent()) {
       Payment existing = pending.get();
-      String url =
-          buildGatewayUrl(
-              existing.getTransactionCode(),
-              existing.getAmountVnd(),
-              orderInfo,
-              clientIp,
-              returnUrl,
-              existing.getCreatedAt() != null ? existing.getCreatedAt() : now,
-              existing.getPaymentUrlExpiresAt());
+      String url = buildGatewayUrl(existing, orderInfo, clientIp, returnUrl);
       return new PaymentLink(
           existing.getId(), existing.getTransactionCode(), url, existing.getPaymentUrlExpiresAt());
     }
@@ -550,9 +563,7 @@ public class PaymentServiceImpl implements PaymentService {
             null,
             null));
 
-    Instant createdAt = saved.getCreatedAt() != null ? saved.getCreatedAt() : now;
-    String paymentUrl =
-        buildGatewayUrl(txnRef, amountVnd, orderInfo, clientIp, returnUrl, createdAt, expiresAt);
+    String paymentUrl = buildGatewayUrl(saved, orderInfo, clientIp, returnUrl);
     return new PaymentLink(saved.getId(), txnRef, paymentUrl, expiresAt);
   }
 
@@ -667,6 +678,27 @@ public class PaymentServiceImpl implements PaymentService {
     }
 
     // 6. Cập nhật trạng thái thanh toán (SPEC-02 P-02: ResponseCode = 00 & TransactionStatus = 00)
+    finalizeVnPayPayment(
+        payment,
+        event,
+        vnpResponseCode,
+        vnpTransactionStatus,
+        vnpTransactionNo,
+        vnpBankCode,
+        "VNPay IPN");
+
+    return VnPayIpnResponse.success();
+  }
+
+  private void finalizeVnPayPayment(
+      Payment payment,
+      PaymentGatewayEvent event,
+      String vnpResponseCode,
+      String vnpTransactionStatus,
+      String vnpTransactionNo,
+      String vnpBankCode,
+      String sourceTag) {
+    String txnRef = payment.getTransactionCode();
     boolean gatewaySuccess =
         "00".equals(vnpResponseCode)
             && (vnpTransactionStatus == null || "00".equals(vnpTransactionStatus));
@@ -690,6 +722,8 @@ public class PaymentServiceImpl implements PaymentService {
                   + updated.getMethod()
                   + " (Mã GD cổng: "
                   + vnpTransactionNo
+                  + ", nguồn: "
+                  + sourceTag
                   + ")",
               null,
               null));
@@ -705,14 +739,15 @@ public class PaymentServiceImpl implements PaymentService {
               updated.getSucceededAt()));
 
       log.info(
-          "[VNPay IPN] Xác nhận thanh toán thành công: txnRef={}, amount={}",
+          "[{}] Xác nhận thanh toán thành công: txnRef={}, amount={}",
+          sourceTag,
           txnRef,
           updated.getAmountVnd());
     } else {
       String failCode =
           "00".equals(vnpResponseCode) ? "status=" + vnpTransactionStatus : vnpResponseCode;
       payment.setStatus(PaymentStatus.FAILED);
-      payment.setFailureReason("VNPay báo mã lỗi: " + failCode);
+      payment.setFailureReason("VNPay báo mã lỗi (" + sourceTag + "): " + failCode);
       payment.setGatewayResponseCode(vnpResponseCode);
       payment.setGatewayTransactionNo(vnpTransactionNo);
       Payment updated = paymentRepository.save(payment);
@@ -723,17 +758,153 @@ public class PaymentServiceImpl implements PaymentService {
               AuditAction.PAYMENT_FAILED,
               AuditTargetType.PAYMENT,
               updated.getId(),
-              "Thanh toán thất bại, mã lỗi cổng: " + failCode,
+              "Thanh toán thất bại (" + sourceTag + "), mã lỗi cổng: " + failCode,
               null,
               null));
 
       log.warn(
-          "[VNPay IPN] Thanh toán thất bại từ cổng: txnRef={}, responseCode={}",
+          "[{}] Thanh toán thất bại từ cổng: txnRef={}, responseCode={}",
+          sourceTag,
           txnRef,
           failCode);
     }
+  }
 
-    return VnPayIpnResponse.success();
+  @Override
+  public int reconcilePendingVnPayPayments() {
+    if (!vnPayClient.isQueryConfigured()) {
+      log.debug("[PaymentReconciliation] Bỏ qua vì VNPay QueryDR chưa được cấu hình.");
+      return 0;
+    }
+    Instant now = clock.instant();
+    Integer paramMinutes =
+        systemParameterService.getInteger(SystemParameterKey.PAYMENT_RECONCILE_MINUTES);
+    int minAgeMinutes = paramMinutes != null ? paramMinutes : DEFAULT_RECONCILE_MINUTES;
+    Instant olderThan = now.minus(Duration.ofMinutes(minAgeMinutes));
+    Instant notOlderThan = now.minus(Duration.ofHours(RECONCILE_WINDOW_HOURS));
+
+    List<Long> candidateIds =
+        paymentRepository.findIdsPendingForReconciliation(
+            PaymentMethod.VNPAY,
+            PaymentStatus.PENDING,
+            PaymentDirection.IN,
+            olderThan,
+            notOlderThan);
+    if (candidateIds.isEmpty()) {
+      return 0;
+    }
+
+    TransactionTemplate requiresNew = new TransactionTemplate(transactionManager);
+    requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
+    int reconciled = 0;
+    for (Long paymentId : candidateIds) {
+      try {
+        Boolean finalized = requiresNew.execute(status -> reconcileSinglePayment(paymentId));
+        if (Boolean.TRUE.equals(finalized)) {
+          reconciled++;
+        }
+      } catch (RuntimeException ex) {
+        log.warn(
+            "[PaymentReconciliation] Lỗi đối soát payment #{}: {}", paymentId, ex.getMessage());
+      }
+    }
+    return reconciled;
+  }
+
+  private boolean reconcileSinglePayment(Long paymentId) {
+    Payment payment = paymentRepository.findByIdForUpdate(paymentId).orElse(null);
+    if (payment == null
+        || payment.getStatus() != PaymentStatus.PENDING
+        || payment.getMethod() != PaymentMethod.VNPAY) {
+      return false;
+    }
+
+    long priorAttempts =
+        paymentGatewayEventRepository.countByPaymentIdAndEventType(
+            paymentId, PaymentGatewayEventType.QUERY);
+    if (priorAttempts >= MAX_QUERY_DR_ATTEMPTS) {
+      return false;
+    }
+
+    VnPayQueryDrResponse response =
+        vnPayClient.queryTransaction(
+            payment.getTransactionCode(),
+            payment.getCreatedAt(),
+            "Doi soat giao dich " + payment.getTransactionCode(),
+            "127.0.0.1");
+    if (response == null) {
+      return false;
+    }
+
+    PaymentGatewayEvent event = new PaymentGatewayEvent();
+    event.setPaymentId(payment.getId());
+    event.setProvider("vnpay");
+    event.setEventType(PaymentGatewayEventType.QUERY);
+    event.setTransactionCode(payment.getTransactionCode());
+    event.setGatewayTransactionNo(response.transactionNo());
+    event.setResponseCode(response.responseCode());
+    event.setAmountVnd(response.amountVnd());
+    event.setSignatureValid(response.signatureValid());
+    event.setRawPayload(response.maskedRawPayload());
+    event.setReceivedAt(clock.instant());
+
+    if (!response.signatureValid()) {
+      saveGatewayEventIfAbsent(event);
+      log.warn(
+          "[VNPay QueryDR] Chữ ký phản hồi không hợp lệ cho txnRef={}",
+          payment.getTransactionCode());
+      return false;
+    }
+
+    if ("00".equals(response.responseCode())) {
+      if ("01".equals(response.transactionStatus())) {
+        saveGatewayEventIfAbsent(event);
+        return false;
+      }
+      if ("00".equals(response.transactionStatus())
+          && response.amountVnd() != null
+          && !response.amountVnd().equals(payment.getAmountVnd())) {
+        payment.setStatus(PaymentStatus.FAILED);
+        payment.setFailureReason(
+            "VNPay QueryDR: số tiền không khớp (kỳ vọng "
+                + payment.getAmountVnd()
+                + ", cổng báo "
+                + response.amountVnd()
+                + ")");
+        payment.setGatewayResponseCode(response.responseCode());
+        payment.setGatewayTransactionNo(response.transactionNo());
+        paymentRepository.save(payment);
+        saveGatewayEventIfAbsent(event);
+        return true;
+      }
+      finalizeVnPayPayment(
+          payment,
+          event,
+          response.responseCode(),
+          response.transactionStatus(),
+          response.transactionNo(),
+          response.bankCode(),
+          "VNPay QueryDR");
+      return true;
+    }
+
+    if ("91".equals(response.responseCode())
+        && payment.getPaymentUrlExpiresAt() != null
+        && clock.instant().isAfter(payment.getPaymentUrlExpiresAt())) {
+      finalizeVnPayPayment(
+          payment,
+          event,
+          response.responseCode(),
+          null,
+          response.transactionNo(),
+          response.bankCode(),
+          "VNPay QueryDR");
+      return true;
+    }
+
+    saveGatewayEventIfAbsent(event);
+    return false;
   }
 
   @Override
@@ -965,9 +1136,13 @@ public class PaymentServiceImpl implements PaymentService {
         refund.setFailureReason("Lỗi kết nối cổng thanh toán.");
       }
     } else {
-      // COD / PAY_AT_LAB: Admin hoặc Lab hoàn trả thủ công
+      // COD / PAY_AT_LAB / BANK_TRANSFER: Admin hoặc Lab hoàn trả thủ công
       refund.setStatus(PaymentStatus.AWAITING_MANUAL);
       refund.setFailureReason("Khoản thu ngoài nền tảng, hoàn tiền thủ công.");
+    }
+    if (originPayment.getMethod() == PaymentMethod.PAY_AT_LAB
+        || originPayment.getMethod() == PaymentMethod.BANK_TRANSFER) {
+      refund.setRecordedByAccountId(resolveManualRefundRecorder(originPayment));
     }
 
     Payment saved = paymentRepository.save(refund);
@@ -1067,6 +1242,10 @@ public class PaymentServiceImpl implements PaymentService {
       refund.setStatus(PaymentStatus.AWAITING_MANUAL);
       refund.setFailureReason("Khoản thu ngoài nền tảng, hoàn tiền thủ công.");
     }
+    if (originPayment.getMethod() == PaymentMethod.PAY_AT_LAB
+        || originPayment.getMethod() == PaymentMethod.BANK_TRANSFER) {
+      refund.setRecordedByAccountId(resolveManualRefundRecorder(originPayment));
+    }
 
     Payment saved = paymentRepository.save(refund);
     auditLogService.recordSuccess(
@@ -1154,23 +1333,19 @@ public class PaymentServiceImpl implements PaymentService {
   }
 
   private String buildGatewayUrl(
-      String txnRef,
-      long amountVnd,
-      String orderInfo,
-      String clientIp,
-      String returnUrl,
-      Instant createdAt,
-      Instant expiresAt) {
+      Payment payment, String orderInfo, String clientIp, String returnUrl) {
+    Instant createdAt =
+        payment.getCreatedAt() != null ? payment.getCreatedAt() : clock.instant();
     return paymentGatewayClient.buildPaymentUrl(
-        txnRef,
-        amountVnd,
+        payment.getTransactionCode(),
+        payment.getAmountVnd(),
         orderInfo,
         null,
         DEFAULT_LOCALE,
         clientIp,
         returnUrl != null && !returnUrl.isBlank() ? returnUrl : null,
         createdAt,
-        expiresAt);
+        payment.getPaymentUrlExpiresAt());
   }
 
   private int resolvePaymentLinkTtlMinutes() {
@@ -1382,6 +1557,8 @@ public class PaymentServiceImpl implements PaymentService {
         payment.getServiceOrderId() != null
             ? "Thanh toan don hang FilmLink #" + payment.getServiceOrderId()
             : "Thanh toan mua thiet bi ky gui FilmLink #" + payment.getConsignmentSaleId();
+    Instant createdAt =
+        payment.getCreatedAt() != null ? payment.getCreatedAt() : clock.instant();
     return paymentGatewayClient.buildPaymentUrl(
         payment.getTransactionCode(),
         payment.getAmountVnd(),
@@ -1390,7 +1567,7 @@ public class PaymentServiceImpl implements PaymentService {
         DEFAULT_LOCALE,
         safeIp,
         null,
-        payment.getCreatedAt() != null ? payment.getCreatedAt() : clock.instant(),
+        createdAt,
         payment.getPaymentUrlExpiresAt());
   }
 
@@ -1403,6 +1580,27 @@ public class PaymentServiceImpl implements PaymentService {
     }
     throw new BusinessException(
         ErrorCode.ACCESS_DENIED, "Bạn không có quyền xem thông tin giao dịch này.");
+  }
+
+  /**
+   * BR-32, UH-24: ràng buộc {@code ck_payments_recorder} yêu cầu giao dịch {@code PAY_AT_LAB} và
+   * {@code BANK_TRANSFER} phải có {@code recorded_by_account_id}. Ưu tiên tài khoản đang thao tác,
+   * sau đó tới người ghi nhận khoản gốc, và cuối cùng đối tác giao dịch để tránh vi phạm DB.
+   */
+  private Long resolveManualRefundRecorder(Payment originPayment) {
+    Long recorderId =
+        CurrentAccount.find()
+            .map(AuthenticatedAccount::id)
+            .orElse(originPayment.getRecordedByAccountId());
+    if (recorderId == null) {
+      recorderId = originPayment.getCounterpartyAccountId();
+    }
+    if (recorderId == null) {
+      throw new BusinessException(
+          ErrorCode.PAYMENT_INVALID_STATE,
+          "Không xác định được tài khoản ghi nhận giao dịch hoàn tiền thủ công.");
+    }
+    return recorderId;
   }
 
   private static String generateTxnRef() {

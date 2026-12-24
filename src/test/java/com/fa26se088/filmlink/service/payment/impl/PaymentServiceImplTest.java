@@ -54,6 +54,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
@@ -360,7 +362,15 @@ class PaymentServiceImplTest {
             eq(FIXED_NOW)))
         .thenReturn(Optional.empty());
     when(paymentGatewayClient.buildPaymentUrl(
-            anyString(), eq(3_000_000L), anyString(), any(), anyString(), anyString(), any(), any(), any()))
+            anyString(),
+            eq(3_000_000L),
+            anyString(),
+            any(),
+            anyString(),
+            anyString(),
+            any(),
+            any(),
+            any()))
         .thenReturn(PAY_URL + "?sale=88");
     when(paymentRepository.save(any(Payment.class)))
         .thenAnswer(
@@ -717,7 +727,15 @@ class PaymentServiceImplTest {
             eq(2L), eq(PaymentPurpose.ORDER_PAYMENT), eq(PaymentStatus.PENDING), eq(120_000L), eq(FIXED_NOW)))
         .thenReturn(Optional.empty());
     when(paymentGatewayClient.buildPaymentUrl(
-            anyString(), eq(120_000L), anyString(), any(), anyString(), anyString(), any(), any(), any()))
+            anyString(),
+            eq(120_000L),
+            anyString(),
+            any(),
+            anyString(),
+            anyString(),
+            any(),
+            any(),
+            any()))
         .thenReturn(PAY_URL + "?order=2");
     when(paymentRepository.save(any(Payment.class)))
         .thenAnswer(
@@ -1114,6 +1132,82 @@ class PaymentServiceImplTest {
 
     assertThat(expired).isEqualTo(1);
     assertThat(second.getStatus()).isEqualTo(PaymentStatus.EXPIRED);
+  }
+
+  @Test
+  @DisplayName("B1-01 createOrderRefund PAY_AT_LAB sets recordedByAccountId from CurrentAccount")
+  void createOrderRefund_payAtLab_setsRecordedByFromCurrentAccount() {
+    Payment origin = createSamplePayment(10L, "PL12345678", 250_000L, PaymentStatus.SUCCEEDED);
+    origin.setMethod(PaymentMethod.PAY_AT_LAB);
+    origin.setRecordedByAccountId(55L);
+    when(paymentRepository.findByServiceOrderId(1L)).thenReturn(List.of(origin));
+    when(paymentRepository.findByServiceOrderIdOrderByCreatedAtDesc(1L)).thenReturn(List.of(origin));
+    when(paymentRepository.save(any(Payment.class))).thenAnswer(i -> i.getArgument(0));
+
+    SecurityContextHolder.getContext()
+        .setAuthentication(new UsernamePasswordAuthenticationToken(adminAuth, null, List.of()));
+    try {
+      service.createOrderRefund(1L, 50_000L, "hoan khieu nai");
+    } finally {
+      SecurityContextHolder.clearContext();
+    }
+
+    ArgumentCaptor<Payment> captor = ArgumentCaptor.forClass(Payment.class);
+    verify(paymentRepository).save(captor.capture());
+    assertThat(captor.getValue().getStatus()).isEqualTo(PaymentStatus.AWAITING_MANUAL);
+    assertThat(captor.getValue().getMethod()).isEqualTo(PaymentMethod.PAY_AT_LAB);
+    assertThat(captor.getValue().getRecordedByAccountId()).isEqualTo(adminAuth.id());
+    verify(paymentGatewayClient, never()).refund(anyString(), any(), anyLong(), anyString());
+  }
+
+  @Test
+  @DisplayName(
+      "B1-02 createOrderRefund BANK_TRANSFER falls back to origin recordedByAccountId when no auth")
+  void createOrderRefund_bankTransfer_fallsBackToOriginRecorder() {
+    Payment origin = createSamplePayment(11L, "BT12345678", 300_000L, PaymentStatus.SUCCEEDED);
+    origin.setMethod(PaymentMethod.BANK_TRANSFER);
+    origin.setRecordedByAccountId(77L);
+    when(paymentRepository.findByServiceOrderId(1L)).thenReturn(List.of(origin));
+    when(paymentRepository.findByServiceOrderIdOrderByCreatedAtDesc(1L)).thenReturn(List.of(origin));
+    when(paymentRepository.save(any(Payment.class))).thenAnswer(i -> i.getArgument(0));
+
+    SecurityContextHolder.clearContext();
+    service.createOrderRefund(1L, 100_000L, "hoan chuyen khoan");
+
+    ArgumentCaptor<Payment> captor = ArgumentCaptor.forClass(Payment.class);
+    verify(paymentRepository).save(captor.capture());
+    assertThat(captor.getValue().getStatus()).isEqualTo(PaymentStatus.AWAITING_MANUAL);
+    assertThat(captor.getValue().getMethod()).isEqualTo(PaymentMethod.BANK_TRANSFER);
+    assertThat(captor.getValue().getRecordedByAccountId()).isEqualTo(77L);
+    verify(paymentGatewayClient, never()).refund(anyString(), any(), anyLong(), anyString());
+  }
+
+  @Test
+  @DisplayName("B1-03 createSaleRefund PAY_AT_LAB and BANK_TRANSFER set recordedByAccountId")
+  void createSaleRefund_nonVnpay_setsRecordedByAndAwaitingManual() {
+    Payment origin = createSamplePayment(20L, "SP12345678", 1_500_000L, PaymentStatus.SUCCEEDED);
+    origin.setPurpose(PaymentPurpose.SALE_PAYMENT);
+    origin.setServiceOrderId(null);
+    origin.setConsignmentSaleId(42L);
+    origin.setMethod(PaymentMethod.PAY_AT_LAB);
+    origin.setRecordedByAccountId(88L);
+    when(paymentRepository.findByConsignmentSaleId(42L)).thenReturn(List.of(origin));
+    when(paymentRepository.save(any(Payment.class))).thenAnswer(i -> i.getArgument(0));
+
+    SecurityContextHolder.getContext()
+        .setAuthentication(new UsernamePasswordAuthenticationToken(adminAuth, null, List.of()));
+    try {
+      service.createSaleRefund(42L, 1_500_000L, "hoan tra hang ky gui");
+    } finally {
+      SecurityContextHolder.clearContext();
+    }
+
+    ArgumentCaptor<Payment> captor = ArgumentCaptor.forClass(Payment.class);
+    verify(paymentRepository).save(captor.capture());
+    assertThat(captor.getValue().getStatus()).isEqualTo(PaymentStatus.AWAITING_MANUAL);
+    assertThat(captor.getValue().getMethod()).isEqualTo(PaymentMethod.PAY_AT_LAB);
+    assertThat(captor.getValue().getRecordedByAccountId()).isEqualTo(adminAuth.id());
+    verify(paymentGatewayClient, never()).refund(anyString(), any(), anyLong(), anyString());
   }
 
   // -------------------------------------------------------------------------

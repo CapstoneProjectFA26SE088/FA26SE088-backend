@@ -35,7 +35,7 @@ class LabRecommendationCriteriaTest {
       context(PreferenceSource.HISTORY, PreferenceSource.HISTORY);
 
   @Test
-  @DisplayName("UC18 N-04 có toạ độ: đủ 5 tiêu chí đúng thứ tự, tổng trọng số 100, tổng points = score")
+  @DisplayName("Func108-UTCID01 explain with coordinates: 5 criteria, weights 100, points = score")
   void explain_withCoordinates() {
     LabInput lab = lab(2.34, 4.6, 0.92, true);
     List<RecommendationCriterionResponse> criteria =
@@ -80,7 +80,7 @@ class LabRecommendationCriteriaTest {
   }
 
   @Test
-  @DisplayName("UC18 N-04 không toạ độ: DISTANCE bị bỏ, trọng số còn lại chia lại (35/75 = 46,7)")
+  @DisplayName("Func108-UTCID02 explain without coordinates drops DISTANCE, reweights (35/75=46.7)")
   void explain_withoutCoordinates() {
     LabInput lab = lab(null, 4.6, 0.92, false);
     List<RecommendationCriterionResponse> criteria =
@@ -105,7 +105,7 @@ class LabRecommendationCriteriaTest {
   }
 
   @Test
-  @DisplayName("UC18 N-04 tổng points lệch score tối đa 0,2 với mọi tổ hợp dữ liệu")
+  @DisplayName("Func108-UTCID03 explain points stay within 0.2 of score for all data combinations")
   void points_alwaysMatchScore() {
     List<Preferences> preferences =
         List.of(
@@ -131,7 +131,7 @@ class LabRecommendationCriteriaTest {
   }
 
   @Test
-  @DisplayName("UC18 N-04 chưa có review / chưa đủ đơn: RATING và ON_TIME trung tính 0,5")
+  @DisplayName("Func108-UTCID04 explain no review and no on-time data: RATING, ON_TIME neutral")
   void explain_missingRatingAndOnTime_neutral() {
     List<RecommendationCriterionResponse> criteria =
         explain(lab(2.0, null, null, false), WANTS_120_E6, FROM_FILTER, 10.0);
@@ -147,7 +147,7 @@ class LabRecommendationCriteriaTest {
   }
 
   @Test
-  @DisplayName("UC18 N-04 không biết sở thích: PROFILE_MATCH trung tính")
+  @DisplayName("Func108-UTCID05 explain with unknown preference: PROFILE_MATCH neutral")
   void profile_noPreference_neutral() {
     RecommendationCriterionResponse profile = profile(Preferences.NONE, FROM_HISTORY);
 
@@ -158,7 +158,7 @@ class LabRecommendationCriteriaTest {
   }
 
   @Test
-  @DisplayName("UC18 N-04 PROFILE_MATCH nói rõ nguồn sở thích: bộ lọc, lịch sử hoặc cả hai")
+  @DisplayName("Func108-UTCID06 explain PROFILE_MATCH names the source: filter, history or both")
   void profile_sources() {
     assertThat(profile(WANTS_120_E6, FROM_FILTER).evidence())
         .isEqualTo("Bán khổ 120 và quy trình E-6 bạn đang tìm");
@@ -171,7 +171,7 @@ class LabRecommendationCriteriaTest {
   }
 
   @Test
-  @DisplayName("UC18 N-04 PROFILE_MATCH khớp một phần, không khớp, không có tên thì không hiện id")
+  @DisplayName("Func108-UTCID07 explain PROFILE_MATCH partial, none, and unnamed id not shown")
   void profile_partialAndNoMatch() {
     RecommendationCriterionResponse partial =
         profile(new Preferences(Set.of(F120), Set.of(C41)), FROM_HISTORY);
@@ -197,7 +197,7 @@ class LabRecommendationCriteriaTest {
   }
 
   @Test
-  @DisplayName("UC18 N-04 PROFILE_MATCH chỉ biết khổ: ghi rõ quy trình dùng mức trung tính")
+  @DisplayName("Func108-UTCID08 explain only format known: process part uses neutral level")
   void profile_oneDimensionUnknown() {
     RecommendationCriterionResponse profile =
         profile(new Preferences(Set.of(F120), Set.of()), FROM_FILTER);
@@ -211,7 +211,7 @@ class LabRecommendationCriteriaTest {
   }
 
   @Test
-  @DisplayName("UC18 N-04 PROFILE_MATCH bán cả hai nhưng không có gói gộp: evidence nói rõ")
+  @DisplayName("Func108-UTCID09 explain both sold but in different packages says so in evidence")
   void profile_matchedInDifferentPackages() {
     LabInput lab =
         new LabInput(
@@ -226,7 +226,7 @@ class LabRecommendationCriteriaTest {
   }
 
   @Test
-  @DisplayName("UC18 N-04 ORDER_HISTORY: từng có đơn CLOSED = 1, chưa có = 0, không bao giờ trung tính")
+  @DisplayName("Func108-UTCID10 explain ORDER_HISTORY is 1 or 0 and never neutral")
   void orderHistory() {
     RecommendationCriterionResponse ordered =
         explain(lab(2.0, 4.0, 0.9, true), WANTS_120_E6, FROM_FILTER, 10.0).getLast();
@@ -242,12 +242,66 @@ class LabRecommendationCriteriaTest {
   }
 
   @Test
-  @DisplayName("UC18 N-04 tất định: cùng input gọi hai lần cho criteria[] giống hệt")
+  @DisplayName("Func108-UTCID11 explain is deterministic for the same input")
   void explain_isDeterministic() {
     LabInput lab = lab(2.34, 4.6, 0.92, true);
 
     assertThat(explain(lab, WANTS_120_E6, FROM_FILTER, 10.0))
         .isEqualTo(explain(lab, WANTS_120_E6, FROM_FILTER, 10.0));
+  }
+
+  @Test
+  @DisplayName("Func108-UTCID12 explain lab without coordinates: DISTANCE 0 with evidence")
+  void explain_labWithoutCoordinates() {
+    RecommendationCriterionResponse distance =
+        explain(lab(null, 4.0, 0.9, false), WANTS_120_E6, FROM_FILTER, 10.0).get(1);
+
+    assertThat(distance.included()).isTrue();
+    assertThat(distance.value()).isEqualTo(0.0);
+    assertThat(distance.points()).isEqualTo(0.0);
+    assertThat(distance.evidence())
+        .isEqualTo("Lab chưa có toạ độ nên không tính được khoảng cách");
+  }
+
+  @Test
+  @DisplayName(
+      "Func108-UTCID13 explain lab exactly at radius edge: DISTANCE value and points 0")
+  void explain_labAtRadiusEdge() {
+    LabInput lab = lab(10.0, 4.0, 0.9, false);
+    RecommendationCriterionResponse distance =
+        explain(lab, WANTS_120_E6, FROM_FILTER, 10.0).get(1);
+
+    assertThat(distance.value()).isEqualTo(0.0);
+    assertThat(distance.points()).isEqualTo(0.0);
+    assertThat(distance.evidence()).isEqualTo("Cách bạn 10,0 km trong bán kính 10 km");
+    assertPointsMatchScore(lab, WANTS_120_E6, 10.0);
+  }
+
+  @Test
+  @DisplayName(
+      "Func108-UTCID14 explain nothing sold with mixed sources names both wanted items")
+  void explain_noMatchWithMixedSources() {
+    RecommendationCriterionResponse profile =
+        profile(
+            new Preferences(Set.of(F135), Set.of(C41)),
+            context(PreferenceSource.FILTER, PreferenceSource.HISTORY));
+
+    assertThat(profile.value()).isZero();
+    assertThat(profile.neutral()).isFalse();
+    assertThat(profile.evidence())
+        .isEqualTo("Không bán khổ 35mm bạn đang tìm và quy trình C-41 bạn hay đặt");
+  }
+
+  @Test
+  @DisplayName("Func108-UTCID15 explain on-time rate 0% gives ON_TIME 0, not neutral")
+  void explain_zeroOnTimeRate() {
+    RecommendationCriterionResponse onTime =
+        explain(lab(2.0, 4.0, 0.0, false), WANTS_120_E6, FROM_FILTER, 10.0).get(3);
+
+    assertThat(onTime.value()).isEqualTo(0.0);
+    assertThat(onTime.points()).isEqualTo(0.0);
+    assertThat(onTime.neutral()).isFalse();
+    assertThat(onTime.evidence()).isEqualTo("0% đơn trả đúng hạn trong 90 ngày");
   }
 
   @Test

@@ -27,7 +27,7 @@ class FilmRollContextFactoryTest {
   private static final FilmStockResponse E100 = stock(8L, "Kodak", "Ektachrome E100", 100, E6);
   private static final FilmStockResponse XP2 = stock(27L, "Ilford", "XP2 Super", 400, C41);
 
-  @ParameterizedTest(name = "{0} -> {1}")
+  @ParameterizedTest(name = "Func105-UTCID01 [{index}] {0} -> {1}")
   @CsvSource({
     "C41, COLOR_NEGATIVE, Phim âm bản màu",
     "E6, COLOR_REVERSAL, Phim dương bản màu (slide)",
@@ -36,7 +36,7 @@ class FilmRollContextFactoryTest {
     "ECN2, MOTION_PICTURE_NEGATIVE, Phim điện ảnh âm bản màu (ECN-2)",
     "RA4, OTHER, Quy trình RA4"
   })
-  @DisplayName("UC20 N-05 filmType và nhãn suy từ mã quy trình; mã lạ ra OTHER, nhãn là tên quy trình")
+  @DisplayName("Func105-UTCID01 create derives film type and label from process code (6 codes)")
   void filmTypeFollowsProcessCode(String code, FilmType expected, String label) {
     FilmProcessResponse process = process(9L, code, "Quy trình " + code);
 
@@ -55,7 +55,8 @@ class FilmRollContextFactoryTest {
   }
 
   @Test
-  @DisplayName("UC20 N-05 displayName là hãng + tên khi chọn từ danh mục, đúng chữ khách gõ khi tên tự do")
+  @DisplayName(
+      "Func105-UTCID02 create displayName is maker + name for catalog, raw text for free text")
   void displayName() {
     FilmRollContextResponse catalog = portra(800, 1);
     assertThat(catalog.displayName()).isEqualTo("Kodak Portra 400");
@@ -72,9 +73,9 @@ class FilmRollContextFactoryTest {
     assertThat(freeText.filmStockNameText()).isEqualTo("Phim cuộn tay");
   }
 
-  @ParameterizedTest(name = "{0} -> {1}")
+  @ParameterizedTest(name = "Func105-UTCID03 [{index}] {0} -> {1}")
   @CsvSource({"2, Push +2", "-1, Pull −1", "0, Tráng chuẩn"})
-  @DisplayName("UC20 N-05 pushPullLabel cho push, pull và tráng chuẩn")
+  @DisplayName("Func105-UTCID03 create pushPullLabel for push, pull and normal development")
   void pushPullLabel(int stops, String expected) {
     FilmRollContextResponse film = portra(null, stops);
 
@@ -83,7 +84,8 @@ class FilmRollContextFactoryTest {
   }
 
   @Test
-  @DisplayName("UC20 N-05 isoOffsetStops = log2(shootingIso / nominalIso), null khi thiếu một ISO")
+  @DisplayName(
+      "Func105-UTCID04 create isoOffsetStops = log2(shooting/nominal), null when ISO missing")
   void isoOffsetStops() {
     assertThat(portra(1600, 2).isoOffsetStops()).hasToString("2.0");
     assertThat(portra(200, 0).isoOffsetStops()).hasToString("-1.0");
@@ -94,7 +96,7 @@ class FilmRollContextFactoryTest {
   }
 
   @Test
-  @DisplayName("UC20 N-05 UNDEREXPOSED_NOT_PUSHED khi push chưa đủ; không có khi đủ push hoặc chụp dư sáng")
+  @DisplayName("Func105-UTCID05 create warns UNDEREXPOSED_NOT_PUSHED only when push is not enough")
   void underexposedNotPushed() {
     assertThat(portra(1600, 0).warnings())
         .containsExactly(
@@ -110,7 +112,7 @@ class FilmRollContextFactoryTest {
   }
 
   @Test
-  @DisplayName("UC20 N-05 ngưỡng UNDEREXPOSED_NOT_PUSHED là 0,7 stop")
+  @DisplayName("Func105-UTCID06 create underexposed threshold is exactly 0.7 stop")
   void underexposedThreshold() {
     assertThat(portra(600, 0).isoOffsetStops()).hasToString("0.6");
     assertThat(portra(600, 0).warnings()).isEmpty();
@@ -119,7 +121,7 @@ class FilmRollContextFactoryTest {
   }
 
   @Test
-  @DisplayName("UC20 N-05 chụp vượt quá 3 stop: cảnh báo không gợi ý mức push khách không đặt được")
+  @DisplayName("Func105-UTCID07 create never advises more than Push +3 when 4 stops under")
   void underexposedBeyondMaxPush() {
     assertThat(portra(6400, 0).warnings().getFirst().message())
         .contains("khoảng 4 stop")
@@ -129,7 +131,7 @@ class FilmRollContextFactoryTest {
   }
 
   @Test
-  @DisplayName("UC20 N-05 CROSS_PROCESS: E100 ở gói C-41 có; Portra 400 và XP2 ở gói C-41 không")
+  @DisplayName("Func105-UTCID08 create flags E100 in C-41 as CROSS_PROCESS, not Portra or XP2")
   void crossProcess() {
     FilmRollContextResponse e100 =
         FilmRollContextFactory.create(E100, E6, null, F120, C41, null, (short) 0);
@@ -152,7 +154,7 @@ class FilmRollContextFactoryTest {
     assertThat(xp2.warnings()).isEmpty();
   }
 
-  @ParameterizedTest(name = "{0} -> {1}")
+  @ParameterizedTest(name = "Func105-UTCID09 [{index}] {0} -> {1}")
   @CsvSource(
       delimiter = '|',
       value = {
@@ -165,12 +167,12 @@ class FilmRollContextFactoryTest {
         "BW | RA4 | Phim X thường tráng B&W, đơn này tráng RA-4: kết quả khác thường.",
         "RA4 | C41 | Phim X thường tráng RA-4, đơn này tráng C-41: kết quả khác thường."
       })
-  @DisplayName("UC20 N-05 cross-process mức xác nhận: CROSS_PROCESS với câu riêng từng chiều")
+  @DisplayName("Func105-UTCID09 create gives CROSS_PROCESS with a message for each direction")
   void crossProcessNeedsConfirmation(String defaultCode, String processCode, String message) {
     assertCrossProcess(defaultCode, processCode, FilmRollWarningCode.CROSS_PROCESS, message);
   }
 
-  @ParameterizedTest(name = "{0} -> {1}")
+  @ParameterizedTest(name = "Func105-UTCID10 [{index}] {0} -> {1}")
   @CsvSource({
     "BW, C41, C-41",
     "BW, E6, E-6",
@@ -179,7 +181,7 @@ class FilmRollContextFactoryTest {
     "BW_REVERSAL, E6, E-6",
     "BW_REVERSAL, ECN2, ECN-2"
   })
-  @DisplayName("UC20 N-05 phim đen trắng bạc ở gói C-41, E-6, ECN-2: chỉ có INCOMPATIBLE_PROCESS")
+  @DisplayName("Func105-UTCID10 create gives INCOMPATIBLE_PROCESS for B&W film in C-41/E-6/ECN-2")
   void silverFilmInColorProcess_isIncompatible(
       String defaultCode, String processCode, String processName) {
     assertCrossProcess(
@@ -191,9 +193,9 @@ class FilmRollContextFactoryTest {
             + " loại bỏ bạc nên phim gần như mất hết hình. Hãy chọn gói B&W.");
   }
 
-  @ParameterizedTest(name = "ECN2 -> {0}")
+  @ParameterizedTest(name = "Func105-UTCID11 [{index}] ECN2 -> {0}")
   @CsvSource({"C41, C-41", "E6, E-6"})
-  @DisplayName("UC20 N-05 phim điện ảnh ECN-2 ở gói C-41, E-6: chỉ có INCOMPATIBLE_PROCESS")
+  @DisplayName("Func105-UTCID11 create gives INCOMPATIBLE_PROCESS for ECN-2 film in C-41/E-6")
   void motionPictureFilmInStillProcess_isIncompatible(String processCode, String processName) {
     assertCrossProcess(
         "ECN2",
@@ -205,7 +207,7 @@ class FilmRollContextFactoryTest {
   }
 
   @Test
-  @DisplayName("UC20 N-05 FREE_TEXT_STOCK khi gõ tên tự do; không kết luận cross-process")
+  @DisplayName("Func105-UTCID12 create warns FREE_TEXT_STOCK and no cross-process for free text")
   void freeTextStock() {
     FilmRollContextResponse film = freeText("Ektachrome gì đó", 1600);
 
@@ -219,7 +221,7 @@ class FilmRollContextFactoryTest {
   }
 
   @Test
-  @DisplayName("UC20 N-05 tất định: cùng đầu vào cho cùng kết quả, cảnh báo đúng thứ tự")
+  @DisplayName("Func105-UTCID13 create is deterministic and keeps warning order")
   void deterministic() {
     FilmRollContextResponse first =
         FilmRollContextFactory.create(E100, E6, null, F120, C41, (short) 400, (short) 0);
@@ -231,6 +233,30 @@ class FilmRollContextFactoryTest {
         .extracting(FilmRollWarningResponse::code)
         .containsExactly(
             FilmRollWarningCode.CROSS_PROCESS, FilmRollWarningCode.UNDEREXPOSED_NOT_PUSHED);
+  }
+
+  @Test
+  @DisplayName("Func105-UTCID14 create with 3 stops under and Push +3 (max) has no warning")
+  void exactlyThreeStopsPushedThreeHasNoWarning() {
+    FilmRollContextResponse film = portra(3200, 3);
+
+    assertThat(film.isoOffsetStops()).hasToString("3.0");
+    assertThat(film.pushPullLabel()).isEqualTo("Push +3");
+    assertThat(film.warnings()).isEmpty();
+  }
+
+  @Test
+  @DisplayName("Func105-UTCID15 create free text without shooting ISO: offset null, 1 warning")
+  void freeTextWithoutIsoHasOnlyFreeTextWarning() {
+    FilmRollContextResponse film =
+        FilmRollContextFactory.create(null, null, "Phim lạ", F120, C41, null, (short) 0);
+
+    assertThat(film.isoOffsetStops()).isNull();
+    assertThat(film.shootingIso()).isNull();
+    assertThat(film.filmTypeSource()).isEqualTo(FilmTypeSource.PROCESS);
+    assertThat(film.warnings())
+        .extracting(FilmRollWarningResponse::code)
+        .containsExactly(FilmRollWarningCode.FREE_TEXT_STOCK);
   }
 
   private static void assertCrossProcess(

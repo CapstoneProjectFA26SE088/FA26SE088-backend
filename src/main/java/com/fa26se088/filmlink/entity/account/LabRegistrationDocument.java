@@ -1,8 +1,11 @@
 package com.fa26se088.filmlink.entity.account;
 
 import com.fa26se088.filmlink.entity.BaseEntity;
+import com.fa26se088.filmlink.entity.account.enums.LabRegistrationDocumentType;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
@@ -36,5 +39,9 @@ public class LabRegistrationDocument extends BaseEntity {
 
   @Column(name = "size_bytes", nullable = false)
   private Long sizeBytes;
+
+  @Enumerated(EnumType.STRING)
+  @Column(name = "document_type", nullable = false, length = 30)
+  private LabRegistrationDocumentType documentType = LabRegistrationDocumentType.OTHER;
 }
 

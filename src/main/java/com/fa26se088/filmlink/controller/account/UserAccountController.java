@@ -72,6 +72,25 @@ public class UserAccountController {
     userAccountService.deleteAvatar(account.id());
   }
 
+  @PutMapping(path = "/me/cover", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+  @Operation(
+      summary = "Tải lên hoặc thay ảnh bìa trang cá nhân (N-08, BE2-09)",
+      description =
+          "Ảnh JPEG/PNG tối đa 10 MB, tự động xoá EXIF/GPS và xoay đúng hướng. Ảnh cũ bị xoá sau"
+              + " khi lưu thành công.")
+  public UserAccountResponse updateCover(
+      @AuthenticationPrincipal AuthenticatedAccount account,
+      @RequestPart("file") MultipartFile file) {
+    return userAccountService.updateCover(account.id(), file);
+  }
+
+  @DeleteMapping("/me/cover")
+  @ResponseStatus(HttpStatus.NO_CONTENT)
+  @Operation(summary = "Gỡ ảnh bìa trang cá nhân của chính mình (N-08, BE2-09)")
+  public void deleteCover(@AuthenticationPrincipal AuthenticatedAccount account) {
+    userAccountService.deleteCover(account.id());
+  }
+
   @PutMapping("/me/password")
   @ResponseStatus(HttpStatus.NO_CONTENT)
   @Operation(

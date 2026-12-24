@@ -58,8 +58,9 @@ public interface PaymentGatewayClient {
   }
 
   /**
-   * Tạo đường dẫn thanh toán đồng bộ chính xác thời điểm tạo ({@code createdAt}) và thời điểm hết
-   * hạn ({@code expiresAt}) với giao dịch trong DB (AUD-04).
+   * Như {@link #buildPaymentUrl(String, long, String, String, String, String, String)} nhưng truyền
+   * mốc {@code createdAt} và {@code expiresAt} đã lưu của giao dịch để cổng đồng bộ hạn URL (AUD-04)
+   * và đối soát QueryDR.
    */
   default String buildPaymentUrl(
       String txnRef,
@@ -71,6 +72,9 @@ public interface PaymentGatewayClient {
       String returnUrl,
       Instant createdAt,
       Instant expiresAt) {
+    if (returnUrl == null || returnUrl.isBlank()) {
+      return buildPaymentUrl(txnRef, amountVnd, orderInfo, bankCode, locale, clientIp);
+    }
     return buildPaymentUrl(txnRef, amountVnd, orderInfo, bankCode, locale, clientIp, returnUrl);
   }
 
