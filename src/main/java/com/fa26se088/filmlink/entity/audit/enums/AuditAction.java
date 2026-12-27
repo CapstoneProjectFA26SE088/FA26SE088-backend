@@ -308,6 +308,8 @@ public enum AuditAction {
   MARKET_OBSERVATIONS_IMPORTED,
   /** Reference Price Engine: Admin cập nhật trạng thái eligibility của quan sát giá thị trường. */
   MARKET_OBSERVATION_ELIGIBILITY_UPDATED,
+  /** Reference Price Engine: Admin rà soát và xử lý ngoại lệ giá (PR-02 / PR-08). */
+  PRICE_EXCEPTION_REVIEWED,
 
   // --- community ---
   /** UC37: Photographer đánh giá lab; after ghi đơn, lab, số sao, số ảnh (không ghi nội dung). */

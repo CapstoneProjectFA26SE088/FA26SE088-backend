@@ -7,6 +7,7 @@ import com.fa26se088.filmlink.entity.marketplace.pricing.enums.PriceObservationS
 import com.fa26se088.filmlink.entity.marketplace.pricing.enums.PriceSpaceType;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.stereotype.Repository;
@@ -18,6 +19,8 @@ public interface MarketPriceObservationRepository
         JpaSpecificationExecutor<MarketPriceObservation> {
 
   boolean existsByConsignmentSaleId(Long consignmentSaleId);
+
+  Optional<MarketPriceObservation> findByConsignmentSaleId(Long consignmentSaleId);
 
   boolean existsBySourceTypeAndExternalRef(PriceObservationSource sourceType, String externalRef);
 

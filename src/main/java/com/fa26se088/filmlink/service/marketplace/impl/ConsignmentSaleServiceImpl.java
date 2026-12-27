@@ -49,6 +49,7 @@ import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.lab.FilmLabService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentSaleService;
+import com.fa26se088.filmlink.service.marketplace.event.ConsignmentSaleCompletedEvent;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import com.fa26se088.filmlink.service.payment.CommissionService;
@@ -703,6 +704,10 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
                 "consignmentFeeVnd", savedSale.getConsignmentFeeVnd(),
                 "commissionVnd", savedSale.getCommissionVnd(),
                 "sellerPayoutVnd", savedSale.getSellerPayoutVnd())));
+
+    eventPublisher.publishEvent(
+        new ConsignmentSaleCompletedEvent(
+            savedSale.getId(), item.getId(), savedSale.getItemPriceVnd(), now));
 
     eventPublisher.publishEvent(
         new NotificationEvent(

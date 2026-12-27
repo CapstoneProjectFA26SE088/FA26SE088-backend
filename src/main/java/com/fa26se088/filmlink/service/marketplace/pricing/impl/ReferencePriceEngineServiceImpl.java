@@ -6,13 +6,9 @@ import com.fa26se088.filmlink.entity.lab.FilmLab;
 import com.fa26se088.filmlink.entity.marketplace.ConditionReport;
 import com.fa26se088.filmlink.entity.marketplace.ConditionReportCheck;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentItem;
-import com.fa26se088.filmlink.entity.marketplace.enums.ConditionCheckCode;
-import com.fa26se088.filmlink.entity.marketplace.enums.ConditionCheckResult;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConditionConclusion;
-import com.fa26se088.filmlink.entity.marketplace.enums.ConditionGrade;
 import com.fa26se088.filmlink.entity.marketplace.pricing.PriceExceptionReview;
 import com.fa26se088.filmlink.entity.marketplace.pricing.ReferencePriceSnapshot;
-import com.fa26se088.filmlink.entity.marketplace.pricing.enums.FunctionalStatus;
 import com.fa26se088.filmlink.entity.marketplace.pricing.enums.PriceExceptionReviewStatus;
 import com.fa26se088.filmlink.entity.marketplace.pricing.enums.PricingRuleCode;
 import com.fa26se088.filmlink.exception.BusinessException;
@@ -39,12 +35,11 @@ import com.fa26se088.filmlink.service.marketplace.pricing.ReferencePriceConfigRe
 import com.fa26se088.filmlink.service.marketplace.pricing.ReferencePriceEngineService;
 import com.fa26se088.filmlink.service.marketplace.pricing.StatisticalValuationCalculator;
 import com.fa26se088.filmlink.service.marketplace.pricing.StatisticalValuationCalculator.StatisticalValuationResult;
+import com.fa26se088.filmlink.service.marketplace.pricing.impl.ConditionReportValuationProfileExtractor.ConditionValuationProfile;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -60,41 +55,6 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class ReferencePriceEngineServiceImpl implements ReferencePriceEngineService {
 
-  /** Các hạng mục kiểm định lỗi quang học/kính ống kính (áp dụng Delta_opt CLA, Algo 4). */
-  private static final Set<ConditionCheckCode> OPTICAL_DEFECT_CODES =
-      EnumSet.of(
-          ConditionCheckCode.FUNGUS, ConditionCheckCode.HAZE, ConditionCheckCode.SCRATCHES);
-
-  /** Các hạng mục cơ-điện cốt lõi; khi DEFECTIVE kèm hạng D sẽ suy ra PARTS_OR_REPAIR. */
-  private static final Set<ConditionCheckCode> CRITICAL_FUNCTIONAL_CODES =
-      EnumSet.of(
-          ConditionCheckCode.SHUTTER,
-          ConditionCheckCode.APERTURE,
-          ConditionCheckCode.FOCUS_RING,
-          ConditionCheckCode.MIRROR,
-          ConditionCheckCode.FUNCTIONALITY);
-
-  /**
-   * Các hạng mục chức năng phi-thẩm mỹ; loại trừ {@code COSMETIC_CONDITION} (đã phản ánh trong
-   * {@code Factor(Grade)}) và các hạng mục quang học (đã phản ánh trong {@code Delta_opt}).
-   */
-  private static final Set<ConditionCheckCode> NON_COSMETIC_FUNCTIONAL_CODES =
-      EnumSet.of(
-          ConditionCheckCode.SHUTTER,
-          ConditionCheckCode.LIGHT_METERING,
-          ConditionCheckCode.MIRROR,
-          ConditionCheckCode.BATTERY_COMPARTMENT,
-          ConditionCheckCode.LIGHT_SEALS,
-          ConditionCheckCode.FRAME_COUNTER,
-          ConditionCheckCode.APERTURE,
-          ConditionCheckCode.FOCUS_RING,
-          ConditionCheckCode.MOUNT,
-          ConditionCheckCode.FUNCTIONALITY,
-          ConditionCheckCode.COMPATIBILITY_MOUNT,
-          ConditionCheckCode.EXPIRY_DATE,
-          ConditionCheckCode.STORAGE_CONDITIONS,
-          ConditionCheckCode.FACTORY_SEAL);
-
   private final ConsignmentItemRepository consignmentItemRepository;
   private final ConditionReportRepository conditionReportRepository;
   private final ConditionReportCheckRepository conditionReportCheckRepository;
@@ -102,6 +62,7 @@ public class ReferencePriceEngineServiceImpl implements ReferencePriceEngineServ
   private final PriceExceptionReviewRepository priceExceptionReviewRepository;
   private final LabAccessService labAccessService;
   private final ReferencePriceConfigResolver configResolver;
+  private final ConditionReportValuationProfileExtractor profileExtractor;
   private final ProductMatcher productMatcher;
   private final PreIqrDeduplicator preIqrDeduplicator;
   private final StatisticalValuationCalculator statisticalValuationCalculator;
@@ -138,8 +99,7 @@ public class ReferencePriceEngineServiceImpl implements ReferencePriceEngineServ
     List<ConditionReportCheck> checks =
         conditionReportCheckRepository.findByIdConditionReportId(report.getId());
 
-    boolean hasOpticalDefect = deriveOpticalDefect(checks);
-    FunctionalStatus functionalStatus = deriveFunctionalStatus(report.getOverallGrade(), checks);
+    ConditionValuationProfile profile = profileExtractor.extract(report, checks);
 
     ReferencePriceConfig config = configResolver.resolve();
     Instant now = clock.instant();
@@ -156,9 +116,9 @@ public class ReferencePriceEngineServiceImpl implements ReferencePriceEngineServ
     StatisticalValuationResult valuation =
         statisticalValuationCalculator.calculate(
             dedupResult.uniqueObservations(),
-            report.getOverallGrade(),
-            functionalStatus,
-            hasOpticalDefect,
+            profile.overallGrade(),
+            profile.functionalStatus(),
+            profile.hasOpticalDefect(),
             config);
 
     // Layer 4A (Algo 5): Composite confidence score & tier
@@ -310,43 +270,5 @@ public class ReferencePriceEngineServiceImpl implements ReferencePriceEngineServ
                 new BusinessException(
                     ErrorCode.REFERENCE_PRICE_SNAPSHOT_NOT_FOUND,
                     "Không tìm thấy bản chụp giá tham khảo #" + snapshotId + "."));
-  }
-
-  private boolean deriveOpticalDefect(List<ConditionReportCheck> checks) {
-    for (ConditionReportCheck check : checks) {
-      if (check.getResult() == ConditionCheckResult.DEFECTIVE
-          && check.getId() != null
-          && OPTICAL_DEFECT_CODES.contains(check.getId().getCheckCode())) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private FunctionalStatus deriveFunctionalStatus(
-      ConditionGrade overallGrade, List<ConditionReportCheck> checks) {
-    boolean hasCriticalFunctionalDefect = false;
-    boolean hasNonCosmeticFunctionalDefect = false;
-
-    for (ConditionReportCheck check : checks) {
-      if (check.getResult() != ConditionCheckResult.DEFECTIVE || check.getId() == null) {
-        continue;
-      }
-      ConditionCheckCode code = check.getId().getCheckCode();
-      if (CRITICAL_FUNCTIONAL_CODES.contains(code)) {
-        hasCriticalFunctionalDefect = true;
-      }
-      if (NON_COSMETIC_FUNCTIONAL_CODES.contains(code)) {
-        hasNonCosmeticFunctionalDefect = true;
-      }
-    }
-
-    if (overallGrade == ConditionGrade.D && hasCriticalFunctionalDefect) {
-      return FunctionalStatus.PARTS_OR_REPAIR;
-    }
-    if (hasNonCosmeticFunctionalDefect) {
-      return FunctionalStatus.MINOR_ISSUE;
-    }
-    return FunctionalStatus.WORKING;
   }
 }

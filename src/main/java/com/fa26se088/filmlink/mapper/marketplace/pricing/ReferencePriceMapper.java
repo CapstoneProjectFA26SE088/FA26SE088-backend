@@ -2,8 +2,10 @@ package com.fa26se088.filmlink.mapper.marketplace.pricing;
 
 import com.fa26se088.filmlink.dto.marketplace.pricing.response.MarketObservationResponse;
 import com.fa26se088.filmlink.dto.marketplace.pricing.response.OfferEvaluationResponse;
+import com.fa26se088.filmlink.dto.marketplace.pricing.response.PriceExceptionReviewResponse;
 import com.fa26se088.filmlink.dto.marketplace.pricing.response.ReferencePriceSnapshotResponse;
 import com.fa26se088.filmlink.entity.marketplace.pricing.MarketPriceObservation;
+import com.fa26se088.filmlink.entity.marketplace.pricing.PriceExceptionReview;
 import com.fa26se088.filmlink.entity.marketplace.pricing.ReferencePriceSnapshot;
 import com.fa26se088.filmlink.entity.marketplace.pricing.enums.PricingRuleCode;
 import java.util.List;
@@ -96,5 +98,35 @@ public class ReferencePriceMapper {
         entity.getObservedAt(),
         entity.getCreatedAt(),
         entity.getUpdatedAt());
+  }
+
+  /**
+   * Chuyển {@link PriceExceptionReview} và {@link ReferencePriceSnapshot} tương ứng (có thể {@code
+   * null}) sang {@link PriceExceptionReviewResponse}.
+   */
+  public PriceExceptionReviewResponse toExceptionReviewResponse(
+      PriceExceptionReview review, ReferencePriceSnapshot snapshot) {
+    List<String> tags =
+        snapshot == null || snapshot.getRuleTags() == null
+            ? List.of()
+            : List.copyOf(snapshot.getRuleTags());
+    return new PriceExceptionReviewResponse(
+        review.getId(),
+        review.getReferenceSnapshotId(),
+        snapshot != null ? snapshot.getConsignmentItemId() : null,
+        review.getPriceOfferId(),
+        review.getTriggerRuleCode(),
+        review.getStatus(),
+        review.getLabJustification(),
+        review.getAdminNotes(),
+        review.getReviewedByAccountId(),
+        review.getReviewedAt(),
+        review.getCreatedAt(),
+        snapshot != null ? snapshot.getSuggestedPriceVnd() : null,
+        snapshot != null ? snapshot.getQ1Vnd() : null,
+        snapshot != null ? snapshot.getQ3Vnd() : null,
+        snapshot != null ? snapshot.getConfidenceScore() : null,
+        snapshot != null ? snapshot.getConfidenceTier() : null,
+        tags);
   }
 }

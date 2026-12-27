@@ -3,14 +3,18 @@ package com.fa26se088.filmlink.controller.marketplace;
 import com.fa26se088.filmlink.dto.common.PageResponse;
 import com.fa26se088.filmlink.dto.marketplace.pricing.request.BulkImportObservationsRequest;
 import com.fa26se088.filmlink.dto.marketplace.pricing.request.MarketObservationFilter;
+import com.fa26se088.filmlink.dto.marketplace.pricing.request.ReviewPriceExceptionRequest;
 import com.fa26se088.filmlink.dto.marketplace.pricing.request.UpdateObservationEligibilityRequest;
 import com.fa26se088.filmlink.dto.marketplace.pricing.response.BulkImportObservationsResponse;
 import com.fa26se088.filmlink.dto.marketplace.pricing.response.MarketObservationResponse;
+import com.fa26se088.filmlink.dto.marketplace.pricing.response.PriceExceptionReviewResponse;
 import com.fa26se088.filmlink.entity.marketplace.pricing.enums.ObservationEligibility;
+import com.fa26se088.filmlink.entity.marketplace.pricing.enums.PriceExceptionReviewStatus;
 import com.fa26se088.filmlink.entity.marketplace.pricing.enums.PriceObservationSource;
 import com.fa26se088.filmlink.entity.marketplace.pricing.enums.PriceSpaceType;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.service.marketplace.pricing.MarketObservationService;
+import com.fa26se088.filmlink.service.marketplace.pricing.PriceExceptionReviewService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -42,6 +46,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminReferencePriceController {
 
   private final MarketObservationService marketObservationService;
+  private final PriceExceptionReviewService priceExceptionReviewService;
 
   @Operation(
       summary = "[Admin] Nhập hàng loạt quan sát giá thị trường bên ngoài",
@@ -97,5 +102,44 @@ public class AdminReferencePriceController {
     Long adminId = account != null ? account.id() : null;
     return ResponseEntity.ok(
         marketObservationService.updateEligibility(observationId, request, adminId));
+  }
+
+  @Operation(
+      summary = "[Admin] Danh sách hàng đợi rà soát ngoại lệ giá (PR-02 / PR-08)",
+      description =
+          "Phân trang các bản ghi ngoại lệ giá (PR-02 vượt biên cực đoan, PR-08 cụm tin spam), lọc"
+              + " tùy chọn theo trạng thái và mã quy tắc.")
+  @GetMapping("/exception-reviews")
+  public ResponseEntity<PageResponse<PriceExceptionReviewResponse>> listExceptionReviews(
+      @RequestParam(value = "status", required = false) PriceExceptionReviewStatus status,
+      @RequestParam(value = "triggerRuleCode", required = false) String triggerRuleCode,
+      @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC)
+          Pageable pageable) {
+    return ResponseEntity.ok(
+        priceExceptionReviewService.listReviews(status, triggerRuleCode, pageable));
+  }
+
+  @Operation(
+      summary = "[Admin] Xem chi tiết bản ghi rà soát ngoại lệ giá",
+      description = "Trả về chi tiết bản ghi rà soát ngoại lệ giá kèm ngữ cảnh snapshot bất biến.")
+  @GetMapping("/exception-reviews/{id}")
+  public ResponseEntity<PriceExceptionReviewResponse> getExceptionReview(
+      @PathVariable("id") Long reviewId) {
+    return ResponseEntity.ok(priceExceptionReviewService.getReview(reviewId));
+  }
+
+  @Operation(
+      summary = "[Admin] Kết luận rà soát ngoại lệ giá (ACKNOWLEDGED / FLAGGED)",
+      description =
+          "Cập nhật trạng thái rà soát ngoại lệ giá kèm ghi chú của Admin và lưu audit log"
+              + " trước/sau.")
+  @PatchMapping("/exception-reviews/{id}")
+  public ResponseEntity<PriceExceptionReviewResponse> reviewException(
+      @PathVariable("id") Long reviewId,
+      @Valid @RequestBody ReviewPriceExceptionRequest request,
+      @AuthenticationPrincipal AuthenticatedAccount account) {
+    Long adminId = account != null ? account.id() : null;
+    return ResponseEntity.ok(
+        priceExceptionReviewService.reviewException(reviewId, request, adminId));
   }
 }

@@ -6,11 +6,12 @@ import com.fa26se088.filmlink.dto.marketplace.pricing.request.MarketObservationF
 import com.fa26se088.filmlink.dto.marketplace.pricing.request.UpdateObservationEligibilityRequest;
 import com.fa26se088.filmlink.dto.marketplace.pricing.response.BulkImportObservationsResponse;
 import com.fa26se088.filmlink.dto.marketplace.pricing.response.MarketObservationResponse;
+import java.time.Instant;
 import org.springframework.data.domain.Pageable;
 
 /**
- * Service quản lý và nhập dữ liệu quan sát giá thị trường bên ngoài cho Reference Price Engine
- * (Layer 1, V4 Algo 1).
+ * Service quản lý dữ liệu quan sát giá thị trường (bên ngoài và Internal Data Flywheel) cho
+ * Reference Price Engine (Layer 1, V4 Algo 1, BR-56).
  */
 public interface MarketObservationService {
 
@@ -31,4 +32,18 @@ public interface MarketObservationService {
    */
   MarketObservationResponse updateEligibility(
       Long observationId, UpdateObservationEligibilityRequest request, Long adminAccountId);
+
+  /**
+   * Internal Data Flywheel (UC63/UC64): nạp lũy đẳng quan sát {@code SOLD_TRANSACTION /
+   * INTERNAL_SALE} từ giao dịch ký gửi đã bàn giao thành công bằng giá bán thực tế ({@code
+   * soldPriceVnd}).
+   */
+  void recordCompletedSaleObservation(
+      Long saleId, Long consignmentItemId, Long soldPriceVnd, Instant completedAt);
+
+  /**
+   * 7-Day Return Invalidation (BR-56): chuyển {@code eligibility = EXCLUDED} cho quan sát {@code
+   * INTERNAL_SALE} tương ứng với giao dịch đã được chấp nhận trả hàng kèm audit log.
+   */
+  void excludeReturnedSaleObservation(Long saleId, Long returnRequestId, Instant returnedAt);
 }

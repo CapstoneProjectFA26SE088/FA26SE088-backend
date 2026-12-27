@@ -10,6 +10,7 @@ import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentListingDetailResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentListingSummaryResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentPhotoResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentPriceAgreementResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentSaleResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentSettingsResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.PriceOfferResponse;
@@ -23,6 +24,7 @@ import com.fa26se088.filmlink.entity.marketplace.ConsignmentItem;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentItemPhoto;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentLabSettings;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentListing;
+import com.fa26se088.filmlink.entity.marketplace.ConsignmentPriceAgreement;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentSale;
 import com.fa26se088.filmlink.entity.marketplace.PriceOffer;
 import java.net.URI;
@@ -273,6 +275,21 @@ public class ConsignmentMapper {
         paymentLink,
         handover,
         sale.getCreatedAt());
+  }
+
+  /** Ánh xạ bản ghi chốt giá ký gửi theo phiên bản bất biến (UC47, UC48, BR-52). */
+  public ConsignmentPriceAgreementResponse toPriceAgreementResponse(
+      ConsignmentPriceAgreement entity) {
+    return new ConsignmentPriceAgreementResponse(
+        entity.getId(),
+        entity.getConsignmentItemId(),
+        entity.getVersionNumber(),
+        entity.getAgreedPriceVnd(),
+        entity.getPriceOfferId(),
+        entity.getReferenceSnapshotId(),
+        entity.getAgreedByLabAccountId(),
+        entity.getAgreedBySellerAccountId(),
+        entity.getAgreedAt());
   }
 
   private String signedUrl(String blobKey) {

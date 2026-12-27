@@ -34,6 +34,7 @@ import com.fa26se088.filmlink.service.lab.FilmLabService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentReturnService;
 import com.fa26se088.filmlink.service.marketplace.event.ConsignmentReturnEscalatedEvent;
+import com.fa26se088.filmlink.service.marketplace.event.ConsignmentSaleReturnedEvent;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import com.fa26se088.filmlink.service.payment.CommissionService;
@@ -458,6 +459,9 @@ public class ConsignmentReturnServiceImpl implements ConsignmentReturnService {
                     + ")",
             Map.of("status", previousStatus.name()),
             after));
+
+    eventPublisher.publishEvent(
+        new ConsignmentSaleReturnedEvent(sale.getId(), entity.getId(), now));
 
     if (!alreadyPaidPayoutIds.isEmpty()) {
       List<Long> adminIds =

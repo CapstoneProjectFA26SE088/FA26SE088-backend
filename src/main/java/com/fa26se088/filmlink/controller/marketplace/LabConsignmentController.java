@@ -19,6 +19,7 @@ import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemOverviewRe
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentListingDetailResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentListingSummaryResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentPriceAgreementResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentReturnRequestResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentSaleResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.LabBookingSummaryResponse;
@@ -242,6 +243,18 @@ public class LabConsignmentController {
   public ResponseEntity<ConsignmentItemDetailResponse> getItem(
       @PathVariable("id") Long itemId, @AuthenticationPrincipal AuthenticatedAccount owner) {
     return ResponseEntity.ok(queryService.getLabItem(owner, itemId));
+  }
+
+  @Operation(
+      summary = "Lịch sử các phiên bản chốt giá ký gửi của thiết bị (UC47, UC48, BR-52)",
+      description =
+          "Trả về danh sách các bản ghi chốt giá bất biến (append-only) theo thứ tự versionNumber"
+              + " tăng dần, kèm referenceSnapshotId truy vết.")
+  @GetMapping("/items/{id}/price-agreements")
+  @PreAuthorize("hasRole('FILM_LAB_OWNER')")
+  public ResponseEntity<List<ConsignmentPriceAgreementResponse>> listItemPriceAgreements(
+      @PathVariable("id") Long itemId, @AuthenticationPrincipal AuthenticatedAccount owner) {
+    return ResponseEntity.ok(queryService.listLabItemPriceAgreements(owner, itemId));
   }
 
   @GetMapping("/sales")
