@@ -196,6 +196,7 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
     this(
         listingRepository,
         itemRepository,
+        null,
         settingsRepository,
         saleRepository,
         null,
@@ -238,6 +239,7 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
     this(
         listingRepository,
         itemRepository,
+        null,
         settingsRepository,
         saleRepository,
         returnRequestRepository,
@@ -263,47 +265,6 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
       ConsignmentItemRepository itemRepository,
       ConsignmentLabSettingsRepository settingsRepository,
       ConsignmentSaleRepository saleRepository,
-      ConsignmentReturnRequestRepository returnRequestRepository,
-      ConsignmentHandoverRepository handoverRepository,
-      ConsignmentHandoverPhotoRepository handoverPhotoRepository,
-      ConsignmentMapper consignmentMapper,
-      PaymentService paymentService,
-      CommissionService commissionService,
-      PayoutService payoutService,
-      FilmLabService filmLabService,
-      LabAccessService labAccessService,
-      SystemParameterService systemParameterService,
-      StorageClient storageClient,
-      AuditLogService auditLogService,
-      ApplicationEventPublisher eventPublisher,
-      Clock clock) {
-    this(
-        listingRepository,
-        itemRepository,
-        null,
-        settingsRepository,
-        saleRepository,
-        returnRequestRepository,
-        handoverRepository,
-        handoverPhotoRepository,
-        consignmentMapper,
-        paymentService,
-        commissionService,
-        payoutService,
-        filmLabService,
-        labAccessService,
-        systemParameterService,
-        storageClient,
-        auditLogService,
-        eventPublisher,
-        clock);
-  }
-
-  public ConsignmentSaleServiceImpl(
-      ConsignmentListingRepository listingRepository,
-      ConsignmentItemRepository itemRepository,
-      ConsignmentLabSettingsRepository settingsRepository,
-      ConsignmentSaleRepository saleRepository,
       ConsignmentHandoverRepository handoverRepository,
       ConsignmentHandoverPhotoRepository handoverPhotoRepository,
       ConsignmentMapper consignmentMapper,
@@ -336,7 +297,9 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
         storageClient,
         auditLogService,
         eventPublisher,
-        clock);
+        clock,
+        null,
+        null);
   }
 
   /**
