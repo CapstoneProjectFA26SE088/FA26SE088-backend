@@ -18,7 +18,7 @@ public interface PhotoFeedPostRepository extends JpaRepository<PhotoFeedPost, Lo
 
   Optional<PhotoFeedPost> findByIdAndStatus(Long id, ContentStatus status);
 
-  /** {@code SELECT ... FOR UPDATE}: tuần tự hoá sửa và gỡ cùng một bài. */
+  /** {@code SELECT ... FOR UPDATE}: tuần tự hoá sửa, gỡ và thích cùng một bài. */
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("select p from PhotoFeedPost p where p.id = :id")
   Optional<PhotoFeedPost> findByIdForUpdate(@Param("id") Long id);
@@ -63,14 +63,17 @@ public interface PhotoFeedPostRepository extends JpaRepository<PhotoFeedPost, Lo
       @Param("filmLabId") Long filmLabId,
       Pageable pageable);
 
-  /** UC39: thích bài; đã thích rồi thì không làm gì (kể cả hai request cùng lúc). */
+  /**
+   * UC39: thích bài; đã thích rồi thì không làm gì (kể cả hai request cùng lúc). Trả số lượt vừa
+   * thêm: 1, hoặc 0 khi đã thích từ trước.
+   */
   @Modifying
   @Query(
       nativeQuery = true,
       value =
           "INSERT INTO photo_feed_post_likes (photo_feed_post_id, user_account_id)"
               + " VALUES (:postId, :accountId) ON CONFLICT DO NOTHING")
-  void addLike(@Param("postId") Long postId, @Param("accountId") Long accountId);
+  int addLike(@Param("postId") Long postId, @Param("accountId") Long accountId);
 
   /** UC39: bỏ thích; chưa thích thì không làm gì. */
   @Modifying

@@ -49,12 +49,15 @@ public class PhotoFeedMapper {
 
   /** {@code viewerId} null khi người gọi không đăng nhập. */
   public FeedCommentResponse toCommentResponse(
-      Comment comment, FeedAuthorResponse author, Long viewerId) {
+      Comment comment, FeedAuthorResponse author, Long postAuthorId, Long viewerId) {
+    boolean byViewer = Objects.equals(comment.getAuthorAccountId(), viewerId);
     return new FeedCommentResponse(
         comment.getId(),
         author,
         comment.getContent(),
         comment.getCreatedAt(),
-        Objects.equals(comment.getAuthorAccountId(), viewerId));
+        comment.getUpdatedAt(),
+        byViewer,
+        byViewer || Objects.equals(postAuthorId, viewerId));
   }
 }

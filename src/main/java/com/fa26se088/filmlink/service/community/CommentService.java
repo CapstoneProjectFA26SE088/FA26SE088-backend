@@ -14,6 +14,15 @@ public interface CommentService {
   /** Bình luận một bài; bài đã ẩn / gỡ → 409 {@code FEED_POST_NOT_VISIBLE}. */
   FeedCommentResponse create(Long accountId, Long postId, CreateFeedCommentRequest request);
 
-  /** Người viết gỡ bình luận ({@code REMOVED}, không xoá vật lý); gỡ lại không lỗi. */
+  /**
+   * Người viết sửa bình luận. Của người khác → 404; bình luận đã ẩn / gỡ → 409 {@code
+   * FEED_COMMENT_NOT_VISIBLE}; bài đã ẩn / gỡ → 409 {@code FEED_POST_NOT_VISIBLE}.
+   */
+  FeedCommentResponse update(Long accountId, Long commentId, CreateFeedCommentRequest request);
+
+  /**
+   * Người viết hoặc chủ bài gỡ bình luận ({@code REMOVED}, không xoá vật lý); gỡ lại không lỗi. Chủ
+   * bài gỡ bình luận của người khác thì ghi audit.
+   */
   void remove(Long accountId, Long commentId);
 }

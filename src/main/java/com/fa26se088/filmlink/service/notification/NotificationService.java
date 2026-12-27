@@ -2,6 +2,7 @@ package com.fa26se088.filmlink.service.notification;
 
 import com.fa26se088.filmlink.dto.notification.response.NotificationResponse;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
+import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 
@@ -12,17 +13,17 @@ import org.springframework.data.domain.Pageable;
  * <ul>
  *   <li><b>UC04 (Receive notifications):</b> Người dùng nhận thông báo hệ thống về đơn hàng, tài khoản,
  *       kiểm duyệt và thanh toán.
- *   <li><b>Giả định G1:</b> Giai đoạn hiện tại hệ thống chỉ gửi thông báo qua email; thông báo in-app
- *       và push notification sẽ được triển khai ở cụm 5.
- *   <li><b>Quy tắc BR / User Preference:</b> Tôn trọng cờ {@code is_email_notification_enabled} của
- *       người dùng. Nếu người dùng tắt nhận thông báo qua email, hệ thống không gửi email thông báo.
+ *   <li><b>Kênh:</b> thông báo trong app lưu ở bảng {@code notifications}, email gửi qua {@code
+ *       EmailClient}. Chưa có push notification.
+ *   <li><b>Quy tắc BR / User Preference:</b> Tôn trọng {@code is_in_app_notification_enabled} và
+ *       {@code is_email_notification_enabled} của người dùng: tắt kênh nào thì không nhận ở kênh đó.
+ *       Riêng email cảnh báo bảo mật luôn được gửi.
  * </ul>
  */
 public interface NotificationService {
 
   /**
-   * Gửi thông báo đến tài khoản người dùng qua email, tuân thủ cấu hình {@code
-   * is_email_notification_enabled}.
+   * Gửi thông báo trong app và qua email, mỗi kênh theo cấu hình của người nhận.
    *
    * @param accountId ID tài khoản người nhận
    * @param type loại thông báo (bảo mật, đơn hàng, thanh toán, kiểm duyệt...)
@@ -31,6 +32,13 @@ public interface NotificationService {
    * @param link liên kết hành động hoặc chi tiết (nếu có, có thể {@code null})
    */
   void notify(Long accountId, NotificationType type, String title, String body, String link);
+
+  /**
+   * Chỉ lưu thông báo trong app, không gửi email; ghi trong transaction của người gọi nếu có. Người
+   * nhận đã tắt thông báo trong app thì bỏ qua; có {@code event.unreadMerge()} thì gộp vào thông báo
+   * chưa đọc cùng nhóm, nếu còn.
+   */
+  void notifyInApp(NotificationEvent event);
 
   /** Thông báo của chính tài khoản, mới nhất trước. */
   Page<NotificationResponse> list(Long accountId, boolean unreadOnly, Pageable pageable);

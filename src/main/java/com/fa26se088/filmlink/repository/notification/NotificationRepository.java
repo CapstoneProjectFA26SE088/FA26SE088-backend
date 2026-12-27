@@ -20,6 +20,19 @@ public interface NotificationRepository extends JpaRepository<Notification, Long
 
   long countByUserAccountIdAndReadFalse(Long userAccountId);
 
+  /** Đổi nội dung thông báo chưa đọc của một nhóm gộp; trả 0 khi không còn dòng nào chưa đọc. */
+  @Modifying
+  @Query(
+      "update Notification n set n.content = :content, n.updatedAt = :now"
+          + " where n.userAccountId = :accountId and n.targetType = :targetType"
+          + " and n.targetId = :targetId and n.read = false")
+  int updateUnreadContent(
+      @Param("accountId") Long accountId,
+      @Param("targetType") String targetType,
+      @Param("targetId") Long targetId,
+      @Param("content") String content,
+      @Param("now") Instant now);
+
   @Modifying
   @Query(
       "update Notification n set n.read = true, n.readAt = :now, n.updatedAt = :now"

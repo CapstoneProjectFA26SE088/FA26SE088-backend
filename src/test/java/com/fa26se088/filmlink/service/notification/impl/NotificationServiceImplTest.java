@@ -1,21 +1,28 @@
 package com.fa26se088.filmlink.service.notification.impl;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.fa26se088.filmlink.client.notification.EmailClient;
 import com.fa26se088.filmlink.dto.account.response.AccountNotificationPreferenceResponse;
+import com.fa26se088.filmlink.entity.notification.Notification;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.service.account.UserAccountService;
 import com.fa26se088.filmlink.mapper.notification.NotificationMapper;
 import com.fa26se088.filmlink.repository.notification.NotificationRepository;
+import com.fa26se088.filmlink.service.notification.event.NotificationChannel;
+import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
+import com.fa26se088.filmlink.service.notification.event.UnreadMerge;
 import java.time.Clock;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -175,5 +182,91 @@ class NotificationServiceImplTest {
         null);
 
     verify(emailClient).send(eq(EMAIL), eq("FilmLink - Cảnh báo bảo mật"), anyString());
+  }
+
+  @Test
+  @DisplayName("UC04 tắt thông báo trong app: notify vẫn gửi email nhưng không lưu dòng nào")
+  void notify_whenInAppDisabled_onlySendsEmail() {
+    preference(false);
+
+    notificationService.notify(ACCOUNT_ID, NotificationType.ORDER_STATUS, "Tiêu đề", "Nội dung", null);
+
+    verify(emailClient).send(eq(EMAIL), anyString(), anyString());
+    verifyNoInteractions(notificationRepository);
+  }
+
+  @Test
+  @DisplayName("UC04 notifyInApp lưu một dòng, không gửi email dù người nhận bật email")
+  void notifyInApp_savesWithoutEmail() {
+    preference(true);
+
+    notificationService.notifyInApp(inApp(null));
+
+    Notification saved = savedNotification();
+    assertThat(saved.getContent()).isEqualTo("Nội dung");
+    assertThat(saved.getLinkPath()).isEqualTo("/community/posts/1");
+    assertThat(saved.getTargetType()).isNull();
+    verifyNoInteractions(emailClient);
+  }
+
+  @Test
+  @DisplayName("UC04 tắt thông báo trong app: notifyInApp không lưu và không gộp")
+  void notifyInApp_whenInAppDisabled_doesNothing() {
+    preference(false);
+
+    notificationService.notifyInApp(inApp(new UnreadMerge("LIKE", 1L, "Gộp")));
+
+    verifyNoInteractions(notificationRepository, emailClient);
+  }
+
+  @Test
+  @DisplayName("UC04 còn thông báo chưa đọc cùng nhóm: đổi nội dung dòng đó, không thêm dòng")
+  void notifyInApp_mergesIntoUnread() {
+    preference(true);
+    when(notificationRepository.updateUnreadContent(
+            eq(ACCOUNT_ID), eq("LIKE"), eq(1L), eq("Gộp"), any()))
+        .thenReturn(1);
+
+    notificationService.notifyInApp(inApp(new UnreadMerge("LIKE", 1L, "Gộp")));
+
+    verify(notificationRepository, never()).saveAndFlush(any());
+  }
+
+  @Test
+  @DisplayName("UC04 không còn thông báo chưa đọc cùng nhóm: thêm dòng mới, ghi nhóm để lần sau gộp")
+  void notifyInApp_withoutUnread_savesMergeTarget() {
+    preference(true);
+
+    notificationService.notifyInApp(inApp(new UnreadMerge("LIKE", 1L, "Gộp")));
+
+    Notification saved = savedNotification();
+    assertThat(saved.getContent()).isEqualTo("Nội dung");
+    assertThat(saved.getTargetType()).isEqualTo("LIKE");
+    assertThat(saved.getTargetId()).isEqualTo(1L);
+  }
+
+  private void preference(boolean inAppEnabled) {
+    when(userAccountService.getNotificationPreference(ACCOUNT_ID))
+        .thenReturn(
+            Optional.of(
+                new AccountNotificationPreferenceResponse(
+                    ACCOUNT_ID, EMAIL, FULL_NAME, true, inAppEnabled, true, true)));
+  }
+
+  private static NotificationEvent inApp(UnreadMerge merge) {
+    return new NotificationEvent(
+        ACCOUNT_ID,
+        NotificationType.COMMUNITY,
+        "Tiêu đề",
+        "Nội dung",
+        "/community/posts/1",
+        NotificationChannel.IN_APP_ONLY,
+        merge);
+  }
+
+  private Notification savedNotification() {
+    ArgumentCaptor<Notification> saved = ArgumentCaptor.forClass(Notification.class);
+    verify(notificationRepository).saveAndFlush(saved.capture());
+    return saved.getValue();
   }
 }

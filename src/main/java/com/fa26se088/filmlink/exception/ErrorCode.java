@@ -247,6 +247,8 @@ public enum ErrorCode {
   FEED_FILM_STOCK_CONFLICT(HttpStatus.BAD_REQUEST, null),
   /** UC39: thích, bình luận hoặc sửa bài đã bị ẩn / gỡ. */
   FEED_POST_NOT_VISIBLE(HttpStatus.CONFLICT, null),
+  /** UC39: sửa bình luận đã bị ẩn / gỡ. */
+  FEED_COMMENT_NOT_VISIBLE(HttpStatus.CONFLICT, null),
   /** UC43: đề xuất bài không PUBLISHED, hoặc bài đang chờ duyệt / đã ở trong Knowledge Base. */
   ARTICLE_KB_SUBMISSION_INVALID(HttpStatus.CONFLICT, null),
   /**
