@@ -34,6 +34,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
 
 @ExtendWith(MockitoExtension.class)
 class ScheduleChangeServiceImplTest {
@@ -43,6 +44,8 @@ class ScheduleChangeServiceImplTest {
   @Mock private MachineRepository machineRepository;
   @Mock private AuditLogService auditLogService;
   @Mock private ApplicationEventPublisher eventPublisher;
+  @Mock private ScheduleChangeReader scheduleChangeReader;
+  @Mock private PlatformTransactionManager transactionManager;
 
   private ScheduleChangeServiceImpl scheduleChangeService;
 
@@ -54,7 +57,9 @@ class ScheduleChangeServiceImplTest {
             serviceOrderRepository,
             machineRepository,
             auditLogService,
-            eventPublisher);
+            eventPublisher,
+            scheduleChangeReader,
+            transactionManager);
   }
 
   @Test
