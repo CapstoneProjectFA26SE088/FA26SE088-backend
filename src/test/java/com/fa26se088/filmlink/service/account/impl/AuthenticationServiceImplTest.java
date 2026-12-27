@@ -118,6 +118,19 @@ class AuthenticationServiceImplTest {
   }
 
   @Test
+  void login_inactiveAccount_throwsAccountInactive() {
+    UserAccount account = account(UserAccountStatus.INACTIVE);
+    when(userAccountRepository.findByEmailForUpdate(EMAIL)).thenReturn(Optional.of(account));
+
+    assertThatThrownBy(() -> service.login(new LoginRequest(EMAIL, PASSWORD)))
+        .isInstanceOf(BusinessException.class)
+        .extracting(ex -> ((BusinessException) ex).getErrorCode())
+        .isEqualTo(ErrorCode.ACCOUNT_INACTIVE);
+
+    verify(refreshTokenRepository, never()).save(any());
+  }
+
+  @Test
   void login_wrongPassword_returnsMsg09() {
     UserAccount account = account(UserAccountStatus.ACTIVE);
     when(userAccountRepository.findByEmailForUpdate(EMAIL)).thenReturn(Optional.of(account));

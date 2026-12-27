@@ -61,6 +61,18 @@ public enum AuditAction {
   /** UC08: Người đăng ký cập nhật bổ sung hồ sơ đăng ký Film Lab. */
   LAB_APPLICATION_UPDATED_BY_APPLICANT,
 
+  /** Wave OTP-1: xác thực OTP thành công (không ghi mã OTP thô). */
+  ACCOUNT_OTP_VERIFIED,
+
+  /** Wave OTP-1: gửi lại mã OTP (không ghi mã OTP thô). */
+  ACCOUNT_OTP_RESENT,
+
+  /** Wave OTP-1: job định kỳ dọn dẹp OTP và token đặt lại mật khẩu đã hết hạn / tiêu thụ. */
+  ACCOUNT_OTP_PURGED,
+
+  /** Wave OTP-1: ghi nhận yêu cầu đặt lại mật khẩu qua email (không ghi mã OTP thô). */
+  ACCOUNT_PASSWORD_RESET_REQUESTED,
+
   // --- masterdata (MD-02, UC54) ---
   MASTERDATA_CREATED,
   MASTERDATA_UPDATED,
@@ -246,6 +258,9 @@ public enum AuditAction {
   PAY_AT_LAB_COLLECTION_CONFIRMED,
   PAY_AT_LAB_COLLECTION_DISPUTED,
   PAY_AT_LAB_ADMIN_ALERTED,
+
+  /** Wave OTP-2 (AUD-02): IPN VNPay báo 00/00 sau khi giao dịch đã EXPIRED/CANCELLED, xếp hàng hoàn tiền thủ công. */
+  PAYMENT_LATE_IPN_REFUND_QUEUED,
 
   // --- marketplace (consignment WF-05) ---
   CONSIGNMENT_SETTINGS_UPDATED,

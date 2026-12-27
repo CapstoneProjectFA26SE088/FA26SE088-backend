@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -19,10 +20,11 @@ import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
 import com.fa26se088.filmlink.entity.audit.enums.AuditOutcome;
 import com.fa26se088.filmlink.entity.audit.enums.AuditTargetType;
 import com.fa26se088.filmlink.repository.account.OtpCodeRepository;
+import com.fa26se088.filmlink.repository.account.PasswordResetTokenRepository;
 import com.fa26se088.filmlink.repository.account.RefreshTokenRepository;
 import com.fa26se088.filmlink.repository.account.UserAccountRepository;
 import com.fa26se088.filmlink.repository.audit.AuditLogRepository;
-import com.fa26se088.filmlink.security.JwtTokenProvider;
+import org.springframework.http.HttpHeaders;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -89,6 +91,8 @@ class PasswordResetIntegrationTest {
   @Autowired
   private OtpCodeRepository otpCodeRepository;
   @Autowired
+  private PasswordResetTokenRepository passwordResetTokenRepository;
+  @Autowired
   private AuditLogRepository auditLogRepository;
   @Autowired
   private PasswordEncoder passwordEncoder;
@@ -138,6 +142,11 @@ class PasswordResetIntegrationTest {
     otpCodeRepository.deleteAll(
         otpCodeRepository.findAll().stream()
             .filter(o -> o.getUserAccount().getId().equals(account.getId()))
+            .toList());
+
+    passwordResetTokenRepository.deleteAll(
+        passwordResetTokenRepository.findAll().stream()
+            .filter(t -> t.getUserAccount().getId().equals(account.getId()))
             .toList());
 
     // Xoá Refresh Token cũ để tránh trùng lặp uq_refresh_tokens_hash
@@ -271,15 +280,61 @@ class PasswordResetIntegrationTest {
   // ─────────────────────────────────────────────────────────────────────────────
 
   /**
-   * Gửi reset token giả mạo (không hợp lệ) → 401 ACCOUNT_INVALID_TOKEN. Đảm bảo
-   * không thể đặt
-   * lại mật khẩu khi không có token hợp lệ.
+   * Gửi reset token giả mạo (không hợp lệ) → 422 ACCOUNT_OTP_INVALID (MSG11, AUD-01).
    */
   @Test
-  void resetPassword_invalidToken_returns401() throws Exception {
+  void resetPassword_invalidToken_returns422() throws Exception {
     postJson("/api/v1/auth/reset-password", resetBody("this-is-a-fake-token", NEW_PASSWORD))
-        .andExpect(status().isUnauthorized())
-        .andExpect(jsonPath("$.errorCode").value("ACCOUNT_INVALID_TOKEN"));
+        .andExpect(status().isUnprocessableContent())
+        .andExpect(jsonPath("$.errorCode").value("ACCOUNT_OTP_INVALID"))
+        .andExpect(jsonPath("$.messageCode").value("MSG11"));
+  }
+
+  @Test
+  void resetToken_rejectedAsBearerAccessToken_andSingleUseReplayBlocked_andOldJwtRevoked()
+      throws Exception {
+    // 0. Đăng nhập lấy access JWT cũ trước khi reset
+    String loginJson =
+        postJson("/api/v1/auth/login", loginBody(OLD_PASSWORD))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String oldAccessToken = com.jayway.jsonpath.JsonPath.read(loginJson, "$.accessToken");
+
+    // 1. Lấy resetToken
+    postJson("/api/v1/auth/forgot-password", forgotBody(EMAIL))
+        .andExpect(status().isNoContent());
+    String otp = captureOtp(EMAIL);
+    String responseJson =
+        postJson("/api/v1/auth/verify-password-reset-otp", verifyOtpBody(EMAIL, otp))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String resetToken = com.jayway.jsonpath.JsonPath.read(responseJson, "$.resetToken");
+
+    // 2. resetToken không thể dùng làm Bearer access token -> 401
+    mockMvc
+        .perform(get("/api/v1/accounts/me").header(HttpHeaders.AUTHORIZATION, "Bearer " + resetToken))
+        .andExpect(status().isUnauthorized());
+
+    // 3. Đặt mật khẩu mới lần 1 -> 204
+    postJson("/api/v1/auth/reset-password", resetBody(resetToken, NEW_PASSWORD))
+        .andExpect(status().isNoContent());
+
+    // 4. Access JWT cũ bị thu hồi ngay lập tức do token_version tăng -> 401
+    mockMvc
+        .perform(
+            get("/api/v1/accounts/me")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + oldAccessToken))
+        .andExpect(status().isUnauthorized());
+
+    // 5. Dùng lại resetToken lần 2 (single-use replay) -> 422 ACCOUNT_OTP_INVALID
+    postJson("/api/v1/auth/reset-password", resetBody(resetToken, "AnotherPass789"))
+        .andExpect(status().isUnprocessableContent())
+        .andExpect(jsonPath("$.errorCode").value("ACCOUNT_OTP_INVALID"))
+        .andExpect(jsonPath("$.messageCode").value("MSG11"));
   }
 
   // ─────────────────────────────────────────────────────────────────────────────

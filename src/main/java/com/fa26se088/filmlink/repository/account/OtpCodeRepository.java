@@ -41,4 +41,20 @@ public interface OtpCodeRepository extends JpaRepository<OtpCode, Long> {
       @Param("userAccountId") Long userAccountId,
       @Param("purpose") OtpPurpose purpose,
       @Param("now") Instant now);
+
+  /** Vô hiệu hoá toàn bộ mã OTP chưa sử dụng của tài khoản cho mọi mục đích (khoá/vô hiệu hoá/reset). */
+  @Modifying
+  @Query(
+      "UPDATE OtpCode o SET o.consumedAt = :now "
+          + "WHERE o.userAccount.id = :userAccountId AND o.consumedAt IS NULL")
+  int invalidateAllUnconsumedByAccountId(
+      @Param("userAccountId") Long userAccountId, @Param("now") Instant now);
+
+  /** Dọn dẹp các bản ghi OTP cũ đã hết hạn hoặc đã tiêu thụ, không bao giờ xoá mã đang còn hiệu lực. */
+  @Modifying
+  @Query(
+      "DELETE FROM OtpCode o "
+          + "WHERE o.createdAt < :cutoff "
+          + "AND (o.expiresAt < :now OR o.consumedAt IS NOT NULL)")
+  int deleteOldInactive(@Param("cutoff") Instant cutoff, @Param("now") Instant now);
 }

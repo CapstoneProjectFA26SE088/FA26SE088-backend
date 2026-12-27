@@ -26,11 +26,13 @@ import com.fa26se088.filmlink.entity.marketplace.ConsignmentItem;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentLabSettings;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentListing;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentSale;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentClosingReason;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentHandoverMethod;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentItemStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentItemType;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentListingStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentPaymentMethod;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentSaleCancellationReason;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentSaleStatus;
 import com.fa26se088.filmlink.entity.masterdata.enums.SystemParameterKey;
 import com.fa26se088.filmlink.entity.payment.enums.PaymentPurpose;
@@ -68,6 +70,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -95,6 +98,7 @@ class ConsignmentSaleServiceImplTest {
   @Mock private StorageClient storageClient;
   @Mock private AuditLogService auditLogService;
   @Mock private ApplicationEventPublisher eventPublisher;
+  @Mock private NamedParameterJdbcTemplate jdbcTemplate;
 
   private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
 
@@ -122,7 +126,9 @@ class ConsignmentSaleServiceImplTest {
             storageClient,
             auditLogService,
             eventPublisher,
-            clock);
+            clock,
+            jdbcTemplate,
+            null);
     ownerAuth = new AuthenticatedAccount(OWNER_ID, "owner@test.com", UserAccountRole.FILM_LAB_OWNER);
     buyerAuth = new AuthenticatedAccount(BUYER_ID, "buyer@test.com", UserAccountRole.PHOTOGRAPHER);
   }
@@ -1007,5 +1013,150 @@ class ConsignmentSaleServiceImplTest {
     s.setCommissionVnd(150_000L);
     s.setSellerPayoutVnd(2_550_000L);
     return s;
+  }
+
+  @Test
+  @DisplayName("Wave OTP-2 AUD-07: expireUnpaidSales cô lập lỗi từng bản ghi trong batch")
+  void expireUnpaidSales_isolatesPerRecordFailures() {
+    ConsignmentSale sale2 = sampleSale(ConsignmentSaleStatus.AWAITING_PAYMENT);
+    ReflectionTestUtils.setField(sale2, "id", 602L);
+    sale2.setPaymentDueAt(NOW.minusSeconds(60));
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.LOCKED);
+    listing.setExpiresAt(NOW.plusSeconds(86400));
+
+    when(saleRepository.findOverdueIds(ConsignmentSaleStatus.AWAITING_PAYMENT, NOW))
+        .thenReturn(List.of(601L, 602L));
+    when(saleRepository.findByIdForUpdate(601L)).thenThrow(new RuntimeException("Row locked"));
+    when(saleRepository.findByIdForUpdate(602L)).thenReturn(Optional.of(sale2));
+    when(saleRepository.save(sale2)).thenReturn(sale2);
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+    when(jdbcTemplate.queryForList(anyString(), any(java.util.Map.class), eq(String.class)))
+        .thenReturn(List.of("ACTIVE", "ACTIVE"));
+
+    int expired = service.expireUnpaidSales();
+
+    assertThat(expired).isEqualTo(1);
+    assertThat(sale2.getStatus()).isEqualTo(ConsignmentSaleStatus.CANCELLED);
+    assertThat(listing.getStatus()).isEqualTo(ConsignmentListingStatus.ON_SALE);
+  }
+
+  @Test
+  @DisplayName("Wave OTP-2 AUD-07: nhả khoá khi tin quá hạn 60 ngày chuyển HIDDEN và item AWAITING_COLLECTION")
+  void expireUnpaidSales_listingExpired60Days_setsHiddenAndAwaitingCollection() {
+    ConsignmentSale sale = sampleSale(ConsignmentSaleStatus.AWAITING_PAYMENT);
+    sale.setPaymentDueAt(NOW.minusSeconds(60));
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.LOCKED);
+    listing.setExpiresAt(NOW.minusSeconds(10));
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.LISTED);
+
+    when(saleRepository.findOverdueIds(ConsignmentSaleStatus.AWAITING_PAYMENT, NOW))
+        .thenReturn(List.of(600L));
+    when(saleRepository.findByIdForUpdate(600L)).thenReturn(Optional.of(sale));
+    when(saleRepository.save(sale)).thenReturn(sale);
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+
+    int expired = service.expireUnpaidSales();
+
+    assertThat(expired).isEqualTo(1);
+    assertThat(listing.getStatus()).isEqualTo(ConsignmentListingStatus.HIDDEN);
+    assertThat(listing.getHiddenReason()).isEqualTo("Hết hạn ký gửi");
+    assertThat(item.getStatus()).isEqualTo(ConsignmentItemStatus.AWAITING_COLLECTION);
+    assertThat(item.getClosingReason()).isEqualTo(ConsignmentClosingReason.EXPIRED_NO_RESPONSE);
+  }
+
+  @Test
+  @DisplayName("Wave OTP-2 AUD-07: nhả khoá khi người bán hoặc Lab bị LOCKED không mở lại ON_SALE")
+  void expireUnpaidSales_sellerOrLabLocked_setsHiddenInsteadOfOnSale() {
+    ConsignmentSale sale = sampleSale(ConsignmentSaleStatus.AWAITING_PAYMENT);
+    sale.setPaymentDueAt(NOW.minusSeconds(60));
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.LOCKED);
+    listing.setExpiresAt(NOW.plusSeconds(86400));
+
+    when(saleRepository.findOverdueIds(ConsignmentSaleStatus.AWAITING_PAYMENT, NOW))
+        .thenReturn(List.of(600L));
+    when(saleRepository.findByIdForUpdate(600L)).thenReturn(Optional.of(sale));
+    when(saleRepository.save(sale)).thenReturn(sale);
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+    when(jdbcTemplate.queryForList(anyString(), any(java.util.Map.class), eq(String.class)))
+        .thenReturn(List.of("ACTIVE", "LOCKED"));
+
+    int expired = service.expireUnpaidSales();
+
+    assertThat(expired).isEqualTo(1);
+    assertThat(listing.getStatus()).isEqualTo(ConsignmentListingStatus.HIDDEN);
+  }
+
+  @Test
+  @DisplayName("Wave OTP-2 AUD-07: nhả khoá không ghi đè tin đăng đã bị ẩn/gỡ (HIDDEN/REMOVED)")
+  void expireUnpaidSales_listingAlreadyRemoved_doesNotRestoreOnSale() {
+    ConsignmentSale sale = sampleSale(ConsignmentSaleStatus.AWAITING_PAYMENT);
+    sale.setPaymentDueAt(NOW.minusSeconds(60));
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.REMOVED);
+
+    when(saleRepository.findOverdueIds(ConsignmentSaleStatus.AWAITING_PAYMENT, NOW))
+        .thenReturn(List.of(600L));
+    when(saleRepository.findByIdForUpdate(600L)).thenReturn(Optional.of(sale));
+    when(saleRepository.save(sale)).thenReturn(sale);
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+
+    int expired = service.expireUnpaidSales();
+
+    assertThat(expired).isEqualTo(1);
+    assertThat(listing.getStatus()).isEqualTo(ConsignmentListingStatus.REMOVED);
+    verify(listingRepository, never()).save(any());
+  }
+
+  @Test
+  @DisplayName("Wave OTP-2 AUD-07: createPurchase từ chối tin đăng quá hạn ký gửi (409)")
+  void createPurchase_expiredListing_throwsConflict() {
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.ON_SALE);
+    listing.setExpiresAt(NOW.minusSeconds(1));
+    CreateConsignmentPurchaseRequest req =
+        new CreateConsignmentPurchaseRequest(
+            UUID.randomUUID(),
+            ConsignmentPaymentMethod.ONLINE,
+            ConsignmentHandoverMethod.PICKUP_AT_LAB,
+            null);
+
+    when(saleRepository.findByBuyerAccountIdAndIdempotencyKey(eq(BUYER_ID), any()))
+        .thenReturn(Optional.empty());
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+
+    assertThatThrownBy(() -> service.createPurchase(500L, req, "127.0.0.1", buyerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_LISTING_UNAVAILABLE));
+  }
+
+  @Test
+  @DisplayName("Wave OTP-2 AUD-07: chống giữ hàng chặn lần đặt mua thứ 3 sau 2 lần hết hạn trong 24h (429)")
+  void createPurchase_antiHoardingBlocksThirdAttemptAfterTwoExpiredLocksIn24h() {
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.ON_SALE);
+    listing.setExpiresAt(NOW.plusSeconds(86400));
+    CreateConsignmentPurchaseRequest req =
+        new CreateConsignmentPurchaseRequest(
+            UUID.randomUUID(),
+            ConsignmentPaymentMethod.ONLINE,
+            ConsignmentHandoverMethod.PICKUP_AT_LAB,
+            null);
+
+    when(saleRepository.findByBuyerAccountIdAndIdempotencyKey(eq(BUYER_ID), any()))
+        .thenReturn(Optional.empty());
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+    when(saleRepository
+            .countByBuyerAccountIdAndConsignmentListingIdAndStatusAndCancellationReasonAndCancelledAtAfter(
+                eq(BUYER_ID),
+                eq(500L),
+                eq(ConsignmentSaleStatus.CANCELLED),
+                eq(ConsignmentSaleCancellationReason.PAYMENT_EXPIRED),
+                any(Instant.class)))
+        .thenReturn(2L);
+
+    assertThatThrownBy(() -> service.createPurchase(500L, req, "127.0.0.1", buyerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.RATE_LIMIT_EXCEEDED));
+    verify(saleRepository, never()).save(any());
   }
 }

@@ -28,6 +28,14 @@ filmlink:
     secret: ${JWT_SECRET}
     access-token-ttl: ${JWT_ACCESS_TOKEN_TTL:PT15M}
     refresh-token-ttl: ${JWT_REFRESH_TOKEN_TTL:P7D}
+  otp:
+    ttl-minutes: 5
+    resend-cooldown-seconds: 60
+    window-minutes: 15
+    max-resends-per-window: 3
+    max-failed-attempts: 5
+    reset-token-ttl-minutes: 15
+    retention-days: 7
   mail:
     # provider: log = chỉ ghi email (kể cả OTP) ra log; smtp = gửi thật qua SMTP server.
     provider: ${MAIL_PROVIDER:log}
@@ -99,6 +107,9 @@ filmlink:
     # Chạy lúc 2:00 AM giờ VN mỗi ngày (giờ thấp điểm, tránh tranh chấp tải).
     account-purge-unverified:
       cron: "0 0 2 * * *"
+    # Wave OTP-1: dọn dẹp OTP và password reset token cũ đã hết hạn / tiêu thụ / vô hiệu hoá.
+    otp-cleanup:
+      cron: "0 30 2 * * *"
     # UC32 / PAY-05: chốt kỳ nợ hoa hồng tháng trước vào 00:15 ngày 1 hàng tháng (giờ VN).
     commission-debt-generation:
       cron: "0 15 0 1 * *"

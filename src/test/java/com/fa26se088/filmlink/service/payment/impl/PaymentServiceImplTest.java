@@ -36,6 +36,7 @@ import com.fa26se088.filmlink.repository.payment.PaymentRepository;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
+import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import com.fa26se088.filmlink.service.payment.event.PaymentSucceededEvent;
 import java.time.Clock;
 import java.time.Instant;
@@ -52,6 +53,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -69,6 +71,7 @@ class PaymentServiceImplTest {
   @Mock private PaymentGatewayClient paymentGatewayClient;
   @Mock private AuditLogService auditLogService;
   @Mock private ApplicationEventPublisher eventPublisher;
+  @Mock private NamedParameterJdbcTemplate jdbcTemplate;
 
   private final PaymentMapper paymentMapper = new PaymentMapper();
   private VnPayClient vnPayClient;
@@ -85,7 +88,8 @@ class PaymentServiceImplTest {
   void setUp() {
     vnPayClient =
         new VnPayClient(
-            new VnPayProperties("TESTCODE", "test-only-secret", PAY_URL, "http://localhost/r"));
+            new VnPayProperties("TESTCODE", "test-only-secret", PAY_URL, "http://localhost/r"),
+            CLOCK);
     service =
         new PaymentServiceImpl(
             paymentRepository,
@@ -96,7 +100,9 @@ class PaymentServiceImplTest {
             systemParameterService,
             eventPublisher,
             CLOCK,
-            vnPayClient);
+            vnPayClient,
+            jdbcTemplate,
+            null);
   }
 
   // -------------------------------------------------------------------------
@@ -115,7 +121,9 @@ class PaymentServiceImplTest {
             systemParameterService,
             eventPublisher,
             CLOCK,
-            new VnPayClient(new VnPayProperties("", "", PAY_URL, "")));
+            new VnPayClient(new VnPayProperties("", "", PAY_URL, ""), CLOCK),
+            jdbcTemplate,
+            null);
 
     assertThatThrownBy(
             () ->
@@ -860,13 +868,22 @@ class PaymentServiceImplTest {
   }
 
   @Test
-  @DisplayName("Func02-UTCID15 processVnPayIpn for EXPIRED payment returns idempotent 02")
+  @DisplayName("Func02-UTCID15 processVnPayIpn for EXPIRED payment returns 02 and queues manual refund")
   void processVnPayIpn_expiredPayment_returns02Idempotent() {
     Payment payment = createSamplePayment(10L, "TXN123456789", 250_000L, PaymentStatus.EXPIRED);
     when(paymentGatewayClient.provider()).thenReturn("vnpay");
     when(paymentGatewayClient.verifySignature(any())).thenReturn(true);
     when(paymentRepository.findByTransactionCodeForUpdate("TXN123456789"))
         .thenReturn(Optional.of(payment));
+    when(paymentRepository.existsByRefundedPaymentIdAndPurpose(10L, PaymentPurpose.ORDER_REFUND))
+        .thenReturn(false);
+    when(paymentRepository.save(any(Payment.class)))
+        .thenAnswer(
+            inv -> {
+              Payment p = inv.getArgument(0);
+              ReflectionTestUtils.setField(p, "id", 101L);
+              return p;
+            });
 
     VnPayIpnResponse response =
         service.processVnPayIpn(
@@ -876,8 +893,14 @@ class PaymentServiceImplTest {
                 "vnp_ResponseCode", "00"));
 
     assertThat(response.rspCode()).isEqualTo("02");
-    verify(paymentRepository, never()).save(any());
-    verify(eventPublisher, never()).publishEvent(any());
+    verify(paymentRepository)
+        .save(
+            argThat(
+                p ->
+                    p.getPurpose() == PaymentPurpose.ORDER_REFUND
+                        && p.getStatus() == PaymentStatus.AWAITING_MANUAL
+                        && p.getRefundedPaymentId().equals(10L)));
+    verify(eventPublisher, never()).publishEvent(any(PaymentSucceededEvent.class));
   }
 
   @Test
@@ -961,6 +984,154 @@ class PaymentServiceImplTest {
             BusinessException.class,
             ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_INVALID_STATE));
     verify(paymentRepository, never()).save(any());
+  }
+
+  @Test
+  @DisplayName("Wave OTP-2 AUD-02: IPN 00/00 muộn cho ORDER_PAYMENT EXPIRED tạo 1 ORDER_REFUND AWAITING_MANUAL, audit, báo Admin")
+  void lateSuccessIpnOnExpiredOrderPayment_queuesSingleManualRefundAndNotifiesAdmin() {
+    Payment expiredOrderPayment =
+        createSamplePayment(55L, "TXN_LATE_ORD", 220_000L, PaymentStatus.EXPIRED);
+    Map<String, String> params = new HashMap<>();
+    params.put("vnp_TxnRef", "TXN_LATE_ORD");
+    params.put("vnp_Amount", "22000000");
+    params.put("vnp_ResponseCode", "00");
+    params.put("vnp_TransactionStatus", "00");
+    params.put("vnp_TransactionNo", "14999999");
+    params.put("vnp_SecureHash", "deadbeefsecret");
+
+    when(paymentGatewayClient.provider()).thenReturn("VNPAY");
+    when(paymentGatewayClient.verifySignature(params)).thenReturn(true);
+    when(paymentRepository.findByTransactionCodeForUpdate("TXN_LATE_ORD"))
+        .thenReturn(Optional.of(expiredOrderPayment));
+    when(paymentRepository.existsByRefundedPaymentIdAndPurpose(55L, PaymentPurpose.ORDER_REFUND))
+        .thenReturn(false);
+    when(paymentRepository.save(any(Payment.class)))
+        .thenAnswer(
+            inv -> {
+              Payment p = inv.getArgument(0);
+              ReflectionTestUtils.setField(p, "id", 550L);
+              return p;
+            });
+    when(jdbcTemplate.queryForList(
+            anyString(), eq(Map.of()), eq(Long.class)))
+        .thenReturn(List.of(999L));
+
+    VnPayIpnResponse resp = service.processVnPayIpn(params);
+
+    assertThat(resp.rspCode()).isEqualTo("02");
+    ArgumentCaptor<Payment> refundCaptor = ArgumentCaptor.forClass(Payment.class);
+    verify(paymentRepository).save(refundCaptor.capture());
+    Payment refund = refundCaptor.getValue();
+    assertThat(refund.getPurpose()).isEqualTo(PaymentPurpose.ORDER_REFUND);
+    assertThat(refund.getDirection()).isEqualTo(PaymentDirection.OUT);
+    assertThat(refund.getMethod()).isEqualTo(PaymentMethod.VNPAY);
+    assertThat(refund.getStatus()).isEqualTo(PaymentStatus.AWAITING_MANUAL);
+    assertThat(refund.getAmountVnd()).isEqualTo(220_000L);
+    assertThat(refund.getRefundedPaymentId()).isEqualTo(55L);
+
+    ArgumentCaptor<PaymentGatewayEvent> eventCaptor =
+        ArgumentCaptor.forClass(PaymentGatewayEvent.class);
+    verify(paymentGatewayEventRepository).save(eventCaptor.capture());
+    assertThat(eventCaptor.getValue().getRawPayload())
+        .contains("\"vnp_SecureHash\": \"<REDACTED>\"")
+        .doesNotContain("deadbeefsecret");
+
+    verify(auditLogService)
+        .recordSuccess(argThat(e -> e.action() == AuditAction.PAYMENT_LATE_IPN_REFUND_QUEUED));
+    verify(eventPublisher, never()).publishEvent(any(PaymentSucceededEvent.class));
+    ArgumentCaptor<Object> publishedEvents = ArgumentCaptor.forClass(Object.class);
+    verify(eventPublisher, org.mockito.Mockito.atLeastOnce())
+        .publishEvent(publishedEvents.capture());
+    assertThat(publishedEvents.getAllValues())
+        .anySatisfy(
+            ev -> {
+              assertThat(ev).isInstanceOf(NotificationEvent.class);
+              assertThat(((NotificationEvent) ev).accountId()).isEqualTo(999L);
+            });
+  }
+
+  @Test
+  @DisplayName("Wave OTP-2 AUD-02: IPN 00/00 muộn cho SALE_PAYMENT EXPIRED là idempotent khi gửi lại")
+  void lateSuccessIpnOnExpiredSalePayment_duplicateRetryCreatesZeroExtraRefunds() {
+    Payment expiredSalePayment = new Payment();
+    ReflectionTestUtils.setField(expiredSalePayment, "id", 66L);
+    expiredSalePayment.setTransactionCode("TXN_LATE_SALE");
+    expiredSalePayment.setPurpose(PaymentPurpose.SALE_PAYMENT);
+    expiredSalePayment.setDirection(PaymentDirection.IN);
+    expiredSalePayment.setMethod(PaymentMethod.VNPAY);
+    expiredSalePayment.setStatus(PaymentStatus.EXPIRED);
+    expiredSalePayment.setAmountVnd(3_000_000L);
+    expiredSalePayment.setConsignmentSaleId(88L);
+    expiredSalePayment.setCounterpartyAccountId(100L);
+
+    Map<String, String> params = new HashMap<>();
+    params.put("vnp_TxnRef", "TXN_LATE_SALE");
+    params.put("vnp_Amount", "300000000");
+    params.put("vnp_ResponseCode", "00");
+    params.put("vnp_TransactionStatus", "00");
+    params.put("vnp_TransactionNo", "14999998");
+    params.put("vnp_SecureHash", "topsecrethash");
+
+    when(paymentGatewayClient.provider()).thenReturn("VNPAY");
+    when(paymentGatewayClient.verifySignature(params)).thenReturn(true);
+    when(paymentRepository.findByTransactionCodeForUpdate("TXN_LATE_SALE"))
+        .thenReturn(Optional.of(expiredSalePayment));
+    when(paymentRepository.existsByRefundedPaymentIdAndPurpose(66L, PaymentPurpose.SALE_REFUND))
+        .thenReturn(false, true);
+    when(paymentRepository.save(any(Payment.class)))
+        .thenAnswer(
+            inv -> {
+              Payment p = inv.getArgument(0);
+              ReflectionTestUtils.setField(p, "id", 660L);
+              return p;
+            });
+    when(jdbcTemplate.queryForList(anyString(), eq(Map.of()), eq(Long.class)))
+        .thenReturn(List.of(999L));
+
+    service.processVnPayIpn(params);
+    service.processVnPayIpn(params);
+
+    verify(paymentRepository).save(any(Payment.class));
+    verify(eventPublisher, never()).publishEvent(any(PaymentSucceededEvent.class));
+  }
+
+  @Test
+  @DisplayName("Wave OTP-2 AUD-07: recreateOrderPaymentLink từ chối đơn hàng đang SUSPENDED (409)")
+  void recreateOrderPaymentLink_rejectsSuspendedOrder() {
+    Payment expired = createSamplePayment(70L, "TXN_EXP", 220_000L, PaymentStatus.EXPIRED);
+    when(paymentRepository.findByServiceOrderIdOrderByCreatedAtDesc(1L))
+        .thenReturn(List.of(expired));
+    when(jdbcTemplate.queryForList(
+            anyString(), eq(Map.of("orderId", 1L)), eq(String.class)))
+        .thenReturn(List.of("SUSPENDED"));
+
+    assertThatThrownBy(() -> service.recreateOrderPaymentLink(1L, photographerAuth, "127.0.0.1"))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_INVALID_STATE));
+    verify(paymentRepository, never()).save(any());
+  }
+
+  @Test
+  @DisplayName("Wave OTP-2 AUD-07: expireStalePendingPayments cô lập lỗi từng bản ghi trong batch")
+  void expireStalePendingPayments_isolatesPerRecordFailures() {
+    Payment second = createSamplePayment(2L, "TXN_OK", 100_000L, PaymentStatus.PENDING);
+    second.setPaymentUrlExpiresAt(FIXED_NOW.minusSeconds(60));
+
+    when(paymentRepository.findStalePendingIds(
+            eq(PaymentStatus.PENDING),
+            eq(PaymentDirection.IN),
+            any(),
+            eq(FIXED_NOW)))
+        .thenReturn(List.of(1L, 2L));
+    when(paymentRepository.findByIdForUpdate(1L)).thenThrow(new RuntimeException("Lock timeout"));
+    when(paymentRepository.findByIdForUpdate(2L)).thenReturn(Optional.of(second));
+    when(paymentRepository.save(second)).thenReturn(second);
+
+    int expired = service.expireStalePendingPayments();
+
+    assertThat(expired).isEqualTo(1);
+    assertThat(second.getStatus()).isEqualTo(PaymentStatus.EXPIRED);
   }
 
   @Test
