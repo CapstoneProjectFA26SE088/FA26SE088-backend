@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.fa26se088.filmlink.dto.machine.CapacityProposal;
 import com.fa26se088.filmlink.dto.machine.CapacityRequest;
 import com.fa26se088.filmlink.dto.machine.DayAllocation;
+import com.fa26se088.filmlink.dto.machine.DayCapacity;
 import com.fa26se088.filmlink.dto.machine.RollGroup;
 import com.fa26se088.filmlink.entity.machine.enums.MachineStatus;
 import com.fa26se088.filmlink.entity.machine.enums.MachineType;
@@ -162,6 +163,92 @@ class CapacitySchedulingEngineTest {
         ServiceTier.STANDARD,
         vnTime(MONDAY, 10, 0),
         List.of(new RollGroup(PROCESS_C41, FORMAT_135, rolls, 36)));
+  }
+
+  @Test
+  @DisplayName(
+      "UC73, BR-59: công suất trên lịch bằng đúng số cuộn propose xếp được mỗi ngày")
+  void dailyCapacity_matchesWhatProposeAllocates() {
+    LabScheduleConfig labConfig = new LabScheduleConfig(standardWeekWindows(), 0, null, 5);
+    List<IncidentWindow> incidents =
+        List.of(new IncidentWindow(P1_ID, vnTime(WEDNESDAY, 8, 0), vnTime(THURSDAY, 13, 0)));
+    // Đơn đủ lớn để lấp đầy mọi ngày trong hai tuần.
+    CapacityRequest hugeOrder = standardOrderReceivedMondayMorning(500);
+
+    Map<LocalDate, Integer> allocated = new HashMap<>();
+    engine
+        .propose(hugeOrder, labConfig, ds05Machines(), incidents, List.of())
+        .allocations()
+        .forEach(day -> allocated.put(day.workDate(), day.rollCount()));
+    List<DayCapacity> calendar =
+        engine.dailyCapacity(
+            labConfig, ds05Machines(), incidents, hugeOrder.groups(), null, TUESDAY, 14);
+
+    assertThat(calendar).hasSize(14);
+    assertThat(calendar)
+        .allSatisfy(
+            day -> {
+              assertThat(day.capacityRolls()).isEqualTo(allocated.getOrDefault(day.date(), 0));
+              assertThat(day.groups().getFirst().capacityRolls()).isEqualTo(day.capacityRolls());
+            });
+    assertThat(calendar.stream().map(DayCapacity::capacityRolls).toList())
+        .startsWith(16, 0, 6, 16, 16, 0, 16);
+    assertThat(calendar.stream().filter(DayCapacity::reducedByIncident).map(DayCapacity::date))
+        .containsExactly(WEDNESDAY, THURSDAY);
+    assertThat(calendar.stream().filter(day -> !day.workingDay()).map(DayCapacity::date))
+        .containsExactly(SATURDAY.plusDays(1), SATURDAY.plusDays(8));
+  }
+
+  @Test
+  @DisplayName("UC73, BR-61: phần Express trên lịch bằng đúng số cuộn Express propose xếp được")
+  void dailyCapacity_expressPartMatchesPropose() {
+    CapacityRequest standard = standardOrderReceivedMondayMorning(100);
+    CapacityRequest express =
+        new CapacityRequest(
+            standard.serviceOrderId(),
+            standard.filmLabId(),
+            ServiceTier.EXPRESS,
+            standard.receivedAt(),
+            standard.groups());
+
+    int allocatedTuesday =
+        engine
+            .propose(express, ds05LabConfig(), ds05Machines(), List.of(), List.of())
+            .allocations()
+            .getFirst()
+            .rollCount();
+    DayCapacity tuesday =
+        engine
+            .dailyCapacity(
+                ds05LabConfig(), ds05Machines(), List.of(), express.groups(), null, TUESDAY, 1)
+            .getFirst();
+
+    assertThat(tuesday.expressCapacityRolls()).isEqualTo(allocatedTuesday).isEqualTo(4);
+  }
+
+  @Test
+  @DisplayName("UC73, UH-51: sự cố chưa có ngày sửa xong → máy không được tính ngày nào")
+  void dailyCapacity_openEndedIncident_excludesMachineEveryDay() {
+    List<IncidentWindow> incidents =
+        List.of(new IncidentWindow(P1_ID, vnTime(WEDNESDAY, 8, 0), null));
+
+    List<DayCapacity> calendar =
+        engine.dailyCapacity(
+            ds05LabConfig(),
+            ds05Machines(),
+            incidents,
+            standardOrderReceivedMondayMorning(1).groups(),
+            null,
+            TUESDAY,
+            3);
+
+    assertThat(calendar)
+        .allSatisfy(
+            day -> {
+              assertThat(day.capacityRolls()).isZero();
+              assertThat(day.reducedByIncident()).isTrue();
+              assertThat(day.groups().getFirst().affectedByIncident()).isTrue();
+            });
   }
 
   private static LabScheduleConfig ds05LabConfig() {

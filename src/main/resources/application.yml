@@ -133,6 +133,8 @@ filmlink:
       cron: "0 0 6 * * *"
     schedule-change-auto-wait:   # H-03 Hải — 48 giờ không trả lời → WAIT
       cron: "0 */10 * * * *"
+    order-deadline-alert:        # H03 Hải — nhắc đơn quá hạn / có nguy cơ trễ ngày hẹn (UH-14)
+      cron: "0 0 8 * * *"
     unpaid-order-auto-cancel:    # Trí — đơn ONLINE chưa trả sau 24 giờ (UH-18)
       cron: "0 0 * * * *"
     lab-response-timeout:        # B1-18 Trí — lab không phản hồi đúng hạn (BR-39)
