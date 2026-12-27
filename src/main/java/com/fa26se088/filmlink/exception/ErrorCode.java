@@ -102,6 +102,8 @@ public enum ErrorCode {
   LAB_PRINT_SIZE_NOT_ACTIVE(HttpStatus.UNPROCESSABLE_CONTENT, null),
   /** UC13, BR-63: một khổ in trong bảng giá thiếu bậc giá cho số lượng từ 1 tấm. */
   LAB_PRINT_PRICE_BASE_TIER_MISSING(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** UC14, BR-44: tài khoản không có đơn nào với lab (không lộ khách của lab khác). */
+  LAB_CUSTOMER_NOT_FOUND(HttpStatus.NOT_FOUND, null),
 
   // --- machine (UC68, BR-57, BR-58) ---
   /** Máy không tồn tại hoặc thuộc lab khác (không lộ id máy của lab khác). */
