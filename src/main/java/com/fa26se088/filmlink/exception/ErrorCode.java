@@ -102,6 +102,8 @@ public enum ErrorCode {
   LAB_PRINT_SIZE_NOT_ACTIVE(HttpStatus.UNPROCESSABLE_CONTENT, null),
   /** UC13, BR-63: một khổ in trong bảng giá thiếu bậc giá cho số lượng từ 1 tấm. */
   LAB_PRINT_PRICE_BASE_TIER_MISSING(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** UC14, BR-44: tài khoản không có đơn nào với lab (không lộ khách của lab khác). */
+  LAB_CUSTOMER_NOT_FOUND(HttpStatus.NOT_FOUND, null),
 
   // --- machine (UC68, BR-57, BR-58) ---
   /** Máy không tồn tại hoặc thuộc lab khác (không lộ id máy của lab khác). */
@@ -114,6 +116,11 @@ public enum ErrorCode {
   MACHINE_INCIDENT_NOT_FOUND(HttpStatus.NOT_FOUND, null),
   /** UC70: sự cố của máy đã được giải quyết trước đó. */
   MACHINE_INCIDENT_ALREADY_RESOLVED(HttpStatus.CONFLICT, null),
+  /**
+   * UH-53: lượt đổi lịch đã được hệ thống tự chấp nhận (WAIT) và lab đã bắt đầu tráng, khách không
+   * còn đổi sang Huỷ được; hướng khách mở khiếu nại.
+   */
+  SCHEDULE_CHANGE_RESPONSE_CLOSED(HttpStatus.CONFLICT, null),
 
   // --- order ---
   /** UC20, BR-34, BR-57: lab chưa bật nhận đơn hoặc chưa đủ điều kiện nhận đơn. */

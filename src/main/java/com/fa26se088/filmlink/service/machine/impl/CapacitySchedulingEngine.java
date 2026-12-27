@@ -3,6 +3,8 @@ package com.fa26se088.filmlink.service.machine.impl;
 import com.fa26se088.filmlink.dto.machine.CapacityProposal;
 import com.fa26se088.filmlink.dto.machine.CapacityRequest;
 import com.fa26se088.filmlink.dto.machine.DayAllocation;
+import com.fa26se088.filmlink.dto.machine.DayCapacity;
+import com.fa26se088.filmlink.dto.machine.DayCapacity.GroupCapacity;
 import com.fa26se088.filmlink.dto.machine.RollGroup;
 import com.fa26se088.filmlink.entity.machine.enums.MachineStatus;
 import com.fa26se088.filmlink.entity.machine.enums.MachineType;
@@ -16,10 +18,12 @@ import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * Lớp thuật toán thuần túy (Pure Class) tính toán phân bổ công suất theo ngày và ngày hẹn trả cho
@@ -169,6 +173,124 @@ public class CapacitySchedulingEngine {
     }
 
     return new CapacityProposal(true, null, allocations, promisedReturnAt, tierCommitmentAt);
+  }
+
+  /**
+   * UC73: công suất từng ngày trong {@code days} ngày kể từ {@code from}. Chỉ đọc; dùng chung
+   * {@link #findCompatibleMachines}, {@link #sumDailyCapacity} và {@link #availableRollsForTier}
+   * với {@link #propose}, nên con số lab xem trên lịch cũng là con số hệ thống dùng khi xếp đơn.
+   *
+   * <p>Công suất cả ngày (BR-59) là min(tổng máy tráng, tổng máy scan), chỉ tính các máy phục vụ
+   * được ít nhất một nhóm trong {@code groups}. Mức giảm do sự cố so với trường hợp mọi máy đang có
+   * sự cố đều hoạt động bình thường.
+   *
+   * @param labConfig chỉ dùng giờ mở cửa và tỉ lệ Express
+   * @param groups các cặp quy trình và khổ phim cần xem ({@code rollCount} không ảnh hưởng kết quả)
+   * @param machineType chỉ xem công suất của một loại máy; {@code null} = min của hai loại
+   */
+  public List<DayCapacity> dailyCapacity(
+      LabScheduleConfig labConfig,
+      List<MachineSnapshot> machines,
+      List<IncidentWindow> incidents,
+      List<RollGroup> groups,
+      MachineType machineType,
+      LocalDate from,
+      int days) {
+    Map<Long, List<IncidentWindow>> incidentsByMachine = groupIncidentsByMachine(incidents);
+    List<MachineSnapshot> machinesWithoutIncident =
+        machines.stream()
+            .map(
+                machine ->
+                    incidentsByMachine.containsKey(machine.id()) ? asActive(machine) : machine)
+            .toList();
+
+    List<StageMachines> machinesByGroup =
+        groups.stream()
+            .map(
+                group ->
+                    stageMachines(machines, machinesWithoutIncident, group, incidentsByMachine))
+            .toList();
+    StageMachines allMachines = StageMachines.union(machinesByGroup);
+
+    List<DayCapacity> result = new ArrayList<>(days);
+    for (int offset = 0; offset < days; offset++) {
+      LocalDate date = from.plusDays(offset);
+      WorkingWindow labWindow = labWindowForDate(labConfig, date);
+      boolean workingDay = labWindow != null && labWindow.isOpen();
+
+      StageCapacity total =
+          workingDay
+              ? stageCapacity(
+                  allMachines, date, labWindow, DEFAULT_FRAMES_PER_ROLL, incidentsByMachine)
+              : StageCapacity.NONE;
+      List<GroupCapacity> groupCapacities = new ArrayList<>(groups.size());
+      for (int i = 0; i < groups.size(); i++) {
+        RollGroup group = groups.get(i);
+        int framesPerRoll =
+            group.framesPerRoll() > 0 ? group.framesPerRoll() : DEFAULT_FRAMES_PER_ROLL;
+        StageCapacity capacity =
+            workingDay
+                ? stageCapacity(
+                    machinesByGroup.get(i), date, labWindow, framesPerRoll, incidentsByMachine)
+                : StageCapacity.NONE;
+        groupCapacities.add(
+            new GroupCapacity(
+                group.filmProcessId(),
+                group.filmFormatId(),
+                capacity.rolls(machineType),
+                capacity.reducedByIncident(null)));
+      }
+
+      int capacityRolls = total.rolls(machineType);
+      result.add(
+          new DayCapacity(
+              date,
+              workingDay,
+              capacityRolls,
+              availableRollsForTier(
+                  capacityRolls, ServiceTier.EXPRESS, labConfig.expressDailyCapPercent(), 0, 0),
+              total.reducedByIncident(machineType),
+              groupCapacities));
+    }
+    return result;
+  }
+
+  private static StageMachines stageMachines(
+      List<MachineSnapshot> machines,
+      List<MachineSnapshot> machinesWithoutIncident,
+      RollGroup group,
+      Map<Long, List<IncidentWindow>> incidentsByMachine) {
+    return new StageMachines(
+        findCompatibleMachines(machines, MachineType.PROCESSOR, group, incidentsByMachine),
+        findCompatibleMachines(machines, MachineType.SCANNER, group, incidentsByMachine),
+        findCompatibleMachines(machinesWithoutIncident, MachineType.PROCESSOR, group, Map.of()),
+        findCompatibleMachines(machinesWithoutIncident, MachineType.SCANNER, group, Map.of()));
+  }
+
+  private static StageCapacity stageCapacity(
+      StageMachines machines,
+      LocalDate date,
+      WorkingWindow labWindow,
+      int framesPerRoll,
+      Map<Long, List<IncidentWindow>> incidentsByMachine) {
+    return new StageCapacity(
+        sumDailyCapacity(machines.processors(), date, labWindow, framesPerRoll, incidentsByMachine),
+        sumDailyCapacity(machines.scanners(), date, labWindow, framesPerRoll, incidentsByMachine),
+        sumDailyCapacity(
+            machines.processorsWithoutIncident(), date, labWindow, framesPerRoll, Map.of()),
+        sumDailyCapacity(
+            machines.scannersWithoutIncident(), date, labWindow, framesPerRoll, Map.of()));
+  }
+
+  private static MachineSnapshot asActive(MachineSnapshot machine) {
+    return new MachineSnapshot(
+        machine.id(),
+        machine.machineType(),
+        machine.capacityPerHour(),
+        MachineStatus.ACTIVE,
+        machine.processIds(),
+        machine.formatIds(),
+        machine.workingHours());
   }
 
   private static CapacityProposal infeasible(String reason) {
@@ -427,6 +549,56 @@ public class CapacitySchedulingEngine {
   }
 
   private record TimeInterval(Instant start, Instant end) {}
+
+  /** Máy tráng và máy scan của một nhóm: thực tế, và nếu không máy nào gặp sự cố. */
+  private record StageMachines(
+      List<MachineSnapshot> processors,
+      List<MachineSnapshot> scanners,
+      List<MachineSnapshot> processorsWithoutIncident,
+      List<MachineSnapshot> scannersWithoutIncident) {
+
+    /** Gộp máy của nhiều nhóm; máy phục vụ nhiều nhóm chỉ tính một lần. */
+    static StageMachines union(List<StageMachines> parts) {
+      return new StageMachines(
+          distinct(parts, StageMachines::processors),
+          distinct(parts, StageMachines::scanners),
+          distinct(parts, StageMachines::processorsWithoutIncident),
+          distinct(parts, StageMachines::scannersWithoutIncident));
+    }
+
+    private static List<MachineSnapshot> distinct(
+        List<StageMachines> parts, Function<StageMachines, List<MachineSnapshot>> machines) {
+      Set<MachineSnapshot> union = new LinkedHashSet<>();
+      parts.forEach(part -> union.addAll(machines.apply(part)));
+      return List.copyOf(union);
+    }
+  }
+
+  /** Số cuộn trong một ngày của từng loại máy: thực tế, và nếu không có sự cố. */
+  private record StageCapacity(
+      int processorRolls,
+      int scannerRolls,
+      int processorRollsWithoutIncident,
+      int scannerRollsWithoutIncident) {
+
+    static final StageCapacity NONE = new StageCapacity(0, 0, 0, 0);
+
+    int rolls(MachineType machineType) {
+      if (machineType == null) {
+        return Math.min(processorRolls, scannerRolls);
+      }
+      return machineType == MachineType.PROCESSOR ? processorRolls : scannerRolls;
+    }
+
+    boolean reducedByIncident(MachineType machineType) {
+      boolean processorReduced = processorRolls < processorRollsWithoutIncident;
+      boolean scannerReduced = scannerRolls < scannerRollsWithoutIncident;
+      if (machineType == null) {
+        return processorReduced || scannerReduced;
+      }
+      return machineType == MachineType.PROCESSOR ? processorReduced : scannerReduced;
+    }
+  }
 
   /** Khung giờ làm việc trong một ngày trong tuần của lab hoặc máy. */
   public record WorkingWindow(boolean closed, LocalTime opensAt, LocalTime closesAt) {
