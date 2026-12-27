@@ -7,6 +7,7 @@ import com.fa26se088.filmlink.entity.account.UserAccount;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountStatus;
 import com.fa26se088.filmlink.repository.account.UserAccountRepository;
+import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -80,9 +81,9 @@ class Wave1SchemaHardeningIntegrationTest {
             """
             INSERT INTO price_offers
               (consignment_item_id, purpose, round_number, offered_by_party, offered_by_account_id,
-               price_vnd, justification, status, response_due_at)
+               price_vnd, justification, status, response_due_at, responded_at)
             VALUES (?, 'INITIAL', 1, 'LAB', ?, 2500000, 'Gia hop ly theo tinh trang thiet bi',
-                    'ACCEPTED', now() + interval '3 days')
+                    'ACCEPTED', now() + interval '3 days', now())
             RETURNING id
             """,
             Long.class,
@@ -170,7 +171,8 @@ class Wave1SchemaHardeningIntegrationTest {
 
     // Transition item to LISTED
     jdbcTemplate.update(
-        "UPDATE consignment_items SET status = 'LISTED', agreed_price_vnd = 2000000 WHERE id = ?",
+        "UPDATE consignment_items SET status = 'LISTED', agreed_price_vnd = 2000000,"
+            + " price_agreed_at = now() WHERE id = ?",
         itemId);
 
     // UPDATE & DELETE on condition_reports now blocked by trigger
@@ -187,7 +189,8 @@ class Wave1SchemaHardeningIntegrationTest {
     assertThatThrownBy(
             () ->
                 jdbcTemplate.update(
-                    "UPDATE condition_report_checks SET result = 'FAIL' WHERE condition_report_id = ?",
+                    "UPDATE condition_report_checks SET result = 'DEFECTIVE'"
+                        + " WHERE condition_report_id = ?",
                     reportId))
         .isInstanceOf(DataAccessException.class);
     assertThatThrownBy(
@@ -218,9 +221,11 @@ class Wave1SchemaHardeningIntegrationTest {
             """
             INSERT INTO consignment_listings
               (consignment_item_id, film_lab_id, title, description, price_vnd,
-               is_pickup_at_lab, is_delivery_available, status, published_at, expires_at)
-            VALUES (?, ?, 'Nikon FM2', 'Mo ta thiet bi day du hon hai muoi ky tu',
-                    2000000, true, false, 'LOCKED', now(), now() + interval '60 days')
+               is_pickup_at_lab, is_delivery_available, status,
+               consignment_started_at, published_at, expires_at)
+            VALUES (?, ?, 'Nikon FM2n Silver Body',
+                    'Mo ta chi tiet thiet bi may anh phim ky gui tai Lab day du hon nam muoi ky tu.',
+                    2000000, true, false, 'LOCKED', now(), now(), now() + interval '60 days')
             RETURNING id
             """,
             Long.class,
@@ -253,14 +258,33 @@ class Wave1SchemaHardeningIntegrationTest {
         jdbcTemplate.queryForObject(
             """
             INSERT INTO consignment_bookings
-              (booking_code, seller_account_id, film_lab_id, slot_start_at, slot_end_at, status)
-            VALUES (?, ?, ?, now() + interval '1 day', now() + interval '1 day 30 minutes', 'CHECKED_IN')
+              (booking_code, seller_account_id, film_lab_id, slot_start_at, slot_end_at,
+               status, checked_in_at)
+            VALUES (?, ?, ?, now() + interval '1 day', now() + interval '1 day 30 minutes',
+                    'CHECKED_IN', now())
             RETURNING id
             """,
             Long.class,
             "CBK-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase(),
             sellerId,
             labId);
+
+    boolean requiresAgreedPrice =
+        "READY_TO_LIST".equals(status) || "LISTED".equals(status) || "SOLD".equals(status);
+    if (requiresAgreedPrice) {
+      return jdbcTemplate.queryForObject(
+          """
+          INSERT INTO consignment_items
+            (consignment_booking_id, item_type, item_name, seller_description, status,
+             agreed_price_vnd, price_agreed_at)
+          VALUES (?, ?, 'Test Gear', 'Mo ta thiet bi day du hon hai muoi ky tu', ?, 2500000, now())
+          RETURNING id
+          """,
+          Long.class,
+          bookingId,
+          itemType,
+          status);
+    }
 
     return jdbcTemplate.queryForObject(
         """
@@ -283,6 +307,7 @@ class Wave1SchemaHardeningIntegrationTest {
     account.setStatus(UserAccountStatus.ACTIVE);
     account.setFullName("Wave1 Test " + role.name());
     account.setPhoneNumber("090" + String.format("%07d", Math.abs(email.hashCode()) % 10_000_000));
+    account.setTermsAcceptedAt(Instant.now());
     return userAccountRepository.saveAndFlush(account).getId();
   }
 }
