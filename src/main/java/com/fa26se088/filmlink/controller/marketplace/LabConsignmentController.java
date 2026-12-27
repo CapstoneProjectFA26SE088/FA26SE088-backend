@@ -1,6 +1,7 @@
 package com.fa26se088.filmlink.controller.marketplace;
 
 import com.fa26se088.filmlink.dto.common.PageResponse;
+import com.fa26se088.filmlink.dto.marketplace.pricing.response.ReferencePriceSnapshotResponse;
 import com.fa26se088.filmlink.dto.marketplace.request.CancelConsignmentRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.CreatePriceOfferRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.ListingReasonRequest;
@@ -35,6 +36,7 @@ import com.fa26se088.filmlink.service.marketplace.ConsignmentListingService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentQueryService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentReturnService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentSaleService;
+import com.fa26se088.filmlink.service.marketplace.pricing.ReferencePriceEngineService;
 import jakarta.validation.Valid;
 import java.time.Clock;
 import java.time.LocalDate;
@@ -73,6 +75,7 @@ public class LabConsignmentController {
   private final ConsignmentSaleService saleService;
   private final ConsignmentQueryService queryService;
   private final ConsignmentReturnService returnService;
+  private final ReferencePriceEngineService referencePriceEngineService;
   private final Clock clock;
 
   /** Check-in lịch hẹn khi người bán mang thiết bị tới quầy Lab. */
@@ -95,6 +98,33 @@ public class LabConsignmentController {
       @AuthenticationPrincipal AuthenticatedAccount owner) {
     return ResponseEntity.status(HttpStatus.CREATED)
         .body(inspectionService.recordConditionReport(itemId, data, photos, owner));
+  }
+
+  /** Đánh giá giá tham khảo V4.0 và tạo bản chụp bất biến phục vụ thương lượng giá (UC46 -> UC47). */
+  @Operation(
+      summary = "Tính giá tham khảo thị trường cho thiết bị ký gửi (UC46 -> UC47)",
+      description =
+          "Chạy FilmLink Reference Price Engine (V4.0) trên thiết bị đã có biên bản kiểm định"
+              + " ACCEPTED, lưu snapshot bất biến và trả về dải giá tham khảo mang tính tham vấn"
+              + " (block = false).")
+  @GetMapping("/items/{id}/reference-price")
+  @PreAuthorize("hasRole('FILM_LAB_OWNER')")
+  public ResponseEntity<ReferencePriceSnapshotResponse> evaluateReferencePrice(
+      @PathVariable("id") Long itemId, @AuthenticationPrincipal AuthenticatedAccount owner) {
+    return ResponseEntity.ok(referencePriceEngineService.evaluateForLabItem(itemId, owner));
+  }
+
+  /** Truy xuất bản chụp giá tham khảo bất biến đã lưu để đối chiếu trong UC47. */
+  @Operation(
+      summary = "Xem lại bản chụp giá tham khảo bất biến (UC47)",
+      description =
+          "Trả về snapshot giá tham khảo đã đóng băng gắn với thiết bị thuộc Film Lab đang đăng nhập.")
+  @GetMapping("/reference-price-snapshots/{snapshotId}")
+  @PreAuthorize("hasRole('FILM_LAB_OWNER')")
+  public ResponseEntity<ReferencePriceSnapshotResponse> getReferencePriceSnapshot(
+      @PathVariable("snapshotId") Long snapshotId,
+      @AuthenticationPrincipal AuthenticatedAccount owner) {
+    return ResponseEntity.ok(referencePriceEngineService.getSnapshotForLab(snapshotId, owner));
   }
 
   /** Gửi đề xuất giá bán lần đầu cho thiết bị sau khi kiểm định ACCEPTED. */

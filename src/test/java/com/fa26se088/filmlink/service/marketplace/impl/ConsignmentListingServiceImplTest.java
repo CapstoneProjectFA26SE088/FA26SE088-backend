@@ -19,6 +19,7 @@ import com.fa26se088.filmlink.entity.marketplace.ConditionReport;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentBooking;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentItem;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentListing;
+import com.fa26se088.filmlink.entity.marketplace.ConsignmentPriceAgreement;
 import com.fa26se088.filmlink.entity.marketplace.PriceOffer;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConditionConclusion;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConditionGrade;
@@ -37,6 +38,7 @@ import com.fa26se088.filmlink.repository.marketplace.ConditionReportRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentItemPhotoRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentItemRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentListingRepository;
+import com.fa26se088.filmlink.repository.marketplace.ConsignmentPriceAgreementRepository;
 import com.fa26se088.filmlink.repository.marketplace.PriceOfferRepository;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
@@ -52,6 +54,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
@@ -70,6 +73,7 @@ class ConsignmentListingServiceImplTest {
   @Mock private ConditionReportCheckRepository reportCheckRepository;
   @Mock private ConsignmentItemPhotoRepository itemPhotoRepository;
   @Mock private PriceOfferRepository priceOfferRepository;
+  @Mock private ConsignmentPriceAgreementRepository priceAgreementRepository;
   @Mock private ConsignmentListingRepository listingRepository;
   @Mock private FilmLabService filmLabService;
   @Mock private LabAccessService labAccessService;
@@ -93,6 +97,7 @@ class ConsignmentListingServiceImplTest {
             reportCheckRepository,
             itemPhotoRepository,
             priceOfferRepository,
+            priceAgreementRepository,
             listingRepository,
             new ConsignmentMapper(storageClient),
             filmLabService,
@@ -100,6 +105,7 @@ class ConsignmentListingServiceImplTest {
             systemParameterService,
             auditLogService,
             eventPublisher,
+            null,
             clock);
     ownerAuth = new AuthenticatedAccount(OWNER_ID, "owner@test.com", UserAccountRole.FILM_LAB_OWNER);
     sellerAuth = new AuthenticatedAccount(SELLER_ID, "seller@test.com", UserAccountRole.PHOTOGRAPHER);
@@ -472,6 +478,76 @@ class ConsignmentListingServiceImplTest {
         .isInstanceOfSatisfying(
             BusinessException.class,
             ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+  }
+
+  @Test
+  @DisplayName("TC-AGR-01 acceptOffer appends v1 and acceptPriceReduction appends v2 without mutating v1")
+  void tcAgr01_acceptOfferAndPriceReduction_appendsVersionedAgreements() {
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.AWAITING_SELLER_CONFIRMATION);
+    PriceOffer initialOffer = pendingLabOffer(451L, (short) 1, NOW.plusSeconds(3600));
+    initialOffer.setOfferedByAccountId(OWNER_ID);
+    initialOffer.setPriceVnd(3_000_000L);
+
+    when(priceOfferRepository.findById(451L)).thenReturn(Optional.of(initialOffer));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(priceOfferRepository.save(any(PriceOffer.class))).thenAnswer(inv -> inv.getArgument(0));
+    when(itemRepository.save(any(ConsignmentItem.class))).thenAnswer(inv -> inv.getArgument(0));
+    when(priceAgreementRepository.findTopByConsignmentItemIdOrderByVersionNumberDesc(200L))
+        .thenReturn(Optional.empty());
+    when(priceAgreementRepository.save(any(ConsignmentPriceAgreement.class)))
+        .thenAnswer(inv -> inv.getArgument(0));
+    when(filmLabService.getLabForOrdering(LAB_ID))
+        .thenReturn(new OrderingFilmLabResponse(LAB_ID, OWNER_ID, "Lab B", true));
+
+    service.acceptOffer(451L, sellerAuth);
+
+    ArgumentCaptor<ConsignmentPriceAgreement> v1Captor =
+        ArgumentCaptor.forClass(ConsignmentPriceAgreement.class);
+    org.mockito.Mockito.verify(priceAgreementRepository).save(v1Captor.capture());
+    ConsignmentPriceAgreement v1 = v1Captor.getValue();
+    assertThat(v1.getVersionNumber()).isEqualTo((short) 1);
+    assertThat(v1.getAgreedPriceVnd()).isEqualTo(3_000_000L);
+    assertThat(v1.getPriceOfferId()).isEqualTo(451L);
+    assertThat(v1.getAgreedByLabAccountId()).isEqualTo(OWNER_ID);
+    assertThat(v1.getAgreedBySellerAccountId()).isEqualTo(SELLER_ID);
+    assertThat(item.getAgreedPriceVnd()).isEqualTo(3_000_000L);
+
+    // Step 2: acceptPriceReduction appends v2 while preserving v1
+    ConsignmentListing listing = new ConsignmentListing();
+    ReflectionTestUtils.setField(listing, "id", 550L);
+    listing.setConsignmentItemId(200L);
+    listing.setFilmLabId(LAB_ID);
+    listing.setPriceVnd(3_000_000L);
+    listing.setStatus(ConsignmentListingStatus.ON_SALE);
+
+    PriceOffer reductionOffer = pendingLabOffer(452L, (short) 1, NOW.plusSeconds(3600));
+    reductionOffer.setPurpose(PriceOfferPurpose.PRICE_REDUCTION);
+    reductionOffer.setOfferedByAccountId(OWNER_ID);
+    reductionOffer.setPriceVnd(2_700_000L);
+
+    when(listingRepository.findByIdForUpdate(550L)).thenReturn(Optional.of(listing));
+    when(priceOfferRepository
+            .findFirstByConsignmentItemIdAndPurposeAndOfferedByPartyAndStatusOrderByCreatedAtDesc(
+                200L,
+                PriceOfferPurpose.PRICE_REDUCTION,
+                PriceOfferParty.LAB,
+                PriceOfferStatus.PENDING))
+        .thenReturn(Optional.of(reductionOffer));
+    when(priceAgreementRepository.findTopByConsignmentItemIdOrderByVersionNumberDesc(200L))
+        .thenReturn(Optional.of(v1));
+
+    service.acceptPriceReduction(550L, sellerAuth);
+
+    ArgumentCaptor<ConsignmentPriceAgreement> allCaptor =
+        ArgumentCaptor.forClass(ConsignmentPriceAgreement.class);
+    org.mockito.Mockito.verify(priceAgreementRepository, org.mockito.Mockito.times(2))
+        .save(allCaptor.capture());
+    ConsignmentPriceAgreement v2 = allCaptor.getAllValues().get(1);
+    assertThat(v2.getVersionNumber()).isEqualTo((short) 2);
+    assertThat(v2.getAgreedPriceVnd()).isEqualTo(2_700_000L);
+    assertThat(v2.getPriceOfferId()).isEqualTo(452L);
+    assertThat(v1.getAgreedPriceVnd()).isEqualTo(3_000_000L);
+    assertThat(item.getAgreedPriceVnd()).isEqualTo(2_700_000L);
   }
 
   private static ConsignmentItem sampleItem(ConsignmentItemStatus status) {

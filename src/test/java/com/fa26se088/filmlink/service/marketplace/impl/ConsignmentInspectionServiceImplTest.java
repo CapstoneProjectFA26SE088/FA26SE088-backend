@@ -17,6 +17,7 @@ import com.fa26se088.filmlink.dto.marketplace.request.ConditionCheckItemRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.CreateConsignmentBookingRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.CreateConsignmentItemRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.RecordConditionReportRequest;
+import com.fa26se088.filmlink.dto.marketplace.request.UpdateConsignmentSettingsRequest;
 import com.fa26se088.filmlink.dto.marketplace.response.ConditionReportResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentBookingResponse;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
@@ -46,7 +47,9 @@ import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.lab.FilmLabService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
+import com.fa26se088.filmlink.service.marketplace.pricing.impl.AssetIdentityNormalizerImpl;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
+import java.math.BigDecimal;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
@@ -103,6 +106,7 @@ class ConsignmentInspectionServiceImplTest {
             reportRepository,
             reportCheckRepository,
             new ConsignmentMapper(storageClient),
+            new AssetIdentityNormalizerImpl(),
             filmLabService,
             labAccessService,
             systemParameterService,
@@ -716,6 +720,136 @@ class ConsignmentInspectionServiceImplTest {
         .isInstanceOfSatisfying(
             BusinessException.class,
             ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+  }
+
+  @Test
+  @DisplayName("TC-FIN-01 updateMySettings rejects consignmentFeeRate > 50% and fee + platform >= 100%")
+  void tcFin01_updateMySettings_rejectsRateAbove50OrSumAtLeast100() {
+    UpdateConsignmentSettingsRequest over50 =
+        new UpdateConsignmentSettingsRequest(true, new BigDecimal("50.01"), (short) 30, (short) 2);
+    assertThatThrownBy(() -> service.updateMySettings(over50, ownerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+
+    when(systemParameterService.getDecimal(SystemParameterKey.CONSIGNMENT_COMMISSION_RATE))
+        .thenReturn(new BigDecimal("50.00"));
+    UpdateConsignmentSettingsRequest sum100 =
+        new UpdateConsignmentSettingsRequest(true, new BigDecimal("50.00"), (short) 30, (short) 2);
+    assertThatThrownBy(() -> service.updateMySettings(sum100, ownerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+  }
+
+  @Test
+  @DisplayName("TC-TYPE-01 ACCESSORY booking persists optional identity fields and accepts ACCESSORY checklist")
+  void tcType01_accessoryBookingAndConditionReport_succeeds() {
+    ConsignmentLabSettings settings = acceptingSettings((short) 30, (short) 2);
+    when(filmLabService.getLabForOrdering(LAB_ID))
+        .thenReturn(new OrderingFilmLabResponse(LAB_ID, OWNER_ID, "Lab B", true));
+    when(settingsRepository.findByFilmLabIdForUpdate(LAB_ID)).thenReturn(Optional.of(settings));
+    when(systemParameterService.getInteger(SystemParameterKey.CONSIGNMENT_MAX_PENDING_BOOKINGS))
+        .thenReturn(5);
+    when(bookingRepository.countBySellerAccountIdAndStatus(
+            SELLER_ID, ConsignmentBookingStatus.BOOKED))
+        .thenReturn(0L);
+    when(filmLabService.getMyProfile(OWNER_ID)).thenReturn(emptyHoursProfile());
+    when(bookingRepository.countByFilmLabIdAndSlotStartAtAndStatusIn(anyLong(), any(), any()))
+        .thenReturn(0L);
+    when(bookingRepository.save(any(ConsignmentBooking.class)))
+        .thenAnswer(
+            inv -> {
+              ConsignmentBooking b = inv.getArgument(0);
+              ReflectionTestUtils.setField(b, "id", 150L);
+              return b;
+            });
+    when(itemRepository.save(any(ConsignmentItem.class)))
+        .thenAnswer(
+            inv -> {
+              ConsignmentItem i = inv.getArgument(0);
+              ReflectionTestUtils.setField(i, "id", 250L);
+              return i;
+            });
+
+    CreateConsignmentItemRequest itemReq =
+        new CreateConsignmentItemRequest(
+            ConsignmentItemType.ACCESSORY,
+            "Sekonic L-308X Light Meter",
+            "Đo sáng cầm tay còn rất mới, kèm bao da zin hoạt động chuẩn.",
+            3_500_000L,
+            "Sekonic",
+            "L-308X",
+            "Flashmate",
+            null,
+            false);
+    ConsignmentBookingResponse bookingRes =
+        service.createBooking(
+            new CreateConsignmentBookingRequest(LAB_ID, SLOT_10_00_VN, itemReq), sellerAuth);
+
+    assertThat(bookingRes.item().itemType()).isEqualTo(ConsignmentItemType.ACCESSORY);
+    assertThat(bookingRes.item().brand()).isEqualTo("Sekonic");
+    assertThat(bookingRes.item().modelName()).isEqualTo("L-308X");
+    assertThat(bookingRes.item().variant()).isEqualTo("Flashmate");
+    assertThat(bookingRes.item().lensMount()).isNull();
+    assertThat(bookingRes.item().isComboBundle()).isFalse();
+
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    ConsignmentBooking booking = new ConsignmentBooking();
+    ReflectionTestUtils.setField(booking, "id", 150L);
+    booking.setFilmLabId(LAB_ID);
+    booking.setSellerAccountId(SELLER_ID);
+    ConsignmentItem item = new ConsignmentItem();
+    ReflectionTestUtils.setField(item, "id", 250L);
+    item.setBooking(booking);
+    item.setItemType(ConsignmentItemType.ACCESSORY);
+    item.setItemName("Sekonic L-308X Light Meter");
+    item.setStatus(ConsignmentItemStatus.AWAITING_INSPECTION);
+    when(itemRepository.findByIdWithBooking(250L)).thenReturn(Optional.of(item));
+    when(reportRepository.findByConsignmentItemId(250L)).thenReturn(Optional.empty());
+    when(reportRepository.save(any(ConditionReport.class)))
+        .thenAnswer(
+            inv -> {
+              ConditionReport r = inv.getArgument(0);
+              ReflectionTestUtils.setField(r, "id", 350L);
+              return r;
+            });
+    when(reportCheckRepository.saveAll(any())).thenAnswer(inv -> inv.getArgument(0));
+    when(itemPhotoRepository.saveAll(any())).thenAnswer(inv -> inv.getArgument(0));
+    when(storageClient.upload(eq(StoragePurpose.CONSIGNMENT_PHOTO), anyString(), any(), anyLong()))
+        .thenReturn("consignment/acc-photo.jpg");
+    when(storageClient.signedUrl(anyString()))
+        .thenReturn(URI.create("https://cdn.test/acc-photo.jpg"));
+
+    RecordConditionReportRequest reportReq =
+        new RecordConditionReportRequest(
+            ConditionGrade.A,
+            ConditionConclusion.ACCEPTED,
+            null,
+            null,
+            null,
+            null,
+            List.of(
+                new ConditionCheckItemRequest(
+                    ConditionCheckCode.COSMETIC_CONDITION, ConditionCheckResult.PASS, "Rất đẹp"),
+                new ConditionCheckItemRequest(
+                    ConditionCheckCode.FUNCTIONALITY, ConditionCheckResult.PASS, "Đo sáng chính xác"),
+                new ConditionCheckItemRequest(
+                    ConditionCheckCode.COMPATIBILITY_MOUNT,
+                    ConditionCheckResult.PASS,
+                    "Không dùng ngàm ống kính (phụ kiện độc lập)")));
+
+    ConditionReportResponse reportRes =
+        service.recordConditionReport(
+            250L,
+            reportReq,
+            List.of(photo("1.jpg"), photo("2.jpg"), photo("3.jpg"), photo("4.jpg")),
+            ownerAuth);
+
+    assertThat(reportRes.checks()).hasSize(3);
+    assertThat(reportRes.overallGrade()).isEqualTo(ConditionGrade.A);
   }
 
   private static ConsignmentLabSettings acceptingSettings(short slotMinutes, short capacity) {

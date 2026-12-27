@@ -2,6 +2,8 @@ package com.fa26se088.filmlink.service.marketplace.impl;
 
 import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
 import com.fa26se088.filmlink.dto.lab.response.FilmLabBriefResponse;
+import com.fa26se088.filmlink.dto.marketplace.pricing.response.OfferEvaluationResponse;
+import com.fa26se088.filmlink.dto.marketplace.pricing.response.ReferencePriceSnapshotResponse;
 import com.fa26se088.filmlink.dto.marketplace.request.ConsignmentExpiryChoiceRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.ConsignmentListingFilter;
 import com.fa26se088.filmlink.dto.marketplace.request.CounterPriceOfferRequest;
@@ -24,6 +26,7 @@ import com.fa26se088.filmlink.entity.marketplace.ConditionReportCheck;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentItem;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentItemPhoto;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentListing;
+import com.fa26se088.filmlink.entity.marketplace.ConsignmentPriceAgreement;
 import com.fa26se088.filmlink.entity.marketplace.PriceOffer;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConditionConclusion;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentClosingReason;
@@ -34,6 +37,9 @@ import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentPhotoSource;
 import com.fa26se088.filmlink.entity.marketplace.enums.PriceOfferParty;
 import com.fa26se088.filmlink.entity.marketplace.enums.PriceOfferPurpose;
 import com.fa26se088.filmlink.entity.marketplace.enums.PriceOfferStatus;
+import com.fa26se088.filmlink.entity.marketplace.pricing.PriceExceptionReview;
+import com.fa26se088.filmlink.entity.marketplace.pricing.enums.PriceExceptionReviewStatus;
+import com.fa26se088.filmlink.entity.marketplace.pricing.enums.PricingRuleCode;
 import com.fa26se088.filmlink.entity.masterdata.enums.SystemParameterKey;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.exception.BusinessException;
@@ -44,17 +50,21 @@ import com.fa26se088.filmlink.repository.marketplace.ConditionReportRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentItemPhotoRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentItemRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentListingRepository;
+import com.fa26se088.filmlink.repository.marketplace.ConsignmentPriceAgreementRepository;
 import com.fa26se088.filmlink.repository.marketplace.PriceOfferRepository;
+import com.fa26se088.filmlink.repository.marketplace.pricing.PriceExceptionReviewRepository;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.lab.FilmLabService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentListingService;
+import com.fa26se088.filmlink.service.marketplace.pricing.ReferencePriceEngineService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -95,7 +105,10 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
   private final ConditionReportCheckRepository reportCheckRepository;
   private final ConsignmentItemPhotoRepository itemPhotoRepository;
   private final PriceOfferRepository priceOfferRepository;
+  private final ConsignmentPriceAgreementRepository priceAgreementRepository;
   private final ConsignmentListingRepository listingRepository;
+  private final PriceExceptionReviewRepository priceExceptionReviewRepository;
+  private final ReferencePriceEngineService referencePriceEngineService;
   private final ConsignmentMapper consignmentMapper;
   private final FilmLabService filmLabService;
   private final LabAccessService labAccessService;
@@ -112,7 +125,10 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
       ConditionReportCheckRepository reportCheckRepository,
       ConsignmentItemPhotoRepository itemPhotoRepository,
       PriceOfferRepository priceOfferRepository,
+      ConsignmentPriceAgreementRepository priceAgreementRepository,
       ConsignmentListingRepository listingRepository,
+      PriceExceptionReviewRepository priceExceptionReviewRepository,
+      ReferencePriceEngineService referencePriceEngineService,
       ConsignmentMapper consignmentMapper,
       FilmLabService filmLabService,
       LabAccessService labAccessService,
@@ -126,7 +142,10 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
     this.reportCheckRepository = reportCheckRepository;
     this.itemPhotoRepository = itemPhotoRepository;
     this.priceOfferRepository = priceOfferRepository;
+    this.priceAgreementRepository = priceAgreementRepository;
     this.listingRepository = listingRepository;
+    this.priceExceptionReviewRepository = priceExceptionReviewRepository;
+    this.referencePriceEngineService = referencePriceEngineService;
     this.consignmentMapper = consignmentMapper;
     this.filmLabService = filmLabService;
     this.labAccessService = labAccessService;
@@ -135,6 +154,75 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
     this.eventPublisher = eventPublisher;
     this.transactionManager = transactionManager;
     this.clock = clock;
+  }
+
+  public ConsignmentListingServiceImpl(
+      ConsignmentItemRepository itemRepository,
+      ConditionReportRepository reportRepository,
+      ConditionReportCheckRepository reportCheckRepository,
+      ConsignmentItemPhotoRepository itemPhotoRepository,
+      PriceOfferRepository priceOfferRepository,
+      ConsignmentPriceAgreementRepository priceAgreementRepository,
+      ConsignmentListingRepository listingRepository,
+      ConsignmentMapper consignmentMapper,
+      FilmLabService filmLabService,
+      LabAccessService labAccessService,
+      SystemParameterService systemParameterService,
+      AuditLogService auditLogService,
+      ApplicationEventPublisher eventPublisher,
+      PlatformTransactionManager transactionManager,
+      Clock clock) {
+    this(
+        itemRepository,
+        reportRepository,
+        reportCheckRepository,
+        itemPhotoRepository,
+        priceOfferRepository,
+        priceAgreementRepository,
+        listingRepository,
+        null,
+        null,
+        consignmentMapper,
+        filmLabService,
+        labAccessService,
+        systemParameterService,
+        auditLogService,
+        eventPublisher,
+        transactionManager,
+        clock);
+  }
+
+  public ConsignmentListingServiceImpl(
+      ConsignmentItemRepository itemRepository,
+      ConditionReportRepository reportRepository,
+      ConditionReportCheckRepository reportCheckRepository,
+      ConsignmentItemPhotoRepository itemPhotoRepository,
+      PriceOfferRepository priceOfferRepository,
+      ConsignmentListingRepository listingRepository,
+      ConsignmentMapper consignmentMapper,
+      FilmLabService filmLabService,
+      LabAccessService labAccessService,
+      SystemParameterService systemParameterService,
+      AuditLogService auditLogService,
+      ApplicationEventPublisher eventPublisher,
+      PlatformTransactionManager transactionManager,
+      Clock clock) {
+    this(
+        itemRepository,
+        reportRepository,
+        reportCheckRepository,
+        itemPhotoRepository,
+        priceOfferRepository,
+        null,
+        listingRepository,
+        consignmentMapper,
+        filmLabService,
+        labAccessService,
+        systemParameterService,
+        auditLogService,
+        eventPublisher,
+        transactionManager,
+        clock);
   }
 
   public ConsignmentListingServiceImpl(
@@ -157,6 +245,7 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
         reportCheckRepository,
         itemPhotoRepository,
         priceOfferRepository,
+        null,
         listingRepository,
         consignmentMapper,
         filmLabService,
@@ -230,10 +319,19 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
     offer.setJustification(trimmedJustification);
     offer.setStatus(PriceOfferStatus.PENDING);
     offer.setResponseDueAt(now.plus(Duration.ofHours(responseHours)));
+    OfferEvaluationResponse evaluation =
+        applyReferenceSnapshotToOffer(
+            offer, item.getId(), request.referenceSnapshotId(), request.exceptionReason());
     PriceOffer savedOffer = priceOfferRepository.save(offer);
+    queuePr02ReviewIfTriggered(savedOffer, evaluation);
 
     item.setStatus(ConsignmentItemStatus.AWAITING_SELLER_CONFIRMATION);
     ConsignmentItem savedItem = itemRepository.save(item);
+
+    Map<String, Object> auditAfter = new LinkedHashMap<>();
+    auditAfter.put("itemStatus", savedItem.getStatus().name());
+    auditAfter.put("priceVnd", savedOffer.getPriceVnd());
+    putReferenceAuditFields(auditAfter, savedOffer);
 
     auditLogService.recordSuccess(
         new AuditEntry(
@@ -242,9 +340,7 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
             savedOffer.getId(),
             "Lab đề xuất giá " + savedOffer.getPriceVnd() + " VND cho thiết bị #" + item.getId(),
             Map.of("itemStatus", ConsignmentItemStatus.AWAITING_INSPECTION.name()),
-            Map.of(
-                "itemStatus", savedItem.getStatus().name(),
-                "priceVnd", savedOffer.getPriceVnd())));
+            auditAfter));
 
     eventPublisher.publishEvent(
         new NotificationEvent(
@@ -302,6 +398,7 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
     item.setAgreedPriceVnd(savedOffer.getPriceVnd());
     item.setPriceAgreedAt(now);
     ConsignmentItem savedItem = itemRepository.save(item);
+    appendPriceAgreement(savedItem, savedOffer, savedOffer.getOfferedByAccountId(), now);
 
     auditLogService.recordSuccess(
         new AuditEntry(
@@ -519,7 +616,7 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
     requireOfferNotExpired(offer, now);
 
     if (offer.getPurpose() == PriceOfferPurpose.EXPIRY_REDUCTION) {
-      return acceptExpiryReductionOfferByLab(offer, item, now);
+      return acceptExpiryReductionOfferByLab(offer, item, ownerAccount.id(), now);
     }
 
     if (item.getStatus() != ConsignmentItemStatus.NEGOTIATING) {
@@ -535,6 +632,7 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
     item.setAgreedPriceVnd(savedOffer.getPriceVnd());
     item.setPriceAgreedAt(now);
     ConsignmentItem savedItem = itemRepository.save(item);
+    appendPriceAgreement(savedItem, savedOffer, ownerAccount.id(), now);
 
     auditLogService.recordSuccess(
         new AuditEntry(
@@ -622,7 +720,17 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
     counter.setJustification(trimmedJustification);
     counter.setStatus(PriceOfferStatus.PENDING);
     counter.setResponseDueAt(now.plus(Duration.ofHours(responseHours)));
+    OfferEvaluationResponse evaluation =
+        applyReferenceSnapshotToOffer(
+            counter, item.getId(), request.referenceSnapshotId(), request.exceptionReason());
     PriceOffer savedCounter = priceOfferRepository.save(counter);
+    queuePr02ReviewIfTriggered(savedCounter, evaluation);
+
+    Map<String, Object> auditAfter = new LinkedHashMap<>();
+    auditAfter.put("roundNumber", nextRound);
+    auditAfter.put("priceVnd", savedCounter.getPriceVnd());
+    auditAfter.put("itemStatus", item.getStatus().name());
+    putReferenceAuditFields(auditAfter, savedCounter);
 
     auditLogService.recordSuccess(
         new AuditEntry(
@@ -638,10 +746,7 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
             Map.of(
                 "previousOfferId", offer.getId(),
                 "roundNumber", offer.getRoundNumber()),
-            Map.of(
-                "roundNumber", nextRound,
-                "priceVnd", savedCounter.getPriceVnd(),
-                "itemStatus", item.getStatus().name())));
+            auditAfter));
 
     eventPublisher.publishEvent(
         new NotificationEvent(
@@ -1211,7 +1316,17 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
     offer.setJustification(trimmedJustification);
     offer.setStatus(PriceOfferStatus.PENDING);
     offer.setResponseDueAt(now.plus(Duration.ofHours(responseHours)));
+    OfferEvaluationResponse evaluation =
+        applyReferenceSnapshotToOffer(
+            offer, item.getId(), request.referenceSnapshotId(), request.exceptionReason());
     PriceOffer savedOffer = priceOfferRepository.save(offer);
+    queuePr02ReviewIfTriggered(savedOffer, evaluation);
+
+    Map<String, Object> auditAfter = new LinkedHashMap<>();
+    auditAfter.put("offerId", savedOffer.getId());
+    auditAfter.put("newPriceVnd", savedOffer.getPriceVnd());
+    auditAfter.put("roundNumber", savedOffer.getRoundNumber());
+    putReferenceAuditFields(auditAfter, savedOffer);
 
     auditLogService.recordSuccess(
         new AuditEntry(
@@ -1224,10 +1339,7 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
                 + savedOffer.getPriceVnd()
                 + " VND",
             Map.of("priceVnd", listing.getPriceVnd()),
-            Map.of(
-                "offerId", savedOffer.getId(),
-                "newPriceVnd", savedOffer.getPriceVnd(),
-                "roundNumber", savedOffer.getRoundNumber())));
+            auditAfter));
 
     eventPublisher.publishEvent(
         new NotificationEvent(
@@ -1286,6 +1398,7 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
     item.setAgreedPriceVnd(savedOffer.getPriceVnd());
     item.setPriceAgreedAt(now);
     ConsignmentItem savedItem = itemRepository.save(item);
+    appendPriceAgreement(savedItem, savedOffer, savedOffer.getOfferedByAccountId(), now);
 
     auditLogService.recordSuccess(
         new AuditEntry(
@@ -1806,7 +1919,7 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
   }
 
   private PriceOfferResponse acceptExpiryReductionOfferByLab(
-      PriceOffer offer, ConsignmentItem item, Instant now) {
+      PriceOffer offer, ConsignmentItem item, Long labAccountId, Instant now) {
     ConsignmentListing listing =
         listingRepository
             .findByConsignmentItemId(item.getId())
@@ -1843,6 +1956,7 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
     item.setAgreedPriceVnd(savedOffer.getPriceVnd());
     item.setPriceAgreedAt(now);
     ConsignmentItem savedItem = itemRepository.save(item);
+    appendPriceAgreement(savedItem, savedOffer, labAccountId, now);
 
     auditLogService.recordSuccess(
         new AuditEntry(
@@ -2170,6 +2284,94 @@ public class ConsignmentListingServiceImpl implements ConsignmentListingService 
           label + " phải có độ dài từ " + min + " đến " + max + " ký tự.");
     }
     return stripped;
+  }
+
+  /**
+   * UC47, UC48, BR-52: ghi thêm phiên bản mới (append-only) vào {@code
+   * consignment_price_agreements} mỗi khi Lab và Người bán đạt thỏa thuận giá bán.
+   */
+  private void appendPriceAgreement(
+      ConsignmentItem item, PriceOffer acceptedOffer, Long labAccountId, Instant agreedAt) {
+    if (priceAgreementRepository == null) {
+      return;
+    }
+    short nextVersion =
+        priceAgreementRepository
+            .findTopByConsignmentItemIdOrderByVersionNumberDesc(item.getId())
+            .map(latest -> (short) (latest.getVersionNumber() + 1))
+            .orElse((short) 1);
+    ConsignmentPriceAgreement agreement = new ConsignmentPriceAgreement();
+    agreement.setConsignmentItemId(item.getId());
+    agreement.setPriceOfferId(acceptedOffer.getId());
+    agreement.setReferenceSnapshotId(acceptedOffer.getReferenceSnapshotId());
+    agreement.setVersionNumber(nextVersion);
+    agreement.setAgreedPriceVnd(acceptedOffer.getPriceVnd());
+    agreement.setAgreedByLabAccountId(labAccountId);
+    agreement.setAgreedBySellerAccountId(item.getBooking().getSellerAccountId());
+    agreement.setAgreedAt(agreedAt);
+    priceAgreementRepository.save(agreement);
+  }
+
+  private OfferEvaluationResponse applyReferenceSnapshotToOffer(
+      PriceOffer offer,
+      Long consignmentItemId,
+      Long referenceSnapshotId,
+      String rawExceptionReason) {
+    if (referenceSnapshotId == null || referencePriceEngineService == null) {
+      return null;
+    }
+    ReferencePriceSnapshotResponse snapshot =
+        referencePriceEngineService.getSnapshot(referenceSnapshotId);
+    if (!Objects.equals(snapshot.consignmentItemId(), consignmentItemId)) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR,
+          "Bản chụp giá tham khảo #"
+              + referenceSnapshotId
+              + " không thuộc thiết bị ký gửi #"
+              + consignmentItemId
+              + ".");
+    }
+    OfferEvaluationResponse evaluation =
+        referencePriceEngineService.evaluateOfferAgainstSnapshot(
+            referenceSnapshotId, offer.getPriceVnd());
+    String trimmedReason =
+        rawExceptionReason == null || rawExceptionReason.isBlank()
+            ? null
+            : rawExceptionReason.strip();
+    offer.setReferenceSnapshotId(referenceSnapshotId);
+    offer.setExceptionReason(trimmedReason);
+    offer.setEvaluatedRuleTags(evaluation.ruleTags());
+    return evaluation;
+  }
+
+  private void queuePr02ReviewIfTriggered(
+      PriceOffer savedOffer, OfferEvaluationResponse evaluation) {
+    if (evaluation == null || priceExceptionReviewRepository == null) {
+      return;
+    }
+    String pr02 = PricingRuleCode.PR_02.getCode();
+    if (evaluation.ruleTags() == null || !evaluation.ruleTags().contains(pr02)) {
+      return;
+    }
+    PriceExceptionReview review = new PriceExceptionReview();
+    review.setReferenceSnapshotId(savedOffer.getReferenceSnapshotId());
+    review.setPriceOfferId(savedOffer.getId());
+    review.setTriggerRuleCode(pr02);
+    review.setStatus(PriceExceptionReviewStatus.PENDING);
+    review.setLabJustification(savedOffer.getExceptionReason());
+    priceExceptionReviewRepository.save(review);
+  }
+
+  private static void putReferenceAuditFields(Map<String, Object> target, PriceOffer offer) {
+    if (offer.getReferenceSnapshotId() != null) {
+      target.put("referenceSnapshotId", offer.getReferenceSnapshotId());
+    }
+    if (offer.getEvaluatedRuleTags() != null) {
+      target.put("evaluatedRuleTags", offer.getEvaluatedRuleTags());
+    }
+    if (offer.getExceptionReason() != null) {
+      target.put("exceptionReason", offer.getExceptionReason());
+    }
   }
 
   private int intParam(SystemParameterKey key, int fallback) {

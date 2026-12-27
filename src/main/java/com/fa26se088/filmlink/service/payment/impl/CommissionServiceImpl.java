@@ -272,6 +272,18 @@ public class CommissionServiceImpl implements CommissionService {
   @Transactional
   public void waiveSaleCommissionForReturn(
       Long consignmentSaleId, Long complaintId, String reason) {
+    waiveSaleCommissionForReturn(consignmentSaleId, null, complaintId, reason);
+  }
+
+  /**
+   * UC66, BR-56: miễn hoa hồng giao dịch ký gửi khi trả hàng được chấp nhận. Đối với hoa hồng đã
+   * {@code SETTLED} hoặc {@code BILLED}, tạo dòng {@code ADJUSTMENT} âm gắn {@code
+   * consignment_return_request_id} (và {@code complaint_id} nếu có) với kiểm tra idempotency.
+   */
+  @Override
+  @Transactional
+  public void waiveSaleCommissionForReturn(
+      Long consignmentSaleId, Long returnRequestId, Long complaintId, String reason) {
     if (consignmentSaleId == null) {
       return;
     }
@@ -303,37 +315,55 @@ public class CommissionServiceImpl implements CommissionService {
       return;
     }
 
-    if (complaintId != null
-        && !commissionRepository.existsByComplaintIdAndKind(
-            complaintId, CommissionKind.ADJUSTMENT)) {
-      Commission adjustment = new Commission();
-      adjustment.setKind(CommissionKind.ADJUSTMENT);
-      adjustment.setFilmLabId(existing.getFilmLabId());
-      adjustment.setConsignmentSaleId(existing.getConsignmentSaleId());
-      adjustment.setComplaintId(complaintId);
-      adjustment.setBaseAmountVnd(existing.getBaseAmountVnd());
-      adjustment.setRatePercent(existing.getRatePercent());
-      adjustment.setAmountVnd(-existing.getAmountVnd());
-      adjustment.setCollectionMode(CommissionCollectionMode.DEBT);
-      adjustment.setStatus(CommissionStatus.OPEN);
-      adjustment.setEligibleAt(clock.instant());
-      Commission saved = commissionRepository.saveAndFlush(adjustment);
-
-      auditLogService.recordSuccess(
-          new AuditEntry(
-              AuditAction.COMMISSION_RECORDED,
-              AuditTargetType.COMMISSION,
-              saved.getId(),
-              "Tạo dòng điều chỉnh hoa hồng âm cho giao dịch ký gửi #"
-                  + consignmentSaleId
-                  + " theo khiếu nại #"
-                  + complaintId,
-              null,
-              Map.of(
-                  "kind", CommissionKind.ADJUSTMENT.name(),
-                  "amountVnd", saved.getAmountVnd(),
-                  "complaintId", complaintId)));
+    if (returnRequestId == null && complaintId == null) {
+      return;
     }
+    if (returnRequestId != null
+        && commissionRepository.existsByConsignmentReturnRequestIdAndKind(
+            returnRequestId, CommissionKind.ADJUSTMENT)) {
+      return;
+    }
+    if (complaintId != null
+        && commissionRepository.existsByComplaintIdAndKind(
+            complaintId, CommissionKind.ADJUSTMENT)) {
+      return;
+    }
+
+    Commission adjustment = new Commission();
+    adjustment.setKind(CommissionKind.ADJUSTMENT);
+    adjustment.setFilmLabId(existing.getFilmLabId());
+    adjustment.setConsignmentSaleId(existing.getConsignmentSaleId());
+    adjustment.setConsignmentReturnRequestId(returnRequestId);
+    adjustment.setComplaintId(complaintId);
+    adjustment.setBaseAmountVnd(existing.getBaseAmountVnd());
+    adjustment.setRatePercent(existing.getRatePercent());
+    adjustment.setAmountVnd(-existing.getAmountVnd());
+    adjustment.setCollectionMode(CommissionCollectionMode.DEBT);
+    adjustment.setStatus(CommissionStatus.OPEN);
+    adjustment.setEligibleAt(clock.instant());
+    adjustment.setWaiverReason(safeReason);
+    Commission saved = commissionRepository.saveAndFlush(adjustment);
+
+    Map<String, Object> after = new java.util.LinkedHashMap<>();
+    after.put("kind", CommissionKind.ADJUSTMENT.name());
+    after.put("amountVnd", saved.getAmountVnd());
+    if (returnRequestId != null) {
+      after.put("consignmentReturnRequestId", returnRequestId);
+    }
+    if (complaintId != null) {
+      after.put("complaintId", complaintId);
+    }
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.COMMISSION_RECORDED,
+            AuditTargetType.COMMISSION,
+            saved.getId(),
+            "Tạo dòng điều chỉnh hoa hồng âm cho giao dịch ký gửi #"
+                + consignmentSaleId
+                + " do trả hàng (BR-56)",
+            null,
+            after));
   }
 
   private long rescanWindowDays() {

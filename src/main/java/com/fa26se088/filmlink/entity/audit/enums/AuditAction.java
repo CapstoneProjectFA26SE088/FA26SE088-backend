@@ -304,6 +304,10 @@ public enum AuditAction {
   CONSIGNMENT_RETURN_ESCALATED,
   CONSIGNMENT_RETURN_COMPLETED,
   CONSIGNMENT_UNCOLLECTED_ADMIN_ALERTED,
+  /** Reference Price Engine: Admin nhập hàng loạt quan sát giá thị trường bên ngoài. */
+  MARKET_OBSERVATIONS_IMPORTED,
+  /** Reference Price Engine: Admin cập nhật trạng thái eligibility của quan sát giá thị trường. */
+  MARKET_OBSERVATION_ELIGIBILITY_UPDATED,
 
   // --- community ---
   /** UC37: Photographer đánh giá lab; after ghi đơn, lab, số sao, số ảnh (không ghi nội dung). */

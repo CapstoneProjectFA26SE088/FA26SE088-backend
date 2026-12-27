@@ -20,6 +20,7 @@ import com.fa26se088.filmlink.entity.marketplace.ConsignmentHandoverPhoto;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentItem;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentLabSettings;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentListing;
+import com.fa26se088.filmlink.entity.marketplace.ConsignmentPriceAgreement;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentSale;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentClosingReason;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentHandoverMethod;
@@ -40,6 +41,7 @@ import com.fa26se088.filmlink.repository.marketplace.ConsignmentHandoverReposito
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentItemRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentLabSettingsRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentListingRepository;
+import com.fa26se088.filmlink.repository.marketplace.ConsignmentPriceAgreementRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentReturnRequestRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentSaleRepository;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
@@ -98,6 +100,7 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
 
   private final ConsignmentListingRepository listingRepository;
   private final ConsignmentItemRepository itemRepository;
+  private final ConsignmentPriceAgreementRepository priceAgreementRepository;
   private final ConsignmentLabSettingsRepository settingsRepository;
   private final ConsignmentSaleRepository saleRepository;
   private final ConsignmentReturnRequestRepository returnRequestRepository;
@@ -121,6 +124,7 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
   public ConsignmentSaleServiceImpl(
       ConsignmentListingRepository listingRepository,
       ConsignmentItemRepository itemRepository,
+      ConsignmentPriceAgreementRepository priceAgreementRepository,
       ConsignmentLabSettingsRepository settingsRepository,
       ConsignmentSaleRepository saleRepository,
       ConsignmentReturnRequestRepository returnRequestRepository,
@@ -141,6 +145,7 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
       PlatformTransactionManager transactionManager) {
     this.listingRepository = listingRepository;
     this.itemRepository = itemRepository;
+    this.priceAgreementRepository = priceAgreementRepository;
     this.settingsRepository = settingsRepository;
     this.saleRepository = saleRepository;
     this.returnRequestRepository = returnRequestRepository;
@@ -257,6 +262,7 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
       ConsignmentItemRepository itemRepository,
       ConsignmentLabSettingsRepository settingsRepository,
       ConsignmentSaleRepository saleRepository,
+      ConsignmentReturnRequestRepository returnRequestRepository,
       ConsignmentHandoverRepository handoverRepository,
       ConsignmentHandoverPhotoRepository handoverPhotoRepository,
       ConsignmentMapper consignmentMapper,
@@ -273,6 +279,47 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
     this(
         listingRepository,
         itemRepository,
+        null,
+        settingsRepository,
+        saleRepository,
+        returnRequestRepository,
+        handoverRepository,
+        handoverPhotoRepository,
+        consignmentMapper,
+        paymentService,
+        commissionService,
+        payoutService,
+        filmLabService,
+        labAccessService,
+        systemParameterService,
+        storageClient,
+        auditLogService,
+        eventPublisher,
+        clock);
+  }
+
+  public ConsignmentSaleServiceImpl(
+      ConsignmentListingRepository listingRepository,
+      ConsignmentItemRepository itemRepository,
+      ConsignmentLabSettingsRepository settingsRepository,
+      ConsignmentSaleRepository saleRepository,
+      ConsignmentHandoverRepository handoverRepository,
+      ConsignmentHandoverPhotoRepository handoverPhotoRepository,
+      ConsignmentMapper consignmentMapper,
+      PaymentService paymentService,
+      CommissionService commissionService,
+      PayoutService payoutService,
+      FilmLabService filmLabService,
+      LabAccessService labAccessService,
+      SystemParameterService systemParameterService,
+      StorageClient storageClient,
+      AuditLogService auditLogService,
+      ApplicationEventPublisher eventPublisher,
+      Clock clock) {
+    this(
+        listingRepository,
+        itemRepository,
+        null,
         settingsRepository,
         saleRepository,
         null,
@@ -381,6 +428,11 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
 
     BigDecimal feeRate = resolveConsignmentFeeRate(listing.getFilmLabId());
     BigDecimal commRate = resolveCommissionRate();
+    if (feeRate.add(commRate).compareTo(BigDecimal.valueOf(100)) >= 0) {
+      throw new BusinessException(
+          ErrorCode.BUSINESS_RULE_VIOLATION,
+          "Tổng tỷ lệ phí ký gửi và hoa hồng nền tảng phải nhỏ hơn 100% (BR-54, BR-55).");
+    }
     long itemPrice = listing.getPriceVnd();
     long feeVnd = percentOf(itemPrice, feeRate);
     long commVnd = percentOf(itemPrice, commRate);
@@ -1024,8 +1076,10 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
             : "Thiết bị bị mất hoặc hư hỏng trong quá trình lưu giữ tại Lab (BR-50).";
 
     ConsignmentItemStatus beforeStatus = item.getStatus();
+    Long compensationAnchor = resolveCompensationAnchor(item);
     item.setStatus(ConsignmentItemStatus.LOST_OR_DAMAGED);
     item.setClosingReason(ConsignmentClosingReason.LOST_OR_DAMAGED_AT_LAB);
+    item.setCompensationAmountVnd(compensationAnchor);
     ConsignmentItem savedItem = itemRepository.save(item);
 
     Optional<ConsignmentListing> optListing =
@@ -1066,6 +1120,12 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
       }
     }
 
+    Map<String, Object> auditAfter = new java.util.LinkedHashMap<>();
+    auditAfter.put("itemStatus", savedItem.getStatus().name());
+    auditAfter.put("closingReason", savedItem.getClosingReason().name());
+    if (savedItem.getCompensationAmountVnd() != null) {
+      auditAfter.put("compensationAmountVnd", savedItem.getCompensationAmountVnd());
+    }
     auditLogService.recordSuccess(
         new AuditEntry(
             AuditAction.CONSIGNMENT_ITEM_LOST_OR_DAMAGED,
@@ -1073,9 +1133,7 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
             savedItem.getId(),
             reasonText,
             Map.of("itemStatus", beforeStatus.name()),
-            Map.of(
-                "itemStatus", savedItem.getStatus().name(),
-                "closingReason", savedItem.getClosingReason().name())));
+            auditAfter));
 
     eventPublisher.publishEvent(
         new NotificationEvent(
@@ -1086,6 +1144,22 @@ public class ConsignmentSaleServiceImpl implements ConsignmentSaleService {
             null));
 
     return consignmentMapper.toItemResponse(savedItem);
+  }
+
+  /**
+   * BR-50: xác định mức bồi thường gắn chặt với {@code agreed_price_vnd} (ưu tiên phiên bản mới
+   * nhất trong {@code consignment_price_agreements}, fallback về {@code
+   * consignment_items.agreed_price_vnd} cho dữ liệu cũ; trả về {@code null} nếu thiết bị hư hỏng
+   * trước khi chốt giá).
+   */
+  private Long resolveCompensationAnchor(ConsignmentItem item) {
+    if (priceAgreementRepository != null && item.getId() != null) {
+      return priceAgreementRepository
+          .findTopByConsignmentItemIdOrderByVersionNumberDesc(item.getId())
+          .map(ConsignmentPriceAgreement::getAgreedPriceVnd)
+          .orElse(item.getAgreedPriceVnd());
+    }
+    return item.getAgreedPriceVnd();
   }
 
   private PaymentLink createSaleLink(

@@ -62,7 +62,13 @@ public class ConsignmentMapper {
         item.getAgreedPriceVnd(),
         item.getPriceAgreedAt(),
         item.getCollectionDueAt(),
-        item.getCreatedAt());
+        item.getCreatedAt(),
+        item.getCompensationAmountVnd(),
+        item.getBrand(),
+        item.getModelName(),
+        item.getVariant(),
+        item.getLensMount(),
+        item.isComboBundle());
   }
 
   /** Ánh xạ lịch hẹn kèm thiết bị ký gửi. */
@@ -136,6 +142,8 @@ public class ConsignmentMapper {
 
   /** Ánh xạ đề xuất giá bán ký gửi. */
   public PriceOfferResponse toPriceOfferResponse(PriceOffer offer, ConsignmentItem item) {
+    List<String> evaluatedTags =
+        offer.getEvaluatedRuleTags() == null ? null : List.copyOf(offer.getEvaluatedRuleTags());
     return new PriceOfferResponse(
         offer.getId(),
         offer.getConsignmentItemId(),
@@ -150,7 +158,10 @@ public class ConsignmentMapper {
         offer.getStatus(),
         offer.getResponseDueAt(),
         offer.getRespondedAt(),
-        offer.getCreatedAt());
+        offer.getCreatedAt(),
+        offer.getReferenceSnapshotId(),
+        offer.getExceptionReason(),
+        evaluatedTags);
   }
 
   /** Ánh xạ bản tóm tắt tin đăng công khai. */

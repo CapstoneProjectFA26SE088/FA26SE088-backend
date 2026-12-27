@@ -433,7 +433,8 @@ public class ConsignmentReturnServiceImpl implements ConsignmentReturnService {
     saleRepository.saveAndFlush(sale);
 
     paymentService.createSaleRefund(sale.getId(), refundAmountVnd, reason);
-    commissionService.waiveSaleCommissionForReturn(sale.getId(), complaintId, reason);
+    commissionService.waiveSaleCommissionForReturn(
+        sale.getId(), entity.getId(), complaintId, reason);
     List<Long> alreadyPaidPayoutIds = payoutService.cancelUnpaidPayoutsForReturnedSale(sale.getId());
 
     Map<String, Object> after = new java.util.LinkedHashMap<>();
