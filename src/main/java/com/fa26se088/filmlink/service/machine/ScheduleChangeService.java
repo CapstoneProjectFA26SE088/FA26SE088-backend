@@ -21,6 +21,17 @@ public interface ScheduleChangeService {
   void answer(Long scheduleChangeId, Long serviceOrderId, String choice, String note);
 
   /**
+   * BR-62, UH-53: các lượt đổi lịch cần khách trả lời đã quá {@code response_due_at} mà chưa có
+   * lựa chọn thì ghi {@code WAIT}, ghi audit {@code SCHEDULE_CHANGE_AUTO_ACCEPTED}, báo khách và
+   * lab. Idempotent: lượt đã có lựa chọn không bị ghi lại.
+   *
+   * @return số lượt đổi lịch vừa được tự chấp nhận
+   */
+  default int autoAcceptOverdue() {
+    return 0;
+  }
+
+  /**
    * Lấy toàn bộ lịch sử thay đổi lịch hẹn trả của một đơn hàng (mới nhất trước) (TC022, TC023).
    *
    * @param serviceOrderId ID đơn hàng dịch vụ

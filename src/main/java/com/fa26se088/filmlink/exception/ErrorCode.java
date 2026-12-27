@@ -108,6 +108,11 @@ public enum ErrorCode {
   MACHINE_INCIDENT_NOT_FOUND(HttpStatus.NOT_FOUND, null),
   /** UC70: sự cố của máy đã được giải quyết trước đó. */
   MACHINE_INCIDENT_ALREADY_RESOLVED(HttpStatus.CONFLICT, null),
+  /**
+   * UH-53: lượt đổi lịch đã được hệ thống tự chấp nhận (WAIT) và lab đã bắt đầu tráng, khách không
+   * còn đổi sang Huỷ được; hướng khách mở khiếu nại.
+   */
+  SCHEDULE_CHANGE_RESPONSE_CLOSED(HttpStatus.CONFLICT, null),
 
   // --- order ---
   /** UC20, BR-34, BR-57: lab chưa bật nhận đơn hoặc chưa đủ điều kiện nhận đơn. */

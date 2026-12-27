@@ -106,6 +106,12 @@ public enum AuditAction {
   /** UC72: Photographer phản hồi thông báo dời ngày hẹn trả do sự cố máy. */
   SCHEDULE_CHANGE_ANSWERED,
 
+  /**
+   * UC72, BR-62, UH-53: quá {@code response_due_at} mà khách chưa trả lời, hệ thống tự ghi {@code
+   * WAIT}. Actor System; after ghi {@code autoAccepted = true}.
+   */
+  SCHEDULE_CHANGE_AUTO_ACCEPTED,
+
   // --- order ---
   /** UC20: Photographer tạo Service Order; after ghi mã đơn, lab, trạng thái, tổng tạm tính. */
   ORDER_CREATED,

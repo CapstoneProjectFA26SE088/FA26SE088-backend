@@ -233,11 +233,13 @@ public class ServiceOrderController {
   @PostMapping("/{id}/schedule-changes/{changeId}/answer")
   @ResponseStatus(HttpStatus.NO_CONTENT)
   @Operation(
-      summary = "Trả lời thay đổi lịch do sự cố máy (UC72); giai đoạn này chỉ WAIT",
+      summary = "Trả lời thay đổi lịch do sự cố máy (UC72): WAIT hoặc CANCEL",
       description =
-          "Đơn không thuộc Photographer → 404 ORDER_NOT_FOUND; CANCEL / TRANSFER → 422"
-              + " ORDER_OPTION_NOT_SUPPORTED. Kiểm changeId thuộc đơn và còn chờ trả lời do domain"
-              + " machine.")
+          "Đơn không thuộc Photographer → 404 ORDER_NOT_FOUND; TRANSFER → 422"
+              + " ORDER_OPTION_NOT_SUPPORTED; CANCEL huỷ đơn, hoàn 100%. Đã trả lời → 409"
+              + " ORDER_STATUS_CONFLICT. UH-53: quá hạn trả lời thì hệ thống tự ghi WAIT; sau đó"
+              + " CANCEL vẫn được cho tới khi lab bắt đầu tráng, đã tráng → 409"
+              + " SCHEDULE_CHANGE_RESPONSE_CLOSED (gợi ý mở khiếu nại).")
   public void answerScheduleChange(
       @AuthenticationPrincipal AuthenticatedAccount account,
       @PathVariable Long id,
