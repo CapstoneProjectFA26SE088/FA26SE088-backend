@@ -45,9 +45,9 @@ class OrderDeadlineReader {
   /**
    * {@code AT_RISK}: đơn {@code o} đang xử lý, chưa quá hạn, và (a) còn không quá {@link
    * #AT_RISK_WINDOW} mà công đoạn mới nhất vẫn trước {@code SCANNING}, hoặc (b) có phân bổ máy sau
-   * ngày hẹn.
+   * ngày hẹn. Dùng chung cho lịch công suất của lab; tham số lấy từ {@link #deadlineParams}.
    */
-  private static final String AT_RISK =
+  static final String AT_RISK =
       """
       (o.status = 'IN_PROCESSING'
         AND o.promised_return_at >= :now
@@ -100,11 +100,15 @@ class OrderDeadlineReader {
     return jdbcTemplate.queryForList(ACTIVE_ADMINS, new MapSqlParameterSource(), Long.class);
   }
 
+  static MapSqlParameterSource deadlineParams(Instant now) {
+    return new MapSqlParameterSource("now", Timestamp.from(now))
+        .addValue("atRiskUntil", Timestamp.from(now.plus(AT_RISK_WINDOW)));
+  }
+
   private List<DeadlineOrder> find(String condition, Instant now) {
     return jdbcTemplate.query(
         LATE_ORDERS + condition + ORDER_BY,
-        new MapSqlParameterSource("now", Timestamp.from(now))
-            .addValue("atRiskUntil", Timestamp.from(now.plus(AT_RISK_WINDOW))),
+        deadlineParams(now),
         (rs, row) ->
             new DeadlineOrder(
                 rs.getLong("id"),
