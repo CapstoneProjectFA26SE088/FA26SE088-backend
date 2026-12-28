@@ -5,6 +5,8 @@ import com.fa26se088.filmlink.dto.account.response.AccountNotificationPreference
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.service.account.UserAccountService;
 import com.fa26se088.filmlink.service.notification.NotificationService;
+import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
+import com.fa26se088.filmlink.service.notification.event.UnreadMerge;
 import com.fa26se088.filmlink.dto.notification.response.NotificationResponse;
 import com.fa26se088.filmlink.entity.notification.Notification;
 import com.fa26se088.filmlink.exception.BusinessException;
@@ -24,7 +26,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 /**
- * Hiện thực {@link NotificationService} cho UC04 theo giả định G1 (chỉ gửi qua EmailClient).
+ * Hiện thực {@link NotificationService} cho UC04: lưu thông báo trong app và gửi email.
  *
  * <p>Quy tắc và ranh giới kiến trúc:
  * <ul>
@@ -32,10 +34,9 @@ import org.springframework.stereotype.Service;
  *       thông qua {@link UserAccountService#getNotificationPreference(Long)}.
  *   <li><b>R9:</b> Gửi email thông qua abstraction {@link EmailClient} (ở môi trường local dùng
  *       {@code LoggingEmailClient} ghi log, môi trường production dùng SMTP).
- *   <li><b>User Preference:</b> Tôn trọng cờ {@code is_email_notification_enabled}. Nếu người dùng
- *       chủ động tắt nhận email thông báo, hệ thống sẽ bỏ qua việc gửi email.
- *   <li><b>Giả định G1:</b> In-app notification và push notification chưa được lưu trữ DB ở giai
- *       đoạn này mà sẽ được bổ sung ở cụm 5.
+ *   <li><b>User Preference:</b> Tôn trọng {@code is_in_app_notification_enabled} và {@code
+ *       is_email_notification_enabled}: người dùng tắt kênh nào thì bỏ qua kênh đó, trừ email cảnh
+ *       báo bảo mật luôn gửi.
  * </ul>
  */
 @Slf4j
@@ -53,11 +54,13 @@ public class NotificationServiceImpl implements NotificationService {
   private static final int MAX_CONTENT_LENGTH = 500;
 
   /**
-   * UC04: Gửi thông báo đến người dùng qua email.
+   * UC04: Gửi thông báo đến người dùng trong app và qua email.
    *
    * <ul>
    *   <li>Lấy thông tin tài khoản và cấu hình thông báo từ {@link UserAccountService}.
-   *   <li>Nếu tài khoản không tồn tại hoặc không còn hoạt động: ghi log cảnh báo và bỏ qua.
+   *   <li>Nếu tài khoản không tồn tại: ghi log cảnh báo và bỏ qua.
+   *   <li>Lưu thông báo trong app, trừ khi người dùng đã tắt {@code is_in_app_notification_enabled}.
+   *   <li>Tài khoản không còn hoạt động thì không gửi email.
    *   <li>Kiểm tra cờ {@code is_email_notification_enabled}: nếu tắt ({@code false}), ghi log và
    *       không gửi email.
    *   <li>Định dạng nội dung email (tiêu đề, lời chào, nội dung thông báo, liên kết hành động và
@@ -88,7 +91,9 @@ public class NotificationServiceImpl implements NotificationService {
 
     AccountNotificationPreferenceResponse preference = preferenceOpt.get();
 
-    saveInApp(accountId, type, title, body, link);
+    if (preference.inAppNotificationEnabled()) {
+      saveInApp(accountId, type, title, body, link, null);
+    }
 
     // Kiểm tra trạng thái hoạt động của tài khoản
     if (!preference.active()) {
@@ -127,6 +132,38 @@ public class NotificationServiceImpl implements NotificationService {
           accountId,
           ex);
     }
+  }
+
+  @Override
+  @Transactional
+  public void notifyInApp(NotificationEvent event) {
+    boolean enabled =
+        userAccountService
+            .getNotificationPreference(event.accountId())
+            .filter(AccountNotificationPreferenceResponse::inAppNotificationEnabled)
+            .isPresent();
+    if (!enabled || mergedIntoUnread(event)) {
+      return;
+    }
+    saveInApp(
+        event.accountId(),
+        event.type(),
+        event.title(),
+        event.body(),
+        event.link(),
+        event.unreadMerge());
+  }
+
+  private boolean mergedIntoUnread(NotificationEvent event) {
+    UnreadMerge merge = event.unreadMerge();
+    return merge != null
+        && notificationRepository.updateUnreadContent(
+                event.accountId(),
+                merge.targetType(),
+                merge.targetId(),
+                fit(merge.body(), MAX_CONTENT_LENGTH),
+                clock.instant())
+            > 0;
   }
 
   @Override
@@ -174,14 +211,27 @@ public class NotificationServiceImpl implements NotificationService {
   }
 
   private void saveInApp(
-      Long accountId, NotificationType type, String title, String body, String link) {
+      Long accountId,
+      NotificationType type,
+      String title,
+      String body,
+      String link,
+      UnreadMerge merge) {
     Notification notification = new Notification();
     notification.setUserAccountId(accountId);
     notification.setNotificationType(type);
-    notification.setTitle(truncate(title == null ? "" : title.strip(), MAX_TITLE_LENGTH));
-    notification.setContent(truncate(body == null ? "" : body.strip(), MAX_CONTENT_LENGTH));
+    notification.setTitle(fit(title, MAX_TITLE_LENGTH));
+    notification.setContent(fit(body, MAX_CONTENT_LENGTH));
     notification.setLinkPath(link == null || link.isBlank() ? null : truncate(link.strip(), 500));
+    if (merge != null) {
+      notification.setTargetType(merge.targetType());
+      notification.setTargetId(merge.targetId());
+    }
     notificationRepository.saveAndFlush(notification);
+  }
+
+  private static String fit(String value, int max) {
+    return truncate(value == null ? "" : value.strip(), max);
   }
 
   private static String truncate(String value, int max) {

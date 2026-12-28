@@ -20,6 +20,7 @@ import com.fa26se088.filmlink.entity.community.PhotoFeedPost;
 import com.fa26se088.filmlink.entity.community.PhotoFeedPostImage;
 import com.fa26se088.filmlink.entity.community.enums.ContentStatus;
 import com.fa26se088.filmlink.entity.masterdata.enums.CatalogStatus;
+import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.exception.BusinessException;
 import com.fa26se088.filmlink.exception.ErrorCode;
 import com.fa26se088.filmlink.mapper.community.PhotoFeedMapper;
@@ -35,6 +36,9 @@ import com.fa26se088.filmlink.service.community.impl.CommunityProfileReader.LabP
 import com.fa26se088.filmlink.service.lab.FilmLabService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.masterdata.MasterdataService;
+import com.fa26se088.filmlink.service.notification.event.NotificationChannel;
+import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
+import com.fa26se088.filmlink.service.notification.event.UnreadMerge;
 import com.fa26se088.filmlink.utils.PageableUtils;
 import java.util.HashMap;
 import java.util.List;
@@ -43,6 +47,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -58,6 +63,9 @@ public class PhotoFeedServiceImpl implements PhotoFeedService {
 
   private static final String IMAGES = "images";
 
+  /** Nhóm gộp thông báo lượt thích, theo từng bài. */
+  private static final String LIKE_NOTIFICATION = "PHOTO_FEED_POST_LIKE";
+
   private final PhotoFeedPostRepository postRepository;
   private final PhotoFeedPostImageRepository imageRepository;
   private final CommentRepository commentRepository;
@@ -69,6 +77,7 @@ public class PhotoFeedServiceImpl implements PhotoFeedService {
   private final FilmLabService filmLabService;
   private final MasterdataService masterdataService;
   private final AuditLogService auditLogService;
+  private final ApplicationEventPublisher eventPublisher;
 
   @Override
   @Transactional
@@ -152,7 +161,7 @@ public class PhotoFeedServiceImpl implements PhotoFeedService {
   @Transactional(readOnly = true)
   public FeedPostResponse getPost(Long viewerId, Long postId) {
     return postRepository
-        .findByIdAndStatus(postId, ContentStatus.VISIBLE)
+        .findVisibleById(postId)
         .map(post -> toResponse(post, viewerId))
         .orElseThrow(PhotoFeedServiceImpl::postNotFound);
   }
@@ -174,12 +183,42 @@ public class PhotoFeedServiceImpl implements PhotoFeedService {
         viewerId);
   }
 
+  /** Khoá dòng bài để hai lượt thích cùng lúc đếm đúng và gộp vào cùng một thông báo. */
   @Override
   @Transactional
   public FeedLikeResponse like(Long accountId, Long postId) {
-    requireVisible(postRepository.findById(postId).orElseThrow(PhotoFeedServiceImpl::postNotFound));
-    postRepository.addLike(postId, accountId);
-    return new FeedLikeResponse(likeCount(postId), true);
+    PhotoFeedPost post =
+        postRepository.findByIdForUpdate(postId).orElseThrow(PhotoFeedServiceImpl::postNotFound);
+    requireVisible(post);
+    boolean added = postRepository.addLike(postId, accountId) > 0;
+    long likeCount = likeCount(postId);
+    if (added && !accountId.equals(post.getAuthorAccountId())) {
+      notifyLiked(post.getAuthorAccountId(), postId, accountId, likeCount);
+    }
+    return new FeedLikeResponse(likeCount, true);
+  }
+
+  /**
+   * UC04: báo chủ bài có lượt thích mới, chỉ trong app. Còn thông báo lượt thích chưa đọc của bài
+   * này thì gộp thành "A và N người khác", N không tính lượt chủ bài tự thích.
+   */
+  private void notifyLiked(Long postAuthorId, Long postId, Long likerId, long likeCount) {
+    String name = profileReader.findAuthors(Set.of(likerId)).get(likerId).displayName();
+    boolean likedByAuthor =
+        !postRepository.findLikedPostIds(postAuthorId, List.of(postId)).isEmpty();
+    long others = likeCount - (likedByAuthor ? 2 : 1);
+    String body = name + " đã thích bài viết của bạn.";
+    String mergedBody =
+        others > 0 ? name + " và " + others + " người khác đã thích bài viết của bạn." : body;
+    eventPublisher.publishEvent(
+        new NotificationEvent(
+            postAuthorId,
+            NotificationType.COMMUNITY,
+            "Bài viết của bạn có lượt thích mới",
+            body,
+            "/community/posts/" + postId,
+            NotificationChannel.IN_APP_ONLY,
+            new UnreadMerge(LIKE_NOTIFICATION, postId, mergedBody)));
   }
 
   @Override
@@ -237,8 +276,10 @@ public class PhotoFeedServiceImpl implements PhotoFeedService {
         .orElseThrow(PhotoFeedServiceImpl::postNotFound);
   }
 
-  private static void requireVisible(PhotoFeedPost post) {
-    if (post.getStatus() != ContentStatus.VISIBLE) {
+  /** BR-36: tác giả không còn ACTIVE thì bài cũng đang ẩn. */
+  private void requireVisible(PhotoFeedPost post) {
+    if (post.getStatus() != ContentStatus.VISIBLE
+        || !profileReader.isActive(post.getAuthorAccountId())) {
       throw new BusinessException(
           ErrorCode.FEED_POST_NOT_VISIBLE, "Bài viết đã bị ẩn hoặc đã gỡ.");
     }

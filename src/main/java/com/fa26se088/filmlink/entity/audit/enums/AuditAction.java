@@ -324,6 +324,9 @@ public enum AuditAction {
   /** UC39: tác giả gỡ bài Photo Feed; before/after ghi {@code status}. */
   FEED_POST_REMOVED,
 
+  /** UC39: chủ bài gỡ bình luận của người khác; before/after ghi {@code status}. */
+  FEED_COMMENT_REMOVED,
+
   /** UC42: tác giả gỡ bài Expert; before/after ghi {@code status}, {@code kbStatus}. */
   EXPERT_ARTICLE_REMOVED,
 

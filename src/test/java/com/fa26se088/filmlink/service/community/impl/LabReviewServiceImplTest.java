@@ -134,7 +134,11 @@ class LabReviewServiceImplTest {
             Map.of(
                 PHOTOGRAPHER_ID,
                 new AuthorProfile(
-                    PHOTOGRAPHER_ID, "Test Photographer", null, UserAccountRole.PHOTOGRAPHER)));
+                    PHOTOGRAPHER_ID,
+                    "Test Photographer",
+                    null,
+                    UserAccountRole.PHOTOGRAPHER,
+                    true)));
     when(systemParameterService.getInteger(SystemParameterKey.LAB_REVIEW_EDIT_DAYS))
         .thenReturn(7);
     FilmLab lab = new FilmLab();
