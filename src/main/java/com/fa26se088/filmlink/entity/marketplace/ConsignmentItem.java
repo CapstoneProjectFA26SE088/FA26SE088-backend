@@ -63,6 +63,27 @@ public class ConsignmentItem extends BaseEntity {
   @Column(name = "collected_at")
   private Instant collectedAt;
 
+  @Column(name = "compensation_amount_vnd")
+  private Long compensationAmountVnd;
+
+  @Column(name = "brand", length = 60)
+  private String brand;
+
+  @Column(name = "model_name", length = 100)
+  private String modelName;
+
+  @Column(name = "normalized_model", length = 100)
+  private String normalizedModel;
+
+  @Column(name = "variant", length = 60)
+  private String variant;
+
+  @Column(name = "lens_mount", length = 40)
+  private String lensMount;
+
+  @Column(name = "is_combo_bundle", nullable = false)
+  private boolean comboBundle = false;
+
   @Version
   @Column(name = "version", nullable = false)
   private Integer version = 0;

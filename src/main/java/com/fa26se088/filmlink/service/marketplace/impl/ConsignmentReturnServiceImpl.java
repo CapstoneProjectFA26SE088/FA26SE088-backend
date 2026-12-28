@@ -34,6 +34,7 @@ import com.fa26se088.filmlink.service.lab.FilmLabService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentReturnService;
 import com.fa26se088.filmlink.service.marketplace.event.ConsignmentReturnEscalatedEvent;
+import com.fa26se088.filmlink.service.marketplace.event.ConsignmentSaleReturnedEvent;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import com.fa26se088.filmlink.service.payment.CommissionService;
@@ -433,7 +434,8 @@ public class ConsignmentReturnServiceImpl implements ConsignmentReturnService {
     saleRepository.saveAndFlush(sale);
 
     paymentService.createSaleRefund(sale.getId(), refundAmountVnd, reason);
-    commissionService.waiveSaleCommissionForReturn(sale.getId(), complaintId, reason);
+    commissionService.waiveSaleCommissionForReturn(
+        sale.getId(), entity.getId(), complaintId, reason);
     List<Long> alreadyPaidPayoutIds = payoutService.cancelUnpaidPayoutsForReturnedSale(sale.getId());
 
     Map<String, Object> after = new java.util.LinkedHashMap<>();
@@ -457,6 +459,9 @@ public class ConsignmentReturnServiceImpl implements ConsignmentReturnService {
                     + ")",
             Map.of("status", previousStatus.name()),
             after));
+
+    eventPublisher.publishEvent(
+        new ConsignmentSaleReturnedEvent(sale.getId(), entity.getId(), now));
 
     if (!alreadyPaidPayoutIds.isEmpty()) {
       List<Long> adminIds =

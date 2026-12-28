@@ -18,4 +18,10 @@ public record ConsignmentItemResponse(
     Long agreedPriceVnd,
     Instant priceAgreedAt,
     Instant collectionDueAt,
-    Instant createdAt) {}
+    Instant createdAt,
+    Long compensationAmountVnd,
+    String brand,
+    String modelName,
+    String variant,
+    String lensMount,
+    boolean isComboBundle) {}

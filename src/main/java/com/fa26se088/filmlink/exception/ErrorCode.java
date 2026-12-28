@@ -229,6 +229,14 @@ public enum ErrorCode {
   LISTING_VERSION_CONFLICT(HttpStatus.CONFLICT, null),
   /** UC66: đã quá thời hạn 7 ngày kể từ lúc bàn giao để yêu cầu trả hàng ký gửi. */
   CONSIGNMENT_RETURN_WINDOW_EXPIRED(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** Reference Price Engine: không tìm thấy snapshot giá tham khảo. */
+  REFERENCE_PRICE_SNAPSHOT_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** Reference Price Engine: thiết bị chưa có biên bản kiểm định ACCEPTED để định giá (BR-51). */
+  CONDITION_REPORT_REQUIRED_FOR_VALUATION(HttpStatus.UNPROCESSABLE_CONTENT, null),
+  /** Reference Price Engine: không tìm thấy bản ghi quan sát giá thị trường. */
+  MARKET_OBSERVATION_NOT_FOUND(HttpStatus.NOT_FOUND, null),
+  /** Reference Price Engine: không tìm thấy bản ghi rà soát ngoại lệ giá cho Admin. */
+  PRICE_EXCEPTION_REVIEW_NOT_FOUND(HttpStatus.NOT_FOUND, null),
 
   // --- community (UC37, UC38, UC39, UC43, UC44) ---
   /** Đơn chưa có đánh giá, hoặc đánh giá không thuộc người gọi (không lộ là có tồn tại). */

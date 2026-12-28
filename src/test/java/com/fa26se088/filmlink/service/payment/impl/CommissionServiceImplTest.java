@@ -339,4 +339,84 @@ class CommissionServiceImplTest {
     assertEquals(10_000L, saved.getAmountVnd());
     assertNotNull(saved.getEligibleAt());
   }
+
+  @Test
+  @DisplayName("TC-FIN-02 direct Lab return on SETTLED sale creates negative ADJUSTMENT linked to returnRequestId")
+  void tcFin02_waiveSaleCommissionForReturn_settledOnlineSale_createsNegativeAdjustment() {
+    Commission original = new Commission();
+    ReflectionTestUtils.setField(original, "id", 501L);
+    original.setKind(CommissionKind.SALE);
+    original.setFilmLabId(10L);
+    original.setConsignmentSaleId(601L);
+    original.setBaseAmountVnd(3_000_000L);
+    original.setRatePercent(new BigDecimal("5.00"));
+    original.setAmountVnd(150_000L);
+    original.setCollectionMode(CommissionCollectionMode.DEDUCTED);
+    original.setStatus(CommissionStatus.SETTLED);
+
+    when(commissionRepository.findByConsignmentSaleIdAndKind(601L, CommissionKind.SALE))
+        .thenReturn(Optional.of(original));
+    when(commissionRepository.existsByConsignmentReturnRequestIdAndKind(
+            701L, CommissionKind.ADJUSTMENT))
+        .thenReturn(false);
+    when(commissionRepository.saveAndFlush(any(Commission.class)))
+        .thenAnswer(
+            inv -> {
+              Commission c = inv.getArgument(0);
+              ReflectionTestUtils.setField(c, "id", 502L);
+              return c;
+            });
+
+    commissionService.waiveSaleCommissionForReturn(
+        601L, 701L, null, "Lab chấp nhận trả hàng trực tiếp (BR-56)");
+
+    ArgumentCaptor<Commission> captor = ArgumentCaptor.forClass(Commission.class);
+    verify(commissionRepository).saveAndFlush(captor.capture());
+    Commission adjustment = captor.getValue();
+    assertEquals(CommissionKind.ADJUSTMENT, adjustment.getKind());
+    assertEquals(-150_000L, adjustment.getAmountVnd());
+    assertEquals(701L, adjustment.getConsignmentReturnRequestId());
+    assertEquals(null, adjustment.getComplaintId());
+    assertEquals(CommissionCollectionMode.DEBT, adjustment.getCollectionMode());
+    assertEquals(CommissionStatus.OPEN, adjustment.getStatus());
+    // Original SALE row remains untouched
+    assertEquals(150_000L, original.getAmountVnd());
+    assertEquals(CommissionStatus.SETTLED, original.getStatus());
+  }
+
+  @Test
+  @DisplayName("TC-FIN-02 direct Lab return on BILLED sale is created once and idempotent on retry")
+  void tcFin02_waiveSaleCommissionForReturn_billedSaleAndIdempotentRetry() {
+    Commission original = new Commission();
+    ReflectionTestUtils.setField(original, "id", 503L);
+    original.setKind(CommissionKind.SALE);
+    original.setFilmLabId(10L);
+    original.setConsignmentSaleId(602L);
+    original.setBaseAmountVnd(2_000_000L);
+    original.setRatePercent(new BigDecimal("5.00"));
+    original.setAmountVnd(100_000L);
+    original.setCollectionMode(CommissionCollectionMode.DEBT);
+    original.setStatus(CommissionStatus.BILLED);
+
+    when(commissionRepository.findByConsignmentSaleIdAndKind(602L, CommissionKind.SALE))
+        .thenReturn(Optional.of(original));
+    when(commissionRepository.existsByConsignmentReturnRequestIdAndKind(
+            702L, CommissionKind.ADJUSTMENT))
+        .thenReturn(false)
+        .thenReturn(true);
+    when(commissionRepository.saveAndFlush(any(Commission.class)))
+        .thenAnswer(
+            inv -> {
+              Commission c = inv.getArgument(0);
+              ReflectionTestUtils.setField(c, "id", 504L);
+              return c;
+            });
+
+    commissionService.waiveSaleCommissionForReturn(602L, 702L, null, "Trả hàng đã chốt kỳ");
+    commissionService.waiveSaleCommissionForReturn(602L, 702L, null, "Trả hàng gọi lại lần 2");
+
+    verify(commissionRepository, times(1)).saveAndFlush(any(Commission.class));
+    assertEquals(100_000L, original.getAmountVnd());
+    assertEquals(CommissionStatus.BILLED, original.getStatus());
+  }
 }

@@ -89,6 +89,9 @@ class PhotographerTransactionIntegrationTest {
       jdbcTemplate.update(
           "DELETE FROM payments WHERE consignment_sale_id IN (SELECT id FROM consignment_sales WHERE film_lab_id = ?)",
           id);
+      jdbcTemplate.update(
+          "DELETE FROM market_price_observations WHERE consignment_sale_id IN (SELECT id FROM consignment_sales WHERE film_lab_id = ?)",
+          id);
       jdbcTemplate.update("DELETE FROM consignment_sales WHERE film_lab_id = ?", id);
       jdbcTemplate.update("DELETE FROM consignment_listings WHERE film_lab_id = ?", id);
       jdbcTemplate.update(

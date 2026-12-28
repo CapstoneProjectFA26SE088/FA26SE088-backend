@@ -268,6 +268,49 @@ class SystemParameterAdminServiceImplTest {
     assertThat(entity.getValue()).isEqualTo("2");
   }
 
+  @Test
+  @DisplayName("TC-FIN-01 updateParameter enforces CONSIGNMENT_COMMISSION_RATE in [0, 50) and CONSIGNMENT_FEE_RATE in [0, 50]")
+  void tcFin01_updateParameter_consignmentRatesRespectCeilings() {
+    SystemParameter commParam =
+        createParam(
+            SystemParameterKey.CONSIGNMENT_COMMISSION_RATE, "5.00", ParameterValueType.PERCENT, 0);
+    when(systemParameterRepository.findByKey(SystemParameterKey.CONSIGNMENT_COMMISSION_RATE))
+        .thenReturn(Optional.of(commParam));
+
+    assertThatThrownBy(
+            () ->
+                adminService.updateParameter(
+                    SystemParameterKey.CONSIGNMENT_COMMISSION_RATE,
+                    new UpdateSystemParameterRequest("50.00", 0),
+                    99L))
+        .isInstanceOf(BusinessException.class)
+        .hasFieldOrPropertyWithValue("errorCode", ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE);
+
+    adminService.updateParameter(
+        SystemParameterKey.CONSIGNMENT_COMMISSION_RATE,
+        new UpdateSystemParameterRequest("49.99", 0),
+        99L);
+    assertThat(commParam.getValue()).isEqualTo("49.99");
+
+    SystemParameter feeParam =
+        createParam(SystemParameterKey.CONSIGNMENT_FEE_RATE, "10.00", ParameterValueType.PERCENT, 0);
+    when(systemParameterRepository.findByKey(SystemParameterKey.CONSIGNMENT_FEE_RATE))
+        .thenReturn(Optional.of(feeParam));
+
+    assertThatThrownBy(
+            () ->
+                adminService.updateParameter(
+                    SystemParameterKey.CONSIGNMENT_FEE_RATE,
+                    new UpdateSystemParameterRequest("50.01", 0),
+                    99L))
+        .isInstanceOf(BusinessException.class)
+        .hasFieldOrPropertyWithValue("errorCode", ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE);
+
+    adminService.updateParameter(
+        SystemParameterKey.CONSIGNMENT_FEE_RATE, new UpdateSystemParameterRequest("50.00", 0), 99L);
+    assertThat(feeParam.getValue()).isEqualTo("50.00");
+  }
+
   private SystemParameter createParam(
       SystemParameterKey key, String value, ParameterValueType type, int version) {
     SystemParameter param = new SystemParameter();

@@ -25,7 +25,12 @@ public enum ConsignmentItemType {
       EnumSet.of(
           ConditionCheckCode.EXPIRY_DATE,
           ConditionCheckCode.STORAGE_CONDITIONS,
-          ConditionCheckCode.FACTORY_SEAL));
+          ConditionCheckCode.FACTORY_SEAL)),
+  ACCESSORY(
+      EnumSet.of(
+          ConditionCheckCode.COSMETIC_CONDITION,
+          ConditionCheckCode.FUNCTIONALITY,
+          ConditionCheckCode.COMPATIBILITY_MOUNT));
 
   private final Set<ConditionCheckCode> allowedCheckCodes;
 

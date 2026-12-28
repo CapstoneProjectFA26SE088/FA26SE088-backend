@@ -140,6 +140,83 @@ public enum SystemParameterKey {
   CONSIGNMENT_UNCOLLECTED_ADMIN_DAYS(
       ParameterValueType.INTEGER, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
 
+  // ---- Reference Price Engine (V4.0 cold-start [C] parameters) ----
+
+  /** RPE Algo 5: Trọng số w1 cho quy mô mẫu S_sample. */
+  RPE_CONF_WEIGHT_SAMPLE(
+      ParameterValueType.DECIMAL, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 5: Trọng số w2 cho mức độ khớp sản phẩm S_match. */
+  RPE_CONF_WEIGHT_MATCH(
+      ParameterValueType.DECIMAL, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 5: Trọng số w3 cho chất lượng tình trạng S_condition. */
+  RPE_CONF_WEIGHT_CONDITION(
+      ParameterValueType.DECIMAL, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 5: Trọng số w4 cho độ mới dữ liệu S_recency. */
+  RPE_CONF_WEIGHT_RECENCY(
+      ParameterValueType.DECIMAL, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 5: Quy mô mẫu mục tiêu N_target để S_sample đạt 1.0. */
+  RPE_CONF_N_TARGET(ParameterValueType.INTEGER, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 5: Chu kỳ bán rã độ mới T_half (ngày). */
+  RPE_CONF_HALF_LIFE_DAYS(
+      ParameterValueType.INTEGER, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 5: Hệ số phạt nguồn giá rao bán gamma_ASK (< 0.833). */
+  RPE_CONF_GAMMA_ASK(ParameterValueType.DECIMAL, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 6: Ngưỡng điểm tin cậy tối thiểu cho mức MEDIUM. */
+  RPE_CONF_TIER_MEDIUM_MIN(
+      ParameterValueType.DECIMAL, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 6: Ngưỡng điểm tin cậy tối thiểu cho mức HIGH. */
+  RPE_CONF_TIER_HIGH_MIN(
+      ParameterValueType.DECIMAL, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 2: Cửa sổ chống trùng lặp dữ liệu W_dedup (ngày). */
+  RPE_DEDUP_WINDOW_DAYS(
+      ParameterValueType.INTEGER, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 2: Ngưỡng tỷ lệ trùng lặp tau_dup kích hoạt cảnh báo spam PR-08. */
+  RPE_DEDUP_SPAM_RATIO_THRESHOLD(
+      ParameterValueType.DECIMAL, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 3: Hệ số Tukey mềm k_soft (PR-01). */
+  RPE_TUKEY_K_SOFT(ParameterValueType.DECIMAL, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 3: Hệ số Tukey cực đoan k_extreme (PR-02). */
+  RPE_TUKEY_K_EXTREME(ParameterValueType.DECIMAL, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 3: Ngưỡng tỷ lệ phân tán IQR/Q2 kích hoạt PR-06. */
+  RPE_DISPERSION_HIGH_THRESHOLD(
+      ParameterValueType.DECIMAL, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 3: Phương pháp tính phân vị (LINEAR_INTERPOLATION hoặc NEAREST_RANK). */
+  RPE_QUANTILE_METHOD(ParameterValueType.STRING, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 4: Hệ số điều chỉnh tình trạng hạng A. */
+  RPE_GRADE_FACTOR_A(ParameterValueType.DECIMAL, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 4: Hệ số điều chỉnh tình trạng hạng B. */
+  RPE_GRADE_FACTOR_B(ParameterValueType.DECIMAL, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 4: Hệ số điều chỉnh tình trạng hạng C. */
+  RPE_GRADE_FACTOR_C(ParameterValueType.DECIMAL, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 4: Hệ số điều chỉnh tình trạng hạng D. */
+  RPE_GRADE_FACTOR_D(ParameterValueType.DECIMAL, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 4: Chi phí vệ sinh/CLA quang học cố định Delta_opt (VND). */
+  RPE_OPTICAL_CLA_OFFSET_VND(
+      ParameterValueType.INTEGER, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
+  /** RPE Algo 6: Tuổi trung vị quan sát (ngày) kích hoạt cảnh báo dữ liệu cũ PR-09. */
+  RPE_STALE_OBSERVATION_DAYS(
+      ParameterValueType.INTEGER, SystemParameterCategory.CONSIGNMENT_MARKETPLACE),
+
   // ---- Community / moderation (cụm 5) ----
 
   /** Số ngày được sửa Lab Review sau khi đăng (UC37). */
