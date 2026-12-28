@@ -154,11 +154,12 @@ public class SystemParameterAdminServiceImpl implements SystemParameterAdminServ
                 + " bảng chatbot_messages chỉ cho phép tối đa 3 trích dẫn mỗi câu trả lời (UC19).");
       }
     } else if (key == SystemParameterKey.FREE_STORAGE_QUOTA_GB
-        || key == SystemParameterKey.CHATBOT_DAILY_QUESTION_QUOTA) {
+        || key == SystemParameterKey.CHATBOT_DAILY_QUESTION_QUOTA
+        || key == SystemParameterKey.RPE_OPTICAL_CLA_OFFSET_VND) {
       if (intVal < 0) {
         throw new BusinessException(
             ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
-            "Hạn mức tham số " + key.name() + " không được là số âm.");
+            "Giá trị tham số " + key.name() + " không được là số âm.");
       }
     } else {
       if (intVal <= 0) {
@@ -202,29 +203,47 @@ public class SystemParameterAdminServiceImpl implements SystemParameterAdminServ
   }
 
   private void validatePercentParameter(SystemParameterKey key, String value) {
-    double percentVal;
+    BigDecimal percentVal;
     try {
-      percentVal = Double.parseDouble(value);
+      percentVal = new BigDecimal(value.trim());
     } catch (NumberFormatException ex) {
       throw new BusinessException(
           ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
           "Giá trị tham số tỉ lệ phần trăm phải là số hợp lệ.");
     }
 
+    BigDecimal zero = BigDecimal.ZERO;
+    BigDecimal thirty = BigDecimal.valueOf(30);
+    BigDecimal fifty = BigDecimal.valueOf(50);
+    BigDecimal hundred = BigDecimal.valueOf(100);
+
     if (key == SystemParameterKey.DEFAULT_COMMISSION_RATE) {
-      if (percentVal < 0 || percentVal > 30) {
+      if (percentVal.compareTo(zero) < 0 || percentVal.compareTo(thirty) > 0) {
         throw new BusinessException(
             ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
             "Tỉ lệ hoa hồng mặc định của sàn phải nằm trong khoảng từ 0% đến 30% (BR-10).");
       }
+    } else if (key == SystemParameterKey.CONSIGNMENT_COMMISSION_RATE) {
+      if (percentVal.compareTo(zero) < 0 || percentVal.compareTo(fifty) >= 0) {
+        throw new BusinessException(
+            ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
+            "Tỉ lệ hoa hồng nền tảng ký gửi phải nằm trong khoảng [0%, 50%) để đảm bảo tổng phí và"
+                + " hoa hồng nhỏ hơn 100% (BR-54, BR-55).");
+      }
+    } else if (key == SystemParameterKey.CONSIGNMENT_FEE_RATE) {
+      if (percentVal.compareTo(zero) < 0 || percentVal.compareTo(fifty) > 0) {
+        throw new BusinessException(
+            ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
+            "Tỉ lệ phí ký gửi mặc định của Lab phải nằm trong khoảng từ 0% đến 50% (BR-54).");
+      }
     } else if (key == SystemParameterKey.ORDER_CANCELLATION_FEE_RATE) {
-      if (percentVal < 0 || percentVal > 100) {
+      if (percentVal.compareTo(zero) < 0 || percentVal.compareTo(hundred) > 0) {
         throw new BusinessException(
             ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
             "Tỉ lệ phí hủy đơn phải nằm trong khoảng từ 0% đến 100% (BR-38).");
       }
     } else {
-      if (percentVal < 0 || percentVal > 100) {
+      if (percentVal.compareTo(zero) < 0 || percentVal.compareTo(hundred) > 0) {
         throw new BusinessException(
             ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
             "Tỉ lệ phần trăm phải nằm trong khoảng từ 0% đến 100%.");
@@ -233,18 +252,150 @@ public class SystemParameterAdminServiceImpl implements SystemParameterAdminServ
   }
 
   private void validateDecimalParameter(SystemParameterKey key, String value) {
+    BigDecimal decimalVal;
     try {
-      BigDecimal decimalVal = new BigDecimal(value);
-      if (decimalVal.compareTo(BigDecimal.ZERO) < 0) {
-        throw new BusinessException(
-            ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
-            "Giá trị tham số " + key.name() + " không được là số âm.");
-      }
+      decimalVal = new BigDecimal(value);
     } catch (NumberFormatException ex) {
       throw new BusinessException(
           ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
           "Giá trị tham số " + key.name() + " phải là số thập phân hợp lệ.");
     }
+    if (decimalVal.compareTo(BigDecimal.ZERO) < 0) {
+      throw new BusinessException(
+          ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
+          "Giá trị tham số " + key.name() + " không được là số âm.");
+    }
+    validateRpeDecimalParameter(key, decimalVal);
+  }
+
+  private void validateRpeDecimalParameter(SystemParameterKey key, BigDecimal val) {
+    BigDecimal zero = BigDecimal.ZERO;
+    BigDecimal one = BigDecimal.ONE;
+    if (key == SystemParameterKey.RPE_CONF_WEIGHT_SAMPLE
+        || key == SystemParameterKey.RPE_CONF_WEIGHT_MATCH
+        || key == SystemParameterKey.RPE_CONF_WEIGHT_CONDITION
+        || key == SystemParameterKey.RPE_CONF_WEIGHT_RECENCY) {
+      if (val.compareTo(zero) < 0 || val.compareTo(one) > 0) {
+        throw new BusinessException(
+            ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
+            "Trọng số tin cậy " + key.name() + " phải nằm trong khoảng [0, 1].");
+      }
+      validateConfidenceWeightsPositiveSum(key, val);
+    } else if (key == SystemParameterKey.RPE_CONF_GAMMA_ASK) {
+      BigDecimal gammaCeiling = new BigDecimal("0.833");
+      if (val.compareTo(zero) < 0 || val.compareTo(gammaCeiling) >= 0) {
+        throw new BusinessException(
+            ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
+            "Hệ số phạt giá rao bán RPE_CONF_GAMMA_ASK phải nằm trong khoảng [0, 0.833) (Algo 5).");
+      }
+    } else if (key == SystemParameterKey.RPE_CONF_TIER_MEDIUM_MIN
+        || key == SystemParameterKey.RPE_CONF_TIER_HIGH_MIN) {
+      if (val.compareTo(zero) <= 0 || val.compareTo(one) > 0) {
+        throw new BusinessException(
+            ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
+            "Ngưỡng phân hạng tin cậy " + key.name() + " phải nằm trong khoảng (0, 1].");
+      }
+      BigDecimal mediumMin =
+          key == SystemParameterKey.RPE_CONF_TIER_MEDIUM_MIN
+              ? val
+              : getExistingDecimalValue(
+                  SystemParameterKey.RPE_CONF_TIER_MEDIUM_MIN, new BigDecimal("0.55"));
+      BigDecimal highMin =
+          key == SystemParameterKey.RPE_CONF_TIER_HIGH_MIN
+              ? val
+              : getExistingDecimalValue(
+                  SystemParameterKey.RPE_CONF_TIER_HIGH_MIN, new BigDecimal("0.75"));
+      if (mediumMin.compareTo(highMin) >= 0) {
+        throw new BusinessException(
+            ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
+            "Ngưỡng tin cậy phải thỏa 0 < RPE_CONF_TIER_MEDIUM_MIN < RPE_CONF_TIER_HIGH_MIN <= 1.");
+      }
+    } else if (key == SystemParameterKey.RPE_TUKEY_K_SOFT
+        || key == SystemParameterKey.RPE_TUKEY_K_EXTREME) {
+      if (val.compareTo(zero) <= 0) {
+        throw new BusinessException(
+            ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
+            "Hệ số Tukey " + key.name() + " phải lớn hơn 0.");
+      }
+      BigDecimal kSoft =
+          key == SystemParameterKey.RPE_TUKEY_K_SOFT
+              ? val
+              : getExistingDecimalValue(
+                  SystemParameterKey.RPE_TUKEY_K_SOFT, new BigDecimal("1.50"));
+      BigDecimal kExtreme =
+          key == SystemParameterKey.RPE_TUKEY_K_EXTREME
+              ? val
+              : getExistingDecimalValue(
+                  SystemParameterKey.RPE_TUKEY_K_EXTREME, new BigDecimal("3.00"));
+      if (kSoft.compareTo(kExtreme) >= 0) {
+        throw new BusinessException(
+            ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
+            "Hệ số Tukey phải thỏa 0 < RPE_TUKEY_K_SOFT < RPE_TUKEY_K_EXTREME.");
+      }
+    } else if (key == SystemParameterKey.RPE_DEDUP_SPAM_RATIO_THRESHOLD) {
+      if (val.compareTo(zero) <= 0 || val.compareTo(one) > 0) {
+        throw new BusinessException(
+            ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
+            "Ngưỡng cảnh báo spam RPE_DEDUP_SPAM_RATIO_THRESHOLD phải nằm trong khoảng (0, 1].");
+      }
+    } else if (key == SystemParameterKey.RPE_DISPERSION_HIGH_THRESHOLD) {
+      if (val.compareTo(zero) <= 0) {
+        throw new BusinessException(
+            ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
+            "Ngưỡng phân tán RPE_DISPERSION_HIGH_THRESHOLD phải lớn hơn 0.");
+      }
+    } else if (key == SystemParameterKey.RPE_GRADE_FACTOR_A
+        || key == SystemParameterKey.RPE_GRADE_FACTOR_B
+        || key == SystemParameterKey.RPE_GRADE_FACTOR_C
+        || key == SystemParameterKey.RPE_GRADE_FACTOR_D) {
+      if (val.compareTo(zero) <= 0 || val.compareTo(one) > 0) {
+        throw new BusinessException(
+            ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
+            "Hệ số tình trạng " + key.name() + " phải nằm trong khoảng (0, 1].");
+      }
+    }
+  }
+
+  private void validateConfidenceWeightsPositiveSum(SystemParameterKey currentKey, BigDecimal val) {
+    BigDecimal w1 =
+        currentKey == SystemParameterKey.RPE_CONF_WEIGHT_SAMPLE
+            ? val
+            : getExistingDecimalValue(
+                SystemParameterKey.RPE_CONF_WEIGHT_SAMPLE, new BigDecimal("0.35"));
+    BigDecimal w2 =
+        currentKey == SystemParameterKey.RPE_CONF_WEIGHT_MATCH
+            ? val
+            : getExistingDecimalValue(
+                SystemParameterKey.RPE_CONF_WEIGHT_MATCH, new BigDecimal("0.25"));
+    BigDecimal w3 =
+        currentKey == SystemParameterKey.RPE_CONF_WEIGHT_CONDITION
+            ? val
+            : getExistingDecimalValue(
+                SystemParameterKey.RPE_CONF_WEIGHT_CONDITION, new BigDecimal("0.25"));
+    BigDecimal w4 =
+        currentKey == SystemParameterKey.RPE_CONF_WEIGHT_RECENCY
+            ? val
+            : getExistingDecimalValue(
+                SystemParameterKey.RPE_CONF_WEIGHT_RECENCY, new BigDecimal("0.15"));
+    if (w1.add(w2).add(w3).add(w4).compareTo(BigDecimal.ZERO) <= 0) {
+      throw new BusinessException(
+          ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
+          "Tổng 4 trọng số tin cậy RPE_CONF_WEIGHT_* phải lớn hơn 0 (Algo 5).");
+    }
+  }
+
+  private BigDecimal getExistingDecimalValue(SystemParameterKey key, BigDecimal fallback) {
+    return systemParameterRepository
+        .findByKey(key)
+        .map(
+            p -> {
+              try {
+                return new BigDecimal(p.getValue().trim());
+              } catch (NumberFormatException ex) {
+                return fallback;
+              }
+            })
+        .orElse(fallback);
   }
 
   private void validateStringParameter(SystemParameterKey key, String value) {
@@ -252,6 +403,13 @@ public class SystemParameterAdminServiceImpl implements SystemParameterAdminServ
       throw new BusinessException(
           ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
           "Giá trị tham số " + key.name() + " không được để trống.");
+    }
+    if (key == SystemParameterKey.RPE_QUANTILE_METHOD) {
+      if (!"LINEAR_INTERPOLATION".equals(value) && !"NEAREST_RANK".equals(value)) {
+        throw new BusinessException(
+            ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
+            "RPE_QUANTILE_METHOD chỉ chấp nhận LINEAR_INTERPOLATION hoặc NEAREST_RANK.");
+      }
     }
   }
 

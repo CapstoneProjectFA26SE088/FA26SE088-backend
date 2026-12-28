@@ -37,9 +37,17 @@ public interface CommissionService {
   void waiveOrderCommissionForComplaint(Long serviceOrderId, Long complaintId, String reason);
 
   /**
-   * UC66, BR-56: miễn hoa hồng giao dịch ký gửi khi trả hàng được chấp nhận. Nếu đang {@code
-   * OPEN}/{@code DEFERRED} thì đưa về 0 kèm {@code waiver_reason}; nếu đã chốt kỳ và có {@code
-   * complaintId} thì tạo dòng {@code ADJUSTMENT} âm. Idempotent.
+   * UC66, BR-56: miễn hoa hồng giao dịch ký gửi khi trả hàng được chấp nhận (overload tương thích
+   * ngược không truyền {@code returnRequestId}).
    */
   void waiveSaleCommissionForReturn(Long consignmentSaleId, Long complaintId, String reason);
+
+  /**
+   * UC66, BR-56: miễn hoa hồng giao dịch ký gửi khi trả hàng được chấp nhận. Nếu đang {@code
+   * OPEN}/{@code DEFERRED} thì đưa về 0 kèm {@code waiver_reason}; nếu đã {@code SETTLED}/{@code
+   * BILLED} thì tạo dòng {@code ADJUSTMENT} âm gắn {@code consignmentReturnRequestId} (và {@code
+   * complaintId} nếu có) mà không sửa đổi bản ghi {@code SALE} gốc. Idempotent.
+   */
+  void waiveSaleCommissionForReturn(
+      Long consignmentSaleId, Long returnRequestId, Long complaintId, String reason);
 }

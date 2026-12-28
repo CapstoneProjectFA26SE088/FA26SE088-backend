@@ -48,10 +48,12 @@ import com.fa26se088.filmlink.service.audit.AuditLogService;
 import com.fa26se088.filmlink.service.lab.FilmLabService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
 import com.fa26se088.filmlink.service.marketplace.ConsignmentInspectionService;
+import com.fa26se088.filmlink.service.marketplace.pricing.AssetIdentityNormalizer;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import java.io.IOException;
 import java.io.InputStream;
+import java.math.BigDecimal;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
@@ -88,6 +90,9 @@ public class ConsignmentInspectionServiceImpl implements ConsignmentInspectionSe
   private static final int DEFAULT_MAX_PENDING_BOOKINGS = 5;
   private static final int DEFAULT_COLLECTION_DAYS = 7;
   private static final int DEFAULT_NO_SHOW_HOURS = 24;
+  private static final BigDecimal MAX_LAB_CONSIGNMENT_FEE_RATE = new BigDecimal("50.00");
+  private static final BigDecimal DEFAULT_CONSIGNMENT_COMMISSION_RATE = new BigDecimal("5.00");
+  private static final BigDecimal ONE_HUNDRED = BigDecimal.valueOf(100);
   private static final List<ConsignmentBookingStatus> ACTIVE_SLOT_STATUSES =
       List.of(ConsignmentBookingStatus.BOOKED, ConsignmentBookingStatus.CHECKED_IN);
 
@@ -101,6 +106,7 @@ public class ConsignmentInspectionServiceImpl implements ConsignmentInspectionSe
   private final ConditionReportRepository reportRepository;
   private final ConditionReportCheckRepository reportCheckRepository;
   private final ConsignmentMapper consignmentMapper;
+  private final AssetIdentityNormalizer assetIdentityNormalizer;
   private final FilmLabService filmLabService;
   private final LabAccessService labAccessService;
   private final SystemParameterService systemParameterService;
@@ -128,6 +134,23 @@ public class ConsignmentInspectionServiceImpl implements ConsignmentInspectionSe
     if (request.slotMinutes() % 15 != 0) {
       throw new BusinessException(
           ErrorCode.VALIDATION_ERROR, "Độ dài khung giờ (slotMinutes) phải là bội số của 15 phút.");
+    }
+    if (request.consignmentFeeRate() != null) {
+      if (request.consignmentFeeRate().compareTo(BigDecimal.ZERO) < 0
+          || request.consignmentFeeRate().compareTo(MAX_LAB_CONSIGNMENT_FEE_RATE) > 0) {
+        throw new BusinessException(
+            ErrorCode.VALIDATION_ERROR,
+            "Tỷ lệ phí ký gửi của Lab phải nằm trong khoảng từ 0% đến 50% (BR-54).");
+      }
+      BigDecimal platformRate =
+          systemParameterService.getDecimal(SystemParameterKey.CONSIGNMENT_COMMISSION_RATE);
+      BigDecimal effectivePlatformRate =
+          platformRate != null ? platformRate : DEFAULT_CONSIGNMENT_COMMISSION_RATE;
+      if (request.consignmentFeeRate().add(effectivePlatformRate).compareTo(ONE_HUNDRED) >= 0) {
+        throw new BusinessException(
+            ErrorCode.VALIDATION_ERROR,
+            "Tổng phí ký gửi của Lab và hoa hồng nền tảng phải nhỏ hơn 100% (BR-54, BR-55).");
+      }
     }
     FilmLab lab = labAccessService.requireOwnedLab(ownerAccount.id());
     Instant now = clock.instant();
@@ -280,6 +303,14 @@ public class ConsignmentInspectionServiceImpl implements ConsignmentInspectionSe
     item.setItemName(trimmedName);
     item.setSellerDescription(trimmedDesc);
     item.setDesiredPriceVnd(itemReq.desiredPriceVnd());
+    item.setBrand(blankToNull(itemReq.brand()));
+    item.setModelName(blankToNull(itemReq.modelName()));
+    String rawModelForNorm = item.getModelName() != null ? item.getModelName() : trimmedName;
+    item.setNormalizedModel(
+        assetIdentityNormalizer.normalizeModelName(item.getBrand(), rawModelForNorm));
+    item.setVariant(blankToNull(itemReq.variant()));
+    item.setLensMount(blankToNull(itemReq.lensMount()));
+    item.setComboBundle(Boolean.TRUE.equals(itemReq.isComboBundle()));
     item.setStatus(ConsignmentItemStatus.AWAITING_DROP_OFF);
     ConsignmentItem savedItem = itemRepository.save(item);
 
@@ -418,6 +449,11 @@ public class ConsignmentInspectionServiceImpl implements ConsignmentInspectionSe
       item.setStatus(ConsignmentItemStatus.AWAITING_COLLECTION);
       item.setClosingReason(ConsignmentClosingReason.DECLINED_AT_INSPECTION);
       item.setCollectionDueAt(now.plus(Duration.ofDays(collectionDays)));
+      itemRepository.save(item);
+    } else if (savedReport.getCorrectedItemName() != null && item.getModelName() == null) {
+      item.setNormalizedModel(
+          assetIdentityNormalizer.normalizeModelName(
+              item.getBrand(), savedReport.getCorrectedItemName()));
       itemRepository.save(item);
     }
 

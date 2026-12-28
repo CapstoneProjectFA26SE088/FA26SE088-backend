@@ -12,4 +12,19 @@ public record CreateConsignmentItemRequest(
     @NotNull ConsignmentItemType itemType,
     @NotBlank @Size(min = 2, max = 150) String itemName,
     @NotBlank @Size(min = 20, max = 2000) String sellerDescription,
-    @Min(1) @Max(500_000_000L) Long desiredPriceVnd) {}
+    @Min(1) @Max(500_000_000L) Long desiredPriceVnd,
+    @Size(max = 60) String brand,
+    @Size(max = 100) String modelName,
+    @Size(max = 60) String variant,
+    @Size(max = 40) String lensMount,
+    Boolean isComboBundle) {
+
+  /** Constructor tương thích ngược khi bỏ qua các trường định danh tùy chọn. */
+  public CreateConsignmentItemRequest(
+      ConsignmentItemType itemType,
+      String itemName,
+      String sellerDescription,
+      Long desiredPriceVnd) {
+    this(itemType, itemName, sellerDescription, desiredPriceVnd, null, null, null, null, null);
+  }
+}

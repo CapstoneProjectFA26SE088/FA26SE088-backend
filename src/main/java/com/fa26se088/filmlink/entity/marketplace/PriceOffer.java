@@ -10,9 +10,12 @@ import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Table;
 import java.time.Instant;
+import java.util.List;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 /**
  * Một lượt đề xuất / thương lượng giá bán ký gửi (ERD #34, UC47), bảng {@code price_offers}.
@@ -62,4 +65,14 @@ public class PriceOffer extends BaseEntity {
 
   @Column(name = "responded_at")
   private Instant respondedAt;
+
+  @Column(name = "reference_snapshot_id", updatable = false)
+  private Long referenceSnapshotId;
+
+  @Column(name = "exception_reason", length = 500, updatable = false)
+  private String exceptionReason;
+
+  @JdbcTypeCode(SqlTypes.JSON)
+  @Column(name = "evaluated_rule_tags", updatable = false)
+  private List<String> evaluatedRuleTags;
 }

@@ -60,6 +60,10 @@ public enum AuditTargetType {
   CONSIGNMENT_LISTING,
   CONSIGNMENT_SALE,
   CONSIGNMENT_RETURN_REQUEST,
+  /** Reference Price Engine: bản ghi quan sát giá thị trường (Layer 1 &amp; 2). */
+  MARKET_PRICE_OBSERVATION,
+  /** Reference Price Engine: hàng đợi rà soát ngoại lệ giá bởi Admin (PR-02 / PR-08). */
+  PRICE_EXCEPTION_REVIEW,
 
   // --- community ---
   /** UC37, UC38: đánh giá lab. */

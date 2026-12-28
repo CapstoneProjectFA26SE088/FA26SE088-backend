@@ -41,6 +41,9 @@ public class Commission extends BaseEntity {
   @Column(name = "complaint_id")
   private Long complaintId;
 
+  @Column(name = "consignment_return_request_id")
+  private Long consignmentReturnRequestId;
+
   @Column(name = "base_amount_vnd", nullable = false)
   private Long baseAmountVnd;
 
