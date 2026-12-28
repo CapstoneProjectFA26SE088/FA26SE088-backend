@@ -4,6 +4,7 @@ import com.fa26se088.filmlink.client.notification.EmailClient;
 import com.fa26se088.filmlink.client.storage.StorageClient;
 import com.fa26se088.filmlink.dto.account.request.ApproveLabApplicationRequest;
 import com.fa26se088.filmlink.dto.account.request.RejectLabApplicationRequest;
+import com.fa26se088.filmlink.dto.account.request.RequestLabApplicationInfoRequest;
 import com.fa26se088.filmlink.dto.account.response.AdminLabApplicationSummaryResponse;
 import com.fa26se088.filmlink.dto.account.response.LabApplicationResponse;
 import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
@@ -274,6 +275,92 @@ public class LabApplicationAdminServiceImpl implements LabApplicationAdminServic
         trimmedReason);
 
     return mapper.toResponse(application, storageClient);
+  }
+
+  /** UC08: Admin yêu cầu người nộp đơn bổ sung thông tin hồ sơ (PENDING_REVIEW -> AWAITING_INFORMATION). */
+  @Override
+  @Transactional
+  public LabApplicationResponse requestInformation(
+      Long id, RequestLabApplicationInfoRequest request, Long adminAccountId) {
+    LabRegistrationApplication application = findApplicationOrThrow(id);
+
+    if (application.getStatus() != LabApplicationStatus.PENDING_REVIEW) {
+      throw new BusinessException(
+          ErrorCode.LAB_APPLICATION_ALREADY_REVIEWED,
+          "Đơn đăng ký đã được xử lý hoặc không ở trạng thái chờ duyệt (PENDING_REVIEW).");
+    }
+
+    if (!Objects.equals(application.getVersion(), request.version())) {
+      throw new BusinessException(
+          ErrorCode.LAB_APPLICATION_CONFLICT,
+          "Đơn đăng ký đã bị thay đổi bởi một Admin khác. Vui lòng tải lại trang và thử lại.",
+          Map.of(
+              "currentVersion", application.getVersion(),
+              "submittedVersion", request.version()));
+    }
+
+    String trimmedMessage = request.message().trim();
+    if (trimmedMessage.length() < 10 || trimmedMessage.length() > 500) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR, "Nội dung yêu cầu bổ sung phải từ 10 đến 500 ký tự.");
+    }
+
+    Instant now = Instant.now();
+    application.setStatus(LabApplicationStatus.AWAITING_INFORMATION);
+    application.setInfoRequestNote(trimmedMessage);
+    application.setInfoRequestedAt(now);
+    application.setReviewedByAccountId(null);
+    application.setReviewedAt(null);
+
+    try {
+      application = applicationRepository.saveAndFlush(application);
+    } catch (OptimisticLockingFailureException ex) {
+      throw new BusinessException(
+          ErrorCode.LAB_APPLICATION_CONFLICT,
+          "Đơn đăng ký đã bị thay đổi bởi một Admin khác. Vui lòng tải lại trang và thử lại.");
+    }
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.LAB_APPLICATION_INFORMATION_REQUESTED,
+            AuditTargetType.LAB_REGISTRATION_APPLICATION,
+            application.getId(),
+            trimmedMessage,
+            Map.of("status", LabApplicationStatus.PENDING_REVIEW.name()),
+            Map.of(
+                "status", LabApplicationStatus.AWAITING_INFORMATION.name(),
+                "infoRequestNote", trimmedMessage)));
+
+    String contactEmail = application.getContactEmail();
+    String labName = application.getLabName();
+    String applicationCode = application.getApplicationCode();
+    runAfterCommit(
+        () -> sendMoreInfoEmail(contactEmail, labName, applicationCode, trimmedMessage));
+
+    return mapper.toResponse(application, storageClient);
+  }
+
+  private void sendMoreInfoEmail(
+      String recipientEmail, String labName, String applicationCode, String message) {
+    try {
+      String subject =
+          "FilmLink - Yêu cầu bổ sung hồ sơ đăng ký Film Lab [" + applicationCode + "]";
+      String body =
+          String.format(
+              "Xin chào %s,\n\n"
+                  + "Hồ sơ đăng ký mở phòng lab (mã tra cứu: %s) cần bổ sung thông tin:\n"
+                  + "%s\n\n"
+                  + "Vui lòng truy cập trang tra cứu hồ sơ với mã %s và email liên hệ để cập nhật"
+                  + " hồ sơ.\n\n"
+                  + "Trân trọng,\nĐội ngũ FilmLink.",
+              labName, applicationCode, message, applicationCode);
+      emailClient.send(recipientEmail, subject, body);
+    } catch (Exception e) {
+      log.warn(
+          "Không thể gửi email yêu cầu bổ sung hồ sơ tới {}: {}",
+          recipientEmail,
+          e.getMessage());
+    }
   }
 
   private LabRegistrationApplication findApplicationOrThrow(Long id) {

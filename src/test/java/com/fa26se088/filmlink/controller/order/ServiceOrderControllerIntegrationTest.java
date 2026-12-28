@@ -401,10 +401,10 @@ class ServiceOrderControllerIntegrationTest {
         .andExpect(status().isUnprocessableContent())
         .andExpect(jsonPath("$.errorCode").value("ORDER_EXPRESS_NOT_OFFERED"))
         .andExpect(jsonPath("$.errors[0].field").value("serviceTier"));
+    // P06: PARCEL_SHIPPING đã được mở khoá; gửi thiếu địa chỉ trả 400 VALIDATION_ERROR.
     createOrder(orderJson(UUID.randomUUID(), "ONLINE", "PARCEL_SHIPPING", "STANDARD", rolls(1)))
-        .andExpect(status().isUnprocessableContent())
-        .andExpect(jsonPath("$.errorCode").value("ORDER_OPTION_NOT_SUPPORTED"))
-        .andExpect(jsonPath("$.errors[0].field").value("filmHandoverMethod"));
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"));
 
     assertThat(orderCountOfLab()).isZero();
   }

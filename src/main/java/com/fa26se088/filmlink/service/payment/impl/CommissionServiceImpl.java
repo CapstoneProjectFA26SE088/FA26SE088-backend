@@ -200,6 +200,172 @@ public class CommissionServiceImpl implements CommissionService {
     return commissionRepository.findByFilmLabId(labId, pageable).map(commissionMapper::toResponse);
   }
 
+  @Override
+  @Transactional
+  public void waiveOrderCommissionForComplaint(
+      Long serviceOrderId, Long complaintId, String reason) {
+    if (serviceOrderId == null || complaintId == null) {
+      return;
+    }
+    Commission existing =
+        commissionRepository
+            .findByServiceOrderIdAndKind(serviceOrderId, CommissionKind.ORDER)
+            .orElse(null);
+    if (existing == null || existing.getAmountVnd() <= 0L) {
+      return;
+    }
+
+    String safeReason =
+        reason != null && reason.length() > 500 ? reason.substring(0, 500) : reason;
+
+    if (existing.getStatus() == CommissionStatus.OPEN
+        || existing.getStatus() == CommissionStatus.DEFERRED) {
+      long previousAmount = existing.getAmountVnd();
+      existing.setAmountVnd(0L);
+      existing.setWaiverReason(safeReason);
+      commissionRepository.saveAndFlush(existing);
+      auditLogService.recordSuccess(
+          new AuditEntry(
+              AuditAction.COMMISSION_RECORDED,
+              AuditTargetType.COMMISSION,
+              existing.getId(),
+              "Miễn hoa hồng đơn #" + serviceOrderId + " theo khiếu nại #" + complaintId,
+              Map.of("amountVnd", previousAmount),
+              Map.of("amountVnd", 0L, "complaintId", complaintId)));
+      return;
+    }
+
+    if (commissionRepository.existsByComplaintIdAndKind(complaintId, CommissionKind.ADJUSTMENT)) {
+      return;
+    }
+
+    Commission adjustment = new Commission();
+    adjustment.setKind(CommissionKind.ADJUSTMENT);
+    adjustment.setFilmLabId(existing.getFilmLabId());
+    adjustment.setServiceOrderId(existing.getServiceOrderId());
+    adjustment.setComplaintId(complaintId);
+    adjustment.setBaseAmountVnd(existing.getBaseAmountVnd());
+    adjustment.setRatePercent(existing.getRatePercent());
+    adjustment.setAmountVnd(-existing.getAmountVnd());
+    adjustment.setCollectionMode(CommissionCollectionMode.DEBT);
+    adjustment.setStatus(CommissionStatus.OPEN);
+    adjustment.setEligibleAt(clock.instant());
+    Commission saved = commissionRepository.saveAndFlush(adjustment);
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.COMMISSION_RECORDED,
+            AuditTargetType.COMMISSION,
+            saved.getId(),
+            "Tạo dòng điều chỉnh hoa hồng âm cho đơn #"
+                + serviceOrderId
+                + " theo khiếu nại #"
+                + complaintId,
+            null,
+            Map.of(
+                "kind", CommissionKind.ADJUSTMENT.name(),
+                "amountVnd", saved.getAmountVnd(),
+                "complaintId", complaintId)));
+  }
+
+  @Override
+  @Transactional
+  public void waiveSaleCommissionForReturn(
+      Long consignmentSaleId, Long complaintId, String reason) {
+    waiveSaleCommissionForReturn(consignmentSaleId, null, complaintId, reason);
+  }
+
+  /**
+   * UC66, BR-56: miễn hoa hồng giao dịch ký gửi khi trả hàng được chấp nhận. Đối với hoa hồng đã
+   * {@code SETTLED} hoặc {@code BILLED}, tạo dòng {@code ADJUSTMENT} âm gắn {@code
+   * consignment_return_request_id} (và {@code complaint_id} nếu có) với kiểm tra idempotency.
+   */
+  @Override
+  @Transactional
+  public void waiveSaleCommissionForReturn(
+      Long consignmentSaleId, Long returnRequestId, Long complaintId, String reason) {
+    if (consignmentSaleId == null) {
+      return;
+    }
+    Commission existing =
+        commissionRepository
+            .findByConsignmentSaleIdAndKind(consignmentSaleId, CommissionKind.SALE)
+            .orElse(null);
+    if (existing == null || existing.getAmountVnd() <= 0L) {
+      return;
+    }
+
+    String safeReason =
+        reason != null && reason.length() > 500 ? reason.substring(0, 500) : reason;
+
+    if (existing.getStatus() == CommissionStatus.OPEN
+        || existing.getStatus() == CommissionStatus.DEFERRED) {
+      long previousAmount = existing.getAmountVnd();
+      existing.setAmountVnd(0L);
+      existing.setWaiverReason(safeReason);
+      commissionRepository.saveAndFlush(existing);
+      auditLogService.recordSuccess(
+          new AuditEntry(
+              AuditAction.COMMISSION_RECORDED,
+              AuditTargetType.COMMISSION,
+              existing.getId(),
+              "Miễn hoa hồng giao dịch ký gửi #" + consignmentSaleId + " do trả hàng (BR-56)",
+              Map.of("amountVnd", previousAmount),
+              Map.of("amountVnd", 0L, "consignmentSaleId", consignmentSaleId)));
+      return;
+    }
+
+    if (returnRequestId == null && complaintId == null) {
+      return;
+    }
+    if (returnRequestId != null
+        && commissionRepository.existsByConsignmentReturnRequestIdAndKind(
+            returnRequestId, CommissionKind.ADJUSTMENT)) {
+      return;
+    }
+    if (complaintId != null
+        && commissionRepository.existsByComplaintIdAndKind(
+            complaintId, CommissionKind.ADJUSTMENT)) {
+      return;
+    }
+
+    Commission adjustment = new Commission();
+    adjustment.setKind(CommissionKind.ADJUSTMENT);
+    adjustment.setFilmLabId(existing.getFilmLabId());
+    adjustment.setConsignmentSaleId(existing.getConsignmentSaleId());
+    adjustment.setConsignmentReturnRequestId(returnRequestId);
+    adjustment.setComplaintId(complaintId);
+    adjustment.setBaseAmountVnd(existing.getBaseAmountVnd());
+    adjustment.setRatePercent(existing.getRatePercent());
+    adjustment.setAmountVnd(-existing.getAmountVnd());
+    adjustment.setCollectionMode(CommissionCollectionMode.DEBT);
+    adjustment.setStatus(CommissionStatus.OPEN);
+    adjustment.setEligibleAt(clock.instant());
+    adjustment.setWaiverReason(safeReason);
+    Commission saved = commissionRepository.saveAndFlush(adjustment);
+
+    Map<String, Object> after = new java.util.LinkedHashMap<>();
+    after.put("kind", CommissionKind.ADJUSTMENT.name());
+    after.put("amountVnd", saved.getAmountVnd());
+    if (returnRequestId != null) {
+      after.put("consignmentReturnRequestId", returnRequestId);
+    }
+    if (complaintId != null) {
+      after.put("complaintId", complaintId);
+    }
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.COMMISSION_RECORDED,
+            AuditTargetType.COMMISSION,
+            saved.getId(),
+            "Tạo dòng điều chỉnh hoa hồng âm cho giao dịch ký gửi #"
+                + consignmentSaleId
+                + " do trả hàng (BR-56)",
+            null,
+            after));
+  }
+
   private long rescanWindowDays() {
     Integer days = systemParameterService.getInteger(SystemParameterKey.RESCAN_WINDOW_DAYS);
     return days != null ? days : DEFAULT_RESCAN_WINDOW_DAYS;
@@ -211,7 +377,9 @@ public class CommissionServiceImpl implements CommissionService {
    * 2. Quy tắc theo Film Lab
    * 3. Tham số hệ thống {@code DEFAULT_COMMISSION_RATE} (fallback 10.00%).
    */
-  private BigDecimal resolveCommissionRate(Long filmLabId, List<Long> servicePackageIds) {
+  @Override
+  @Transactional(readOnly = true)
+  public BigDecimal resolveCommissionRate(Long filmLabId, List<Long> servicePackageIds) {
     if (servicePackageIds != null && !servicePackageIds.isEmpty()) {
       Map<Long, BigDecimal> packageRates =
           commissionRateRuleRepository.findByServicePackageIdIn(servicePackageIds).stream()

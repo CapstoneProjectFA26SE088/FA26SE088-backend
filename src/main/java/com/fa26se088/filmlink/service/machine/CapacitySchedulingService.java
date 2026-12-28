@@ -2,10 +2,12 @@ package com.fa26se088.filmlink.service.machine;
 
 import com.fa26se088.filmlink.dto.machine.CapacityProposal;
 import com.fa26se088.filmlink.dto.machine.CapacityRequest;
+import com.fa26se088.filmlink.dto.machine.DayCapacity;
 import com.fa26se088.filmlink.dto.machine.ExpressAvailability;
 import com.fa26se088.filmlink.dto.machine.RollGroup;
 import com.fa26se088.filmlink.entity.machine.enums.MachineType;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 
@@ -71,6 +73,31 @@ public interface CapacitySchedulingService {
    */
   ExpressAvailability checkExpressAvailability(
       Long filmLabId, Instant from, List<RollGroup> groups);
+
+  /**
+   * UC73, BR-59, BR-61: công suất từng ngày của lab, cùng cách tính với {@link #propose}. Chỉ đọc.
+   * Trả về mọi cặp quy trình và khổ phim mà lab có cả máy tráng lẫn máy scan phục vụ, thoả bộ lọc.
+   * Số câu truy vấn không phụ thuộc {@code days} hay số máy.
+   *
+   * @param filmLabId ID phòng lab
+   * @param from ngày đầu tiên (giờ Việt Nam)
+   * @param days số ngày cần xem
+   * @param machineType chỉ xem công suất của một loại máy; {@code null} = min của hai loại
+   * @param filmProcessId chỉ xem một quy trình; {@code null} = mọi quy trình
+   * @param filmFormatId chỉ xem một khổ phim; {@code null} = mọi khổ
+   * @return mỗi ngày một phần tử, theo thứ tự ngày
+   * @throws com.fa26se088.filmlink.exception.BusinessException {@code LAB_MACHINES_NOT_READY} khi
+   *     lab không có máy nào {@code ACTIVE}
+   */
+  default List<DayCapacity> getDailyCapacity(
+      Long filmLabId,
+      LocalDate from,
+      int days,
+      MachineType machineType,
+      Long filmProcessId,
+      Long filmFormatId) {
+    return List.of();
+  }
 
   /**
    * Nhả công suất: xoá toàn bộ {@code order_capacity_allocations} của đơn (đơn bị huỷ). Idempotent:

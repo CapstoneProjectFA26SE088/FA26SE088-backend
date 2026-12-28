@@ -54,6 +54,7 @@ public class MasterdataAdminServiceImpl implements MasterdataAdminService {
   private final FilmFormatRepository filmFormatRepository;
   private final ServiceTypeRepository serviceTypeRepository;
   private final FilmStockRepository filmStockRepository;
+  private final MasterdataUsageReader masterdataUsageReader;
   private final MasterdataMapper masterdataMapper;
   private final AuditLogService auditLogService;
 
@@ -146,6 +147,7 @@ public class MasterdataAdminServiceImpl implements MasterdataAdminService {
     return masterdataMapper.toResponse(entity);
   }
 
+  /** BR-16: chặn xoá cứng quy trình hoá chất khi còn bất kỳ bảng nào tham chiếu. */
   @Override
   @Transactional
   @CacheEvict(cacheNames = CacheConfig.CACHE_FILM_PROCESSES, allEntries = true)
@@ -154,22 +156,21 @@ public class MasterdataAdminServiceImpl implements MasterdataAdminService {
         .orElseThrow(() -> new BusinessException(
             ErrorCode.RESOURCE_NOT_FOUND, "Không tìm thấy quy trình hóa chất với id=" + id));
 
-    // Integrity Check: FilmStock references FilmProcess via defaultFilmProcess
-    boolean inUse = filmStockRepository.existsByDefaultFilmProcess(entity);
-
-    if (inUse) {
+    List<Map<String, Object>> usages = masterdataUsageReader.findFilmProcessUsages(entity.getId());
+    if (!usages.isEmpty()) {
       auditLogService.recordSuccess(new AuditEntry(
           AuditAction.MASTERDATA_DELETE_REJECTED, AuditTargetType.FILM_PROCESS,
           entity.getId(),
-          "Đang được tham chiếu bởi film_stocks. Vui lòng chuyển sang DISCONTINUED.",
+          "Đang được tham chiếu bởi dữ liệu hệ thống. Vui lòng chuyển sang DISCONTINUED.",
           toCatalogSnapshot(entity.getCode(), entity.getDisplayName(),
               entity.getDescription(), entity.getStatus()),
-          null));
+          Map.of("usages", usages)));
 
       throw new BusinessException(
           ErrorCode.MASTERDATA_IN_USE,
           "Quy trình '" + entity.getCode() + "' đang được sử dụng. "
-              + "Không thể xóa, vui lòng chuyển trạng thái sang DISCONTINUED.");
+              + "Không thể xóa, vui lòng chuyển trạng thái sang DISCONTINUED.",
+          Map.of("usages", usages));
     }
 
     Map<String, Object> before = toCatalogSnapshot(
@@ -268,6 +269,7 @@ public class MasterdataAdminServiceImpl implements MasterdataAdminService {
     return masterdataMapper.toResponse(entity);
   }
 
+  /** BR-16: chặn xoá cứng khổ phim khi còn bất kỳ bảng nào tham chiếu. */
   @Override
   @Transactional
   @CacheEvict(cacheNames = CacheConfig.CACHE_FILM_FORMATS, allEntries = true)
@@ -276,22 +278,21 @@ public class MasterdataAdminServiceImpl implements MasterdataAdminService {
         .orElseThrow(() -> new BusinessException(
             ErrorCode.RESOURCE_NOT_FOUND, "Không tìm thấy khổ phim với id=" + id));
 
-    // TODO: Integrity Check khi bảng orders, lab_services, price_lists, lab_machines tồn tại
-    boolean inUse = false;
-
-    if (inUse) {
+    List<Map<String, Object>> usages = masterdataUsageReader.findFilmFormatUsages(entity.getId());
+    if (!usages.isEmpty()) {
       auditLogService.recordSuccess(new AuditEntry(
           AuditAction.MASTERDATA_DELETE_REJECTED, AuditTargetType.FILM_FORMAT,
           entity.getId(),
-          "Đang được tham chiếu. Vui lòng chuyển sang DISCONTINUED.",
+          "Đang được tham chiếu bởi dữ liệu hệ thống. Vui lòng chuyển sang DISCONTINUED.",
           toCatalogSnapshot(entity.getCode(), entity.getDisplayName(),
               entity.getDescription(), entity.getStatus()),
-          null));
+          Map.of("usages", usages)));
 
       throw new BusinessException(
           ErrorCode.MASTERDATA_IN_USE,
           "Khổ phim '" + entity.getCode() + "' đang được sử dụng. "
-              + "Không thể xóa, vui lòng chuyển trạng thái sang DISCONTINUED.");
+              + "Không thể xóa, vui lòng chuyển trạng thái sang DISCONTINUED.",
+          Map.of("usages", usages));
     }
 
     Map<String, Object> before = toCatalogSnapshot(
@@ -390,6 +391,7 @@ public class MasterdataAdminServiceImpl implements MasterdataAdminService {
     return masterdataMapper.toResponse(entity);
   }
 
+  /** BR-16: chặn xoá cứng loại dịch vụ khi còn bất kỳ bảng nào tham chiếu. */
   @Override
   @Transactional
   @CacheEvict(cacheNames = CacheConfig.CACHE_SERVICE_TYPES, allEntries = true)
@@ -398,22 +400,21 @@ public class MasterdataAdminServiceImpl implements MasterdataAdminService {
         .orElseThrow(() -> new BusinessException(
             ErrorCode.RESOURCE_NOT_FOUND, "Không tìm thấy loại dịch vụ với id=" + id));
 
-    // TODO: Integrity Check khi bảng orders, lab_services, price_lists, lab_machines tồn tại
-    boolean inUse = false;
-
-    if (inUse) {
+    List<Map<String, Object>> usages = masterdataUsageReader.findServiceTypeUsages(entity.getId());
+    if (!usages.isEmpty()) {
       auditLogService.recordSuccess(new AuditEntry(
           AuditAction.MASTERDATA_DELETE_REJECTED, AuditTargetType.SERVICE_TYPE,
           entity.getId(),
-          "Đang được tham chiếu. Vui lòng chuyển sang DISCONTINUED.",
+          "Đang được tham chiếu bởi dữ liệu hệ thống. Vui lòng chuyển sang DISCONTINUED.",
           toCatalogSnapshot(entity.getCode(), entity.getDisplayName(),
               entity.getDescription(), entity.getStatus()),
-          null));
+          Map.of("usages", usages)));
 
       throw new BusinessException(
           ErrorCode.MASTERDATA_IN_USE,
           "Loại dịch vụ '" + entity.getCode() + "' đang được sử dụng. "
-              + "Không thể xóa, vui lòng chuyển trạng thái sang DISCONTINUED.");
+              + "Không thể xóa, vui lòng chuyển trạng thái sang DISCONTINUED.",
+          Map.of("usages", usages));
     }
 
     Map<String, Object> before = toCatalogSnapshot(
@@ -522,6 +523,7 @@ public class MasterdataAdminServiceImpl implements MasterdataAdminService {
     return masterdataMapper.toResponse(entity);
   }
 
+  /** BR-16: chặn xoá cứng dòng phim khi còn bất kỳ bảng nào tham chiếu. */
   @Override
   @Transactional
   @CacheEvict(cacheNames = CacheConfig.CACHE_FILM_STOCKS, allEntries = true)
@@ -530,20 +532,19 @@ public class MasterdataAdminServiceImpl implements MasterdataAdminService {
         .orElseThrow(() -> new BusinessException(
             ErrorCode.RESOURCE_NOT_FOUND, "Không tìm thấy dòng phim với id=" + id));
 
-    // TODO: Integrity Check khi bảng orders, price_lists tồn tại
-    boolean inUse = false;
-
-    if (inUse) {
+    List<Map<String, Object>> usages = masterdataUsageReader.findFilmStockUsages(entity.getId());
+    if (!usages.isEmpty()) {
       auditLogService.recordSuccess(new AuditEntry(
           AuditAction.MASTERDATA_DELETE_REJECTED, AuditTargetType.FILM_STOCK,
           entity.getId(),
-          "Đang được tham chiếu. Vui lòng chuyển sang DISCONTINUED.",
-          toFilmStockSnapshot(entity), null));
+          "Đang được tham chiếu bởi dữ liệu hệ thống. Vui lòng chuyển sang DISCONTINUED.",
+          toFilmStockSnapshot(entity), Map.of("usages", usages)));
 
       throw new BusinessException(
           ErrorCode.MASTERDATA_IN_USE,
           "Dòng phim '" + entity.getStockName() + "' đang được sử dụng. "
-              + "Không thể xóa, vui lòng chuyển trạng thái sang DISCONTINUED.");
+              + "Không thể xóa, vui lòng chuyển trạng thái sang DISCONTINUED.",
+          Map.of("usages", usages));
     }
 
     Map<String, Object> before = toFilmStockSnapshot(entity);

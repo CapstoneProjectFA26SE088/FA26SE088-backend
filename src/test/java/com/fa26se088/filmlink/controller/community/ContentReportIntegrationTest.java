@@ -106,16 +106,17 @@ class ContentReportIntegrationTest extends ModerationIntegrationTestBase {
     expectError(reportSpam(reporter, COMMENT, Long.MAX_VALUE), 404, "RESOURCE_NOT_FOUND");
   }
 
-  @ParameterizedTest
-  @ValueSource(strings = {"CONSIGNMENT_LISTING"})
-  @DisplayName("UC49, UC50 loại nội dung chưa hỗ trợ -> 400 REPORT_TARGET_NOT_SUPPORTED")
-  void unsupportedTargets(String type) throws Exception {
-    expectError(reportSpam(reporter, type, 1), 400, "REPORT_TARGET_NOT_SUPPORTED");
-    expectError(detail(moderator, type, 1), 400, "REPORT_TARGET_NOT_SUPPORTED");
+  @Test
+  @DisplayName("UC49, UC50 CONSIGNMENT_LISTING đã được hỗ trợ -> 404 khi id không tồn tại")
+  void consignmentListing_supportedTarget() throws Exception {
     expectError(
-        decide(type, 1, "KEEP", "NONE", null, "x"), 400, "REPORT_TARGET_NOT_SUPPORTED");
+        reportSpam(reporter, "CONSIGNMENT_LISTING", Long.MAX_VALUE), 404, "RESOURCE_NOT_FOUND");
+    expectError(detail(moderator, "CONSIGNMENT_LISTING", Long.MAX_VALUE), 404, "RESOURCE_NOT_FOUND");
     expectError(
-        fetch(QUEUE + "?targetType=" + type, moderator), 400, "REPORT_TARGET_NOT_SUPPORTED");
+        decide("CONSIGNMENT_LISTING", Long.MAX_VALUE, "KEEP", "NONE", null, "x"),
+        404,
+        "RESOURCE_NOT_FOUND");
+    fetch(QUEUE + "?targetType=CONSIGNMENT_LISTING", moderator).andExpect(status().isOk());
   }
 
   @Test

@@ -161,6 +161,8 @@ class EndpointSecurityScanIntegrationTest {
   private List<Endpoint> protectedEndpoints() {
     String[] publicPost =
         (String[]) ReflectionTestUtils.getField(SecurityConfig.class, "PUBLIC_POST_PATHS");
+    String[] publicPut =
+        (String[]) ReflectionTestUtils.getField(SecurityConfig.class, "PUBLIC_PUT_PATHS");
     String[] publicGet =
         (String[]) ReflectionTestUtils.getField(SecurityConfig.class, "PUBLIC_GET_PATHS");
     List<Endpoint> result = new ArrayList<>();
@@ -180,7 +182,9 @@ class EndpointSecurityScanIntegrationTest {
           String[] publicPaths =
               method == RequestMethod.POST
                   ? publicPost
-                  : method == RequestMethod.GET ? publicGet : null;
+                  : method == RequestMethod.PUT
+                      ? publicPut
+                      : method == RequestMethod.GET ? publicGet : null;
           if (publicPaths != null
               && Arrays.stream(publicPaths).anyMatch(p -> MATCHER.match(p, path))) {
             continue;

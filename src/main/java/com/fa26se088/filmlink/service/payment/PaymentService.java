@@ -126,4 +126,10 @@ public interface PaymentService {
   /** SPIKE — tạo URL sandbox thử nghiệm không liên kết đơn hàng. */
   VnPayPaymentUrlResponse createVnPaySandboxUrl(
       CreateVnPayPaymentUrlRequest request, String clientIp);
+
+  /**
+   * UH-19, BE2-14: đối soát các giao dịch VNPAY {@code PENDING} quá 15 phút (trong cửa sổ 24 giờ,
+   * tối đa 5 lần gọi QueryDR) và hoàn tất trạng thái giống IPN. Trả về số giao dịch đã chốt.
+   */
+  int reconcilePendingVnPayPayments();
 }

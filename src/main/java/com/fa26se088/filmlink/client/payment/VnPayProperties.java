@@ -21,12 +21,28 @@ public record VnPayProperties(
     String tmnCode,
     String hashSecret,
     String payUrl,
+    String apiUrl,
     String returnUrl,
     String allowedReturnUrls) {
 
   /** Constructor dùng để Spring Boot gắn cấu hình {@code filmlink.vnpay}. */
   @ConstructorBinding
   public VnPayProperties {}
+
+  public VnPayProperties(
+      String tmnCode,
+      String hashSecret,
+      String payUrl,
+      String returnUrl,
+      String allowedReturnUrls) {
+    this(
+        tmnCode,
+        hashSecret,
+        payUrl,
+        "https://sandbox.vnpayment.vn/merchant_webapi/api/transaction",
+        returnUrl,
+        allowedReturnUrls);
+  }
 
   public VnPayProperties(String tmnCode, String hashSecret, String payUrl, String returnUrl) {
     this(tmnCode, hashSecret, payUrl, returnUrl, "");
@@ -78,6 +94,11 @@ public record VnPayProperties(
   /** Đủ cấu hình để tạo URL thanh toán. */
   public boolean isConfigured() {
     return hasText(tmnCode) && hasText(hashSecret) && hasText(payUrl) && hasText(returnUrl);
+  }
+
+  /** Đủ cấu hình để gọi API đối soát QueryDR. */
+  public boolean isQueryConfigured() {
+    return hasText(tmnCode) && hasText(hashSecret) && hasText(apiUrl);
   }
 
   private static boolean hasText(String value) {

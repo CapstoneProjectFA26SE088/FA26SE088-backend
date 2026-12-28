@@ -156,6 +156,7 @@ class AccountSuspensionIntegrationTest {
           });
       jdbcTemplate.update(
           "DELETE FROM order_capacity_allocations WHERE service_order_id IN (" + orderIds + ")");
+      jdbcTemplate.update("DELETE FROM shipments WHERE service_order_id IN (" + orderIds + ")");
       jdbcTemplate.update("DELETE FROM payments WHERE service_order_id IN (" + orderIds + ")");
       jdbcTemplate.update("DELETE FROM film_rolls WHERE service_order_id IN (" + orderIds + ")");
       jdbcTemplate.update("DELETE FROM service_orders WHERE film_lab_id = ?", id);
@@ -342,6 +343,31 @@ class AccountSuspensionIntegrationTest {
 
     assertThat(orderRow(orderId).get("status")).isEqualTo("IN_PROCESSING");
     assertThat(auditCount("ORDER_RESUMED", orderId)).isEqualTo(1);
+  }
+
+  @Test
+  @DisplayName("C1-IT-01 mở khoá tài khoản không khôi phục đơn SUSPENDED đang có vận đơn LOST")
+  void c1It01_unlockWhileShipmentLost_staysSuspended() throws Exception {
+    long orderId = createOrderWithStatus("AWAITING_FILM");
+    lock(photographer, 999L);
+    jdbcTemplate.update(
+        """
+        INSERT INTO shipments (
+            service_order_id, direction, shipping_type, provider, integration_mode,
+            status, recipient_address_line, recipient_district, recipient_province, recipient_phone
+        ) VALUES (?, 'TO_LAB', 'PICKUP', 'MOCK', 'API', 'LOST',
+                  '123 Nguyen Hue', 'Quan 1', 'Ho Chi Minh', '0901234567')
+        """,
+        orderId);
+    clearInvocations(notificationService);
+
+    unlock(photographer, 999L);
+
+    Map<String, Object> order = orderRow(orderId);
+    assertThat(order.get("status")).isEqualTo("SUSPENDED");
+    assertThat(order.get("status_before_suspension")).isEqualTo("AWAITING_FILM");
+    assertThat(auditCount("ORDER_RESUMED", orderId)).isZero();
+    verify(notificationService, never()).notify(any(), any(), any(), any(), any());
   }
 
   // --- helpers ---

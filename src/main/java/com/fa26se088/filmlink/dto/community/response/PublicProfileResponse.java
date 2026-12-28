@@ -22,7 +22,22 @@ public record PublicProfileResponse(
     Instant memberSince,
     @JsonInclude(JsonInclude.Include.NON_NULL) Long labId,
     @JsonInclude(JsonInclude.Include.NON_NULL) String labName,
-    Stats stats) {
+    Stats stats,
+    @JsonInclude(JsonInclude.Include.NON_NULL) URI coverUrl) {
+
+  /** Constructor tương thích ngược không truyền {@code coverUrl}. */
+  public PublicProfileResponse(
+      Long accountId,
+      String displayName,
+      URI avatarUrl,
+      UserAccountRole role,
+      boolean expert,
+      Instant memberSince,
+      Long labId,
+      String labName,
+      Stats stats) {
+    this(accountId, displayName, avatarUrl, role, expert, memberSince, labId, labName, stats, null);
+  }
 
   /** Chỉ đếm nội dung đang hiển thị; với câu trả lời thì thread cũng phải đang hiển thị. */
   public record Stats(

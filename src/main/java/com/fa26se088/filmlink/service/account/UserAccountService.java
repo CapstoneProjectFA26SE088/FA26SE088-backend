@@ -129,6 +129,12 @@ public interface UserAccountService {
   void purgeUnverifiedAccounts();
 
   /**
+   * Wave OTP-1 (AUD-09): dọn dẹp các bản ghi {@code otp_codes} và {@code password_reset_tokens}
+   * cũ đã hết hạn, đã tiêu thụ hoặc đã vô hiệu hoá. Idempotent.
+   */
+  int cleanupExpiredOtpsAndResetTokens();
+
+  /**
    * Tạo tài khoản Admin mới (yêu cầu quyền ADMIN, BR-32 ghi audit log).
    *
    * <p>Tài khoản có role ADMIN, trạng thái ACTIVE ngay lập tức.
@@ -176,6 +182,12 @@ public interface UserAccountService {
 
   /** ACC-09: gỡ ảnh đại diện của chính mình. Không lỗi nếu chưa có ảnh. */
   void deleteAvatar(Long accountId);
+
+  /** N-08, BE2-09: tải lên hoặc thay ảnh bìa hồ sơ của chính mình (JPEG/PNG <= 10 MB, xoá EXIF). */
+  UserAccountResponse updateCover(Long accountId, MultipartFile file);
+
+  /** N-08, BE2-09: gỡ ảnh bìa hồ sơ của chính mình (idempotent). */
+  void deleteCover(Long accountId);
 
   /**
    * ACC-09: Vô hiệu hoá tài khoản / xóa mềm (Soft Delete).

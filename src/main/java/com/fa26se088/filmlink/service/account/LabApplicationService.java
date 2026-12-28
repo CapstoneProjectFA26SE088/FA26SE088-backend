@@ -18,7 +18,24 @@ public interface LabApplicationService {
    * @return thông tin chi tiết đơn đăng ký đã được tạo
    */
   LabApplicationResponse submitApplication(
-      SubmitLabApplicationRequest request, List<MultipartFile> documents);
+      SubmitLabApplicationRequest request,
+      List<MultipartFile> documents,
+      List<String> documentTypes);
+
+  /**
+   * Guest cập nhật và nộp lại hồ sơ đang ở trạng thái AWAITING_INFORMATION (UC08).
+   *
+   * @param applicationCode mã đơn đăng ký
+   * @param request dữ liệu cập nhật (contactEmail phải khớp email gốc, sai trả 404)
+   * @param documents danh sách tài liệu mới (tuỳ chọn; nếu gửi sẽ thay thế tài liệu cũ)
+   * @param documentTypes loại tài liệu tương ứng với {@code documents}
+   * @return thông tin đơn sau khi chuyển lại sang PENDING_REVIEW
+   */
+  LabApplicationResponse updateApplicationByApplicant(
+      String applicationCode,
+      SubmitLabApplicationRequest request,
+      List<MultipartFile> documents,
+      List<String> documentTypes);
 
   /**
    * Tra cứu đơn đăng ký theo mã application_code (MSG14).

@@ -18,7 +18,7 @@ class ImageAnalysisResultParserTest {
           ImageAnalysisResultParser.normalizeName("Kodak Ektar 100"), 2L);
 
   @Test
-  @DisplayName("B1-11 parser: JSON hợp lệ → id dòng phim, confidence 3 chữ số, tag, mô tả")
+  @DisplayName("Func109-UTCID01 parse valid JSON returns stock id, 3-digit confidence, tags, text")
   void parse_valid() {
     Optional<ParsedResult> result =
         ImageAnalysisResultParser.parse(
@@ -34,7 +34,7 @@ class ImageAnalysisResultParserTest {
   }
 
   @Test
-  @DisplayName("B1-11 parser: tên dòng phim lạ → không gợi ý dòng phim; tag ngoài bộ bị loại")
+  @DisplayName("Func109-UTCID02 parse unknown stock gives no stock; unknown tags are dropped")
   void parse_unknownStockAndTags() {
     ParsedResult result =
         ImageAnalysisResultParser.parse(
@@ -50,7 +50,7 @@ class ImageAnalysisResultParserTest {
   }
 
   @Test
-  @DisplayName("B1-11 parser: khớp tên không phân biệt hoa thường; confidence kẹp 0..1")
+  @DisplayName("Func109-UTCID03 parse matches stock ignoring case and clamps confidence to 0..1")
   void parse_caseInsensitiveAndClamp() {
     ParsedResult high =
         ImageAnalysisResultParser.parse(
@@ -68,7 +68,7 @@ class ImageAnalysisResultParserTest {
   }
 
   @Test
-  @DisplayName("B1-11 parser: null dòng phim (ảnh không phải ảnh phim) vẫn giữ style tag")
+  @DisplayName("Func109-UTCID04 parse null stock (not a film photo) still keeps style tags")
   void parse_notFilmPhoto() {
     ParsedResult result =
         ImageAnalysisResultParser.parse(
@@ -81,7 +81,7 @@ class ImageAnalysisResultParserTest {
   }
 
   @Test
-  @DisplayName("B1-11 parser: tối đa 5 tag, mô tả cắt còn 200 ký tự, bỏ khối ```json")
+  @DisplayName("Func109-UTCID05 parse keeps max 5 tags, cuts text to 200 chars, strips code fence")
   void parse_limits() {
     String longText = "ả".repeat(250);
     ParsedResult result =
@@ -100,11 +100,70 @@ class ImageAnalysisResultParserTest {
   }
 
   @Test
-  @DisplayName("B1-11 parser: JSON hỏng / không phải object / rỗng → empty")
+  @DisplayName("Func109-UTCID06 parse broken JSON, array, blank or null returns empty")
   void parse_invalid() {
     assertThat(ImageAnalysisResultParser.parse("not json", STOCKS)).isEmpty();
     assertThat(ImageAnalysisResultParser.parse("[1,2]", STOCKS)).isEmpty();
     assertThat(ImageAnalysisResultParser.parse("  ", STOCKS)).isEmpty();
     assertThat(ImageAnalysisResultParser.parse(null, STOCKS)).isEmpty();
+  }
+
+  @Test
+  @DisplayName("Func109-UTCID07 parse non-numeric confidence of a known stock gives 0.000")
+  void parse_nonNumericConfidenceIsZero() {
+    ParsedResult result =
+        ImageAnalysisResultParser.parse(
+                "{\"filmStock\":\"Kodak Portra 400\",\"confidence\":\"high\"}", STOCKS)
+            .orElseThrow();
+
+    assertThat(result.filmStockId()).isEqualTo(1L);
+    assertThat(result.confidence()).isEqualByComparingTo(BigDecimal.ZERO);
+    assertThat(result.confidence().scale()).isEqualTo(3);
+  }
+
+  @Test
+  @DisplayName("Func109-UTCID08 parse keeps a description of exactly 200 chars unchanged")
+  void parse_descriptionOfExactly200CharsIsKept() {
+    String text = "ả".repeat(ImageAnalysisResultParser.DESCRIPTION_MAX);
+
+    ParsedResult result =
+        ImageAnalysisResultParser.parse("{\"description\":\"" + text + "\"}", STOCKS)
+            .orElseThrow();
+
+    assertThat(result.description()).isEqualTo(text);
+  }
+
+  @Test
+  @DisplayName("Func109-UTCID09 parse blank description returns null description")
+  void parse_blankDescriptionIsNull() {
+    ParsedResult result =
+        ImageAnalysisResultParser.parse("{\"description\":\"   \"}", STOCKS).orElseThrow();
+
+    assertThat(result.description()).isNull();
+  }
+
+  @Test
+  @DisplayName("Func109-UTCID10 parse empty object returns a result with no data")
+  void parse_emptyObject() {
+    ParsedResult result = ImageAnalysisResultParser.parse("{}", STOCKS).orElseThrow();
+
+    assertThat(result.filmStockId()).isNull();
+    assertThat(result.confidence()).isNull();
+    assertThat(result.styleTags()).isEmpty();
+    assertThat(result.description()).isNull();
+  }
+
+  @Test
+  @DisplayName("Func109-UTCID11 parse duplicates do not use up the 5-tag limit")
+  void parse_duplicateTagsAreCountedOnce() {
+    ParsedResult result =
+        ImageAnalysisResultParser.parse(
+                "{\"styleTags\":[\"night\",\"Night\",\"street\",\"grainy\",\"street\","
+                    + "\"pastel\",\"vintage\"]}",
+                STOCKS)
+            .orElseThrow();
+
+    assertThat(result.styleTags())
+        .containsExactly("night", "street", "grainy", "pastel", "vintage");
   }
 }

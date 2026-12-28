@@ -1,7 +1,9 @@
 package com.fa26se088.filmlink.service.payment.impl;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -34,9 +36,40 @@ class PaymentReferenceLabelReader {
 
   private static final String ORDER_REFS_SQL =
       """
-      SELECT id, order_code, estimated_total_vnd, final_total_vnd
+      SELECT id, order_code, status, estimated_total_vnd, final_total_vnd, cancellation_fee_vnd
       FROM service_orders
       WHERE id IN (:ids)
+      """;
+
+  /**
+   * BE2-03 (KG-23, HD-04): đơn {@code ONLINE} bị huỷ có phí huỷ dương, chưa vào {@code
+   * payout_items} và không có khiếu nại đang mở.
+   */
+  private static final String PAYABLE_CANCELLATION_FEE_ORDERS_SQL =
+      """
+      SELECT o.id AS service_order_id,
+             o.film_lab_id,
+             o.cancellation_fee_vnd
+      FROM service_orders o
+      WHERE o.payment_method = 'ONLINE'
+        AND o.status = 'CANCELLED'
+        AND o.cancellation_fee_vnd IS NOT NULL
+        AND o.cancellation_fee_vnd > 0
+        AND NOT EXISTS (
+          SELECT 1 FROM payout_items pi WHERE pi.service_order_id = o.id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM complaints c
+          WHERE c.service_order_id = o.id AND c.status <> 'RESOLVED'
+        )
+      ORDER BY o.film_lab_id, o.id
+      """;
+
+  private static final String ORDER_PACKAGE_IDS_SQL =
+      """
+      SELECT DISTINCT service_order_id, service_package_id
+      FROM film_rolls
+      WHERE service_order_id IN (:ids)
       """;
 
   private static final String SALE_REFS_SQL =
@@ -110,12 +143,43 @@ class PaymentReferenceLabelReader {
           long id = rs.getLong("id");
           Long finalTotal = (Long) rs.getObject("final_total_vnd");
           long estimated = rs.getLong("estimated_total_vnd");
+          Long cancellationFee = (Long) rs.getObject("cancellation_fee_vnd");
           result.put(
               id,
               new OrderRef(
                   id,
                   rs.getString("order_code"),
-                  finalTotal != null ? finalTotal : estimated));
+                  rs.getString("status"),
+                  finalTotal != null ? finalTotal : estimated,
+                  cancellationFee));
+        });
+    return result;
+  }
+
+  List<EligibleCancellationFeeOrder> findPayableCancellationFeeOrders() {
+    return jdbcTemplate.query(
+        PAYABLE_CANCELLATION_FEE_ORDERS_SQL,
+        new MapSqlParameterSource(),
+        (rs, rowNum) ->
+            new EligibleCancellationFeeOrder(
+                rs.getLong("service_order_id"),
+                rs.getLong("film_lab_id"),
+                rs.getLong("cancellation_fee_vnd")));
+  }
+
+  Map<Long, List<Long>> findOrderPackageIds(Collection<Long> rawIds) {
+    Set<Long> ids = cleanIds(rawIds);
+    if (ids.isEmpty()) {
+      return Map.of();
+    }
+    Map<Long, List<Long>> result = new HashMap<>();
+    jdbcTemplate.query(
+        ORDER_PACKAGE_IDS_SQL,
+        new MapSqlParameterSource("ids", ids),
+        rs -> {
+          long orderId = rs.getLong("service_order_id");
+          long packageId = rs.getLong("service_package_id");
+          result.computeIfAbsent(orderId, k -> new ArrayList<>()).add(packageId);
         });
     return result;
   }
@@ -189,7 +253,15 @@ class PaymentReferenceLabelReader {
     }
   }
 
-  record OrderRef(long id, String orderCode, long effectiveTotalVnd) {}
+  record OrderRef(
+      long id,
+      String orderCode,
+      String status,
+      long effectiveTotalVnd,
+      Long cancellationFeeVnd) {}
+
+  record EligibleCancellationFeeOrder(
+      long serviceOrderId, long filmLabId, long cancellationFeeVnd) {}
 
   record SaleRef(
       long id,

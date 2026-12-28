@@ -59,6 +59,11 @@ public enum AuditTargetType {
   PRICE_OFFER,
   CONSIGNMENT_LISTING,
   CONSIGNMENT_SALE,
+  CONSIGNMENT_RETURN_REQUEST,
+  /** Reference Price Engine: bản ghi quan sát giá thị trường (Layer 1 &amp; 2). */
+  MARKET_PRICE_OBSERVATION,
+  /** Reference Price Engine: hàng đợi rà soát ngoại lệ giá bởi Admin (PR-02 / PR-08). */
+  PRICE_EXCEPTION_REVIEW,
 
   // --- community ---
   /** UC37, UC38: đánh giá lab. */
@@ -76,5 +81,13 @@ public enum AuditTargetType {
 
   // --- ai ---
   /** Knowledge Base Entry (ERD #46): chunk của Expert Article đã duyệt (BR-29). */
-  KNOWLEDGE_BASE_ENTRY
+  KNOWLEDGE_BASE_ENTRY,
+
+  // --- delivery ---
+  /** UC21, UC27: vận đơn giao nhận phim với đối tác vận chuyển. */
+  SHIPMENT,
+
+  // --- moderation ---
+  /** UC51, UC52: khiếu nại tiền bạc / đơn hàng / giao dịch ký gửi. */
+  COMPLAINT
 }

@@ -32,4 +32,6 @@ public interface PaymentGatewayEventRepository extends JpaRepository<PaymentGate
       @Param("responseCode") String responseCode);
 
   List<PaymentGatewayEvent> findByPaymentIdOrderByReceivedAtDesc(Long paymentId);
+
+  long countByPaymentIdAndEventType(Long paymentId, PaymentGatewayEventType eventType);
 }

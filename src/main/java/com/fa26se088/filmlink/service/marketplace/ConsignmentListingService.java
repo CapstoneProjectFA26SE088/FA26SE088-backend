@@ -1,14 +1,19 @@
 package com.fa26se088.filmlink.service.marketplace;
 
+import com.fa26se088.filmlink.dto.marketplace.request.ConsignmentExpiryChoiceRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.ConsignmentListingFilter;
 import com.fa26se088.filmlink.dto.marketplace.request.CounterPriceOfferRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.CreatePriceOfferRequest;
+import com.fa26se088.filmlink.dto.marketplace.request.ListingReasonRequest;
+import com.fa26se088.filmlink.dto.marketplace.request.ProposeListingPriceReductionRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.PublishConsignmentListingRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.RejectPriceOfferRequest;
+import com.fa26se088.filmlink.dto.marketplace.request.UpdateConsignmentListingRequest;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentListingDetailResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentListingSummaryResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.PriceOfferResponse;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentListingStatus;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -65,4 +70,47 @@ public interface ConsignmentListingService {
    * Idempotent; trả về số đề xuất đã xử lý.
    */
   int expireOverdueOffers();
+
+  /** UC48: danh sách tin đăng ký gửi của Lab, có thể lọc theo trạng thái. */
+  Page<ConsignmentListingSummaryResponse> listLabListings(
+      ConsignmentListingStatus status, Pageable pageable, AuthenticatedAccount ownerAccount);
+
+  /** UC48, BR-52: cập nhật tiêu đề, mô tả, phương thức nhận (không sửa giá trực tiếp). */
+  ConsignmentListingDetailResponse updateListing(
+      Long listingId, UpdateConsignmentListingRequest request, AuthenticatedAccount ownerAccount);
+
+  /** UC48, BR-52: Film Lab đề xuất giảm giá cho tin đăng đang mở bán (gửi người bán duyệt). */
+  PriceOfferResponse proposePriceReduction(
+      Long listingId,
+      ProposeListingPriceReductionRequest request,
+      AuthenticatedAccount ownerAccount);
+
+  /** UC48, BR-52: người bán chấp nhận đề xuất giảm giá cho tin đăng. */
+  PriceOfferResponse acceptPriceReduction(Long listingId, AuthenticatedAccount sellerAccount);
+
+  /** UC48, BR-52: người bán từ chối đề xuất giảm giá, giữ nguyên giá đang mở bán. */
+  PriceOfferResponse rejectPriceReduction(
+      Long listingId, RejectPriceOfferRequest request, AuthenticatedAccount sellerAccount);
+
+  /** UC48: Film Lab tạm ẩn tin đăng (không áp dụng khi LOCKED/SOLD). */
+  ConsignmentListingDetailResponse hideListing(
+      Long listingId, ListingReasonRequest request, AuthenticatedAccount ownerAccount);
+
+  /** UC48: Film Lab mở bán lại tin đăng đang tạm ẩn nếu chưa hết hạn và chưa chờ hoàn trả. */
+  ConsignmentListingDetailResponse unhideListing(
+      Long listingId, AuthenticatedAccount ownerAccount);
+
+  /** UC48: Film Lab gỡ tin đăng vĩnh viễn và chuyển thiết bị sang AWAITING_COLLECTION. */
+  ConsignmentListingDetailResponse removeListing(
+      Long listingId, ListingReasonRequest request, AuthenticatedAccount ownerAccount);
+
+  /**
+   * UC65, BR-53: xử lý nhắc ngày 45, mở cửa sổ lựa chọn 7 ngày khi đến hạn ngày 60 và tự ẩn tin
+   * đăng quá hạn phản hồi. Trả về tổng số lượt xử lý.
+   */
+  int processConsignmentExpiries();
+
+  /** UC65, BR-53: người bán chọn phương án xử lý khi tin đăng đến hạn (EXTEND/REDUCE_PRICE/TAKE_BACK). */
+  ConsignmentListingDetailResponse submitExpiryChoice(
+      Long listingId, ConsignmentExpiryChoiceRequest request, AuthenticatedAccount sellerAccount);
 }

@@ -28,7 +28,42 @@ public record UserAccountResponse(
     URI avatarUrl,
     boolean inAppNotificationEnabled,
     boolean emailNotificationEnabled,
-    boolean pushNotificationEnabled) {
+    boolean pushNotificationEnabled,
+    URI coverUrl) {
+
+  /** Constructor tương thích ngược không truyền {@code coverUrl}. */
+  public UserAccountResponse(
+      Long id,
+      String email,
+      String fullName,
+      String phoneNumber,
+      String avatarBlobKey,
+      UserAccountRole role,
+      UserAccountStatus status,
+      Instant emailVerifiedAt,
+      Instant createdAt,
+      boolean mustChangePassword,
+      URI avatarUrl,
+      boolean inAppNotificationEnabled,
+      boolean emailNotificationEnabled,
+      boolean pushNotificationEnabled) {
+    this(
+        id,
+        email,
+        fullName,
+        phoneNumber,
+        avatarBlobKey,
+        role,
+        status,
+        emailVerifiedAt,
+        createdAt,
+        mustChangePassword,
+        avatarUrl,
+        inAppNotificationEnabled,
+        emailNotificationEnabled,
+        pushNotificationEnabled,
+        null);
+  }
 
   /**
    * Constructor tương thích ngược không truyền {@code mustChangePassword}, {@code avatarUrl} và các

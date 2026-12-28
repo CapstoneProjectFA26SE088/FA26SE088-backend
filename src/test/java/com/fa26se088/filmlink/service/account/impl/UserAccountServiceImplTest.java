@@ -13,6 +13,7 @@ import static org.mockito.Mockito.when;
 import com.fa26se088.filmlink.client.notification.EmailClient;
 import com.fa26se088.filmlink.client.storage.StorageClient;
 import com.fa26se088.filmlink.client.storage.StoragePurpose;
+import com.fa26se088.filmlink.config.OtpProperties;
 import com.fa26se088.filmlink.dto.account.request.ChangePasswordRequest;
 import com.fa26se088.filmlink.dto.account.request.ForgotPasswordRequest;
 import com.fa26se088.filmlink.dto.account.request.RegisterRequest;
@@ -28,6 +29,7 @@ import com.fa26se088.filmlink.dto.account.response.TokenResponse;
 import com.fa26se088.filmlink.dto.account.response.UserAccountResponse;
 import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
 import com.fa26se088.filmlink.entity.account.OtpCode;
+import com.fa26se088.filmlink.entity.account.PasswordResetToken;
 import com.fa26se088.filmlink.entity.account.UserAccount;
 import com.fa26se088.filmlink.entity.account.enums.OtpPurpose;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
@@ -38,15 +40,16 @@ import com.fa26se088.filmlink.exception.BusinessException;
 import com.fa26se088.filmlink.exception.ErrorCode;
 import com.fa26se088.filmlink.mapper.account.UserAccountMapper;
 import com.fa26se088.filmlink.repository.account.OtpCodeRepository;
+import com.fa26se088.filmlink.repository.account.PasswordResetTokenRepository;
 import com.fa26se088.filmlink.repository.account.UserAccountRepository;
-import com.fa26se088.filmlink.security.JwtTokenProvider;
 import com.fa26se088.filmlink.service.account.AuthenticationService;
 import com.fa26se088.filmlink.service.account.event.UserAccountPasswordChangedEvent;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
-import io.jsonwebtoken.JwtException;
 import java.net.URI;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -77,11 +80,11 @@ class UserAccountServiceImplTest {
 
   @Mock private UserAccountRepository userAccountRepository;
   @Mock private OtpCodeRepository otpCodeRepository;
+  @Mock private PasswordResetTokenRepository passwordResetTokenRepository;
   @Mock private EmailClient emailClient;
   @Mock private AuthenticationService authenticationService;
   @Mock private AuditLogService auditLogService;
   @Mock private ApplicationEventPublisher eventPublisher;
-  @Mock private JwtTokenProvider jwtTokenProvider;
   @Mock private StorageClient storageClient;
 
   /** BCrypt thật (strength thấp cho nhanh) để kiểm hash OTP đúng như khi chạy thật. */
@@ -95,14 +98,16 @@ class UserAccountServiceImplTest {
         new UserAccountServiceImpl(
             userAccountRepository,
             otpCodeRepository,
+            passwordResetTokenRepository,
             passwordEncoder,
             emailClient,
             authenticationService,
             new UserAccountMapper(),
             auditLogService,
             eventPublisher,
-            jwtTokenProvider,
-            storageClient);
+            storageClient,
+            OtpProperties.defaults(),
+            Clock.systemUTC());
     TransactionSynchronizationManager.initSynchronization();
   }
 
@@ -751,11 +756,23 @@ class UserAccountServiceImplTest {
   }
 
   @Test
-  void forgotPassword_inactiveUser_doesNothingAndSucceeds() {
+  void forgotPassword_pendingUser_returns204AndSendsVerificationReminder() {
     UserAccount account = pendingAccount();
     when(userAccountRepository.findByEmailForUpdate(EMAIL)).thenReturn(Optional.of(account));
 
-    // Không ném lỗi
+    service.forgotPassword(new ForgotPasswordRequest(EMAIL));
+
+    verify(otpCodeRepository, never()).save(any());
+    verify(emailClient)
+        .send(eq(EMAIL), eq("FilmLink - Tài khoản chưa xác thực email"), anyString());
+  }
+
+  @Test
+  void forgotPassword_lockedUser_doesNothingAndSucceeds() {
+    UserAccount account = activeAccount("password123");
+    account.setStatus(UserAccountStatus.LOCKED);
+    when(userAccountRepository.findByEmailForUpdate(EMAIL)).thenReturn(Optional.of(account));
+
     service.forgotPassword(new ForgotPasswordRequest(EMAIL));
 
     verify(otpCodeRepository, never()).save(any());
@@ -817,14 +834,13 @@ class UserAccountServiceImplTest {
             account.getId(), OtpPurpose.PASSWORD_RESET))
         .thenReturn(Optional.of(validOtp));
 
-    when(jwtTokenProvider.generatePasswordResetToken(account.getId(), EMAIL))
-        .thenReturn("mock-reset-token-xyz");
-
     PasswordResetTokenResponse response =
         service.verifyPasswordResetOtp(new VerifyPasswordResetOtpRequest(EMAIL, OTP));
 
-    assertThat(response.resetToken()).isEqualTo("mock-reset-token-xyz");
+    assertThat(response.resetToken()).isNotBlank().hasSize(43);
     assertThat(validOtp.getConsumedAt()).isNotNull();
+    verify(passwordResetTokenRepository).invalidateAllActiveByAccountId(eq(account.getId()), any());
+    verify(passwordResetTokenRepository).save(any(PasswordResetToken.class));
   }
 
   @Test
@@ -867,16 +883,21 @@ class UserAccountServiceImplTest {
   @Test
   void resetPassword_validToken_updatesPasswordRevokesTokensPublishesEventAndRecordsAudit() {
     UserAccount account = activeAccount("oldPassword123");
-    when(jwtTokenProvider.parsePasswordResetToken("valid-token")).thenReturn(1L);
-    when(userAccountRepository.findById(1L)).thenReturn(Optional.of(account));
+    PasswordResetToken resetToken = usableResetToken(account);
+    when(passwordResetTokenRepository.findByTokenHashForUpdate(anyString()))
+        .thenReturn(Optional.of(resetToken));
 
     service.resetPassword(new ResetPasswordRequest("valid-token", "newPassword456"));
 
     assertThat(passwordEncoder.matches("newPassword456", account.getPasswordHash())).isTrue();
+    assertThat(resetToken.getConsumedAt()).isNotNull();
+    assertThat(account.getTokenVersion()).isEqualTo(1);
     verify(userAccountRepository).saveAndFlush(account);
 
-    // Thu hồi refresh token cũ
+    // Thu hồi refresh token, OTP và reset token cũ
     verify(authenticationService).revokeAllTokens(1L);
+    verify(otpCodeRepository).invalidateAllUnconsumedByAccountId(eq(1L), any());
+    verify(passwordResetTokenRepository).invalidateAllActiveByAccountId(eq(1L), any());
 
     // Phát sự kiện cảnh báo bảo mật
     verify(eventPublisher)
@@ -898,8 +919,9 @@ class UserAccountServiceImplTest {
     UserAccount account = activeAccount("TempPass123!");
     account.setRole(UserAccountRole.FILM_LAB_OWNER);
     account.setMustChangePassword(true);
-    when(jwtTokenProvider.parsePasswordResetToken("valid-token")).thenReturn(1L);
-    when(userAccountRepository.findById(1L)).thenReturn(Optional.of(account));
+    PasswordResetToken resetToken = usableResetToken(account);
+    when(passwordResetTokenRepository.findByTokenHashForUpdate(anyString()))
+        .thenReturn(Optional.of(resetToken));
 
     service.resetPassword(new ResetPasswordRequest("valid-token", "newPassword456"));
 
@@ -910,8 +932,9 @@ class UserAccountServiceImplTest {
   @Test
   void resetPassword_sameAsOldPassword_throws() {
     UserAccount account = activeAccount("currentSecret123");
-    when(jwtTokenProvider.parsePasswordResetToken("valid-token")).thenReturn(1L);
-    when(userAccountRepository.findById(1L)).thenReturn(Optional.of(account));
+    PasswordResetToken resetToken = usableResetToken(account);
+    when(passwordResetTokenRepository.findByTokenHashForUpdate(anyString()))
+        .thenReturn(Optional.of(resetToken));
 
     assertThatThrownBy(
             () -> service.resetPassword(new ResetPasswordRequest("valid-token", "currentSecret123")))
@@ -922,14 +945,152 @@ class UserAccountServiceImplTest {
 
   @Test
   void resetPassword_invalidToken_throws() {
-    when(jwtTokenProvider.parsePasswordResetToken("invalid-token"))
-        .thenThrow(new JwtException("Invalid token signature"));
+    when(passwordResetTokenRepository.findByTokenHashForUpdate(anyString()))
+        .thenReturn(Optional.empty());
 
     assertThatThrownBy(
             () -> service.resetPassword(new ResetPasswordRequest("invalid-token", "newPassword456")))
         .isInstanceOf(BusinessException.class)
         .extracting(ex -> ((BusinessException) ex).getErrorCode())
-        .isEqualTo(ErrorCode.ACCOUNT_INVALID_TOKEN);
+        .isEqualTo(ErrorCode.ACCOUNT_OTP_INVALID);
+  }
+
+  private PasswordResetToken usableResetToken(UserAccount account) {
+    PasswordResetToken token = new PasswordResetToken();
+    token.setUserAccount(account);
+    token.setTokenHash("0".repeat(64));
+    token.setCreatedAt(Instant.now().minusSeconds(60));
+    token.setExpiresAt(Instant.now().plusSeconds(600));
+    return token;
+  }
+
+  @Test
+  @DisplayName("Wave OTP-1: fixed-Clock boundary (-1s, 0s, +1s) cho verifyEmail, verifyPasswordResetOtp, resetPassword")
+  void fixedClock_otpAndResetTokenExpiryBoundaries() {
+    Instant expiresAt = Instant.parse("2026-12-25T10:05:00Z");
+
+    // 1. verifyEmail: -1s thành công; 0s và +1s trả 422 MSG11 không tăng failed_attempts
+    UserAccount pending = pendingAccount();
+    when(userAccountRepository.findByEmail(EMAIL)).thenReturn(Optional.of(pending));
+    when(authenticationService.issueTokens(pending.getId()))
+        .thenReturn(new TokenResponse("a", "r", "Bearer", 900, false));
+
+    OtpCode emailOtp0s = new OtpCode();
+    emailOtp0s.setUserAccount(pending);
+    emailOtp0s.setPurpose(OtpPurpose.EMAIL_VERIFICATION);
+    emailOtp0s.setCodeHash(passwordEncoder.encode(OTP));
+    emailOtp0s.setExpiresAt(expiresAt);
+    when(otpCodeRepository.findFirstByUserAccountIdAndPurposeOrderByCreatedAtDesc(
+            pending.getId(), OtpPurpose.EMAIL_VERIFICATION))
+        .thenReturn(Optional.of(emailOtp0s));
+
+    UserAccountServiceImpl atZero = serviceWithFixedClock(expiresAt);
+    assertThatThrownBy(() -> atZero.verifyEmail(new VerifyEmailRequest(EMAIL, OTP)))
+        .isInstanceOf(BusinessException.class)
+        .extracting(ex -> ((BusinessException) ex).getErrorCode())
+        .isEqualTo(ErrorCode.ACCOUNT_OTP_INVALID);
+    assertThat(emailOtp0s.getFailedAttempts()).isEqualTo((short) 0);
+
+    UserAccountServiceImpl atPlusOne = serviceWithFixedClock(expiresAt.plusSeconds(1));
+    assertThatThrownBy(() -> atPlusOne.verifyEmail(new VerifyEmailRequest(EMAIL, OTP)))
+        .isInstanceOf(BusinessException.class)
+        .extracting(ex -> ((BusinessException) ex).getErrorCode())
+        .isEqualTo(ErrorCode.ACCOUNT_OTP_INVALID);
+    assertThat(emailOtp0s.getFailedAttempts()).isEqualTo((short) 0);
+
+    UserAccountServiceImpl atMinusOne = serviceWithFixedClock(expiresAt.minusSeconds(1));
+    assertThat(atMinusOne.verifyEmail(new VerifyEmailRequest(EMAIL, OTP))).isNotNull();
+
+    // 2. verifyPasswordResetOtp: 0s và +1s trả 422; -1s thành công
+    UserAccount active = activeAccount("OldPass123");
+    when(userAccountRepository.findByEmail(EMAIL)).thenReturn(Optional.of(active));
+    OtpCode resetOtp = new OtpCode();
+    resetOtp.setUserAccount(active);
+    resetOtp.setPurpose(OtpPurpose.PASSWORD_RESET);
+    resetOtp.setCodeHash(passwordEncoder.encode(OTP));
+    resetOtp.setExpiresAt(expiresAt);
+    when(otpCodeRepository.findFirstByUserAccountIdAndPurposeOrderByCreatedAtDesc(
+            active.getId(), OtpPurpose.PASSWORD_RESET))
+        .thenReturn(Optional.of(resetOtp));
+
+    assertThatThrownBy(() -> atZero.verifyPasswordResetOtp(new VerifyPasswordResetOtpRequest(EMAIL, OTP)))
+        .isInstanceOf(BusinessException.class)
+        .extracting(ex -> ((BusinessException) ex).getErrorCode())
+        .isEqualTo(ErrorCode.ACCOUNT_OTP_INVALID);
+    assertThat(resetOtp.getFailedAttempts()).isEqualTo((short) 0);
+    assertThat(atMinusOne.verifyPasswordResetOtp(new VerifyPasswordResetOtpRequest(EMAIL, OTP)).resetToken())
+        .isNotBlank();
+
+    // 3. resetPassword: 0s và +1s trả 422; -1s thành công
+    PasswordResetToken prt = new PasswordResetToken();
+    prt.setUserAccount(active);
+    prt.setTokenHash("a".repeat(64));
+    prt.setCreatedAt(expiresAt.minusSeconds(900));
+    prt.setExpiresAt(expiresAt);
+    when(passwordResetTokenRepository.findByTokenHashForUpdate(anyString()))
+        .thenReturn(Optional.of(prt));
+
+    assertThatThrownBy(() -> atZero.resetPassword(new ResetPasswordRequest("tok", "NewPass456")))
+        .isInstanceOf(BusinessException.class)
+        .extracting(ex -> ((BusinessException) ex).getErrorCode())
+        .isEqualTo(ErrorCode.ACCOUNT_OTP_INVALID);
+    assertThatThrownBy(() -> atPlusOne.resetPassword(new ResetPasswordRequest("tok", "NewPass456")))
+        .isInstanceOf(BusinessException.class)
+        .extracting(ex -> ((BusinessException) ex).getErrorCode())
+        .isEqualTo(ErrorCode.ACCOUNT_OTP_INVALID);
+    atMinusOne.resetPassword(new ResetPasswordRequest("tok", "NewPass456"));
+    assertThat(prt.getConsumedAt()).isEqualTo(expiresAt.minusSeconds(1));
+  }
+
+  @Test
+  @DisplayName("Wave OTP-1 (AUD-06): resendOtp với PASSWORD_RESET gửi OTP PASSWORD_RESET và vô hiệu hoá mã cũ")
+  void resendOtp_passwordResetPurpose_sendsPasswordResetOtp() {
+    UserAccount active = activeAccount("OldPass123");
+    when(userAccountRepository.findByEmailForUpdate(EMAIL)).thenReturn(Optional.of(active));
+    when(otpCodeRepository.findFirstByUserAccountIdAndPurposeOrderByCreatedAtDesc(
+            active.getId(), OtpPurpose.PASSWORD_RESET))
+        .thenReturn(Optional.empty());
+    when(otpCodeRepository.countByUserAccountIdAndPurposeAndCreatedAtAfter(
+            eq(active.getId()), eq(OtpPurpose.PASSWORD_RESET), any()))
+        .thenReturn(0L);
+
+    service.resendOtp(new ResendOtpRequest(EMAIL, OtpPurpose.PASSWORD_RESET));
+
+    verify(otpCodeRepository).invalidateAllUnconsumed(eq(active.getId()), eq(OtpPurpose.PASSWORD_RESET), any());
+    ArgumentCaptor<OtpCode> otpCaptor = ArgumentCaptor.forClass(OtpCode.class);
+    verify(otpCodeRepository).save(otpCaptor.capture());
+    assertThat(otpCaptor.getValue().getPurpose()).isEqualTo(OtpPurpose.PASSWORD_RESET);
+    verify(emailClient).send(eq(EMAIL), eq("FilmLink - Đặt lại mật khẩu"), anyString());
+  }
+
+  @Test
+  @DisplayName("Wave OTP-1 (AUD-09): cleanupExpiredOtpsAndResetTokens chỉ xoá bản ghi cũ hết hạn/tiêu thụ và ghi audit")
+  void cleanupExpiredOtpsAndResetTokens_deletesAndAudits() {
+    Instant now = Instant.parse("2026-12-25T02:30:00Z");
+    UserAccountServiceImpl fixed = serviceWithFixedClock(now);
+    when(otpCodeRepository.deleteOldInactive(now.minus(Duration.ofDays(7)), now)).thenReturn(4);
+    when(passwordResetTokenRepository.deleteOldInactive(now.minus(Duration.ofDays(7)), now)).thenReturn(2);
+
+    int total = fixed.cleanupExpiredOtpsAndResetTokens();
+
+    assertThat(total).isEqualTo(6);
+    verify(auditLogService).recordSuccess(argThat(e -> e.action() == AuditAction.ACCOUNT_OTP_PURGED));
+  }
+
+  private UserAccountServiceImpl serviceWithFixedClock(Instant fixedInstant) {
+    return new UserAccountServiceImpl(
+        userAccountRepository,
+        otpCodeRepository,
+        passwordResetTokenRepository,
+        passwordEncoder,
+        emailClient,
+        authenticationService,
+        new UserAccountMapper(),
+        auditLogService,
+        eventPublisher,
+        storageClient,
+        OtpProperties.defaults(),
+        Clock.fixed(fixedInstant, ZoneOffset.UTC));
   }
 
   // ---------------------------------------------------------------------------

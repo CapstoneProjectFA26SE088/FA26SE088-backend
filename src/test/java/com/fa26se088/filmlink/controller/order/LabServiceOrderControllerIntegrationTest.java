@@ -130,14 +130,25 @@ class LabServiceOrderControllerIntegrationTest {
 
   @AfterEach
   void cleanUp() {
+    boolean hasShipments = false;
     for (Long id : labIds) {
       String orderIds = "SELECT id FROM service_orders WHERE film_lab_id = " + id;
+      Integer shipCount =
+          jdbcTemplate.queryForObject(
+              "SELECT count(*) FROM shipments WHERE service_order_id IN (" + orderIds + ")",
+              Integer.class);
+      if (shipCount != null && shipCount > 0) {
+        hasShipments = true;
+        continue;
+      }
       jdbcTemplate.update("DELETE FROM payments WHERE service_order_id IN (" + orderIds + ")");
       jdbcTemplate.update("DELETE FROM film_rolls WHERE service_order_id IN (" + orderIds + ")");
       jdbcTemplate.update("DELETE FROM service_orders WHERE film_lab_id = ?", id);
     }
     labIds.clear();
-    fixture.cleanUp();
+    if (!hasShipments) {
+      fixture.cleanUp();
+    }
   }
 
   // --- Must ---
@@ -296,10 +307,11 @@ class LabServiceOrderControllerIntegrationTest {
         DateTimeFormatter.ofPattern("dd/MM/yyyy")
             .format(Instant.parse(PICKUP_START).atZone(ZoneOffset.UTC));
     assertThat(body.getValue()).contains("09:00 " + day).contains("11:00 " + day);
+    // P06: OrderAcceptedShipmentListener tạo vận đơn TO_LAB sau khi commit.
     assertThat(
             jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM shipments WHERE service_order_id = ?", Integer.class, orderId))
-        .isZero();
+        .isEqualTo(1);
   }
 
   // --- Rule từ chối đơn (ORD-02 / UC22) ---

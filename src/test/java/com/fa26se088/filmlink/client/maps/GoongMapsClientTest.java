@@ -168,7 +168,7 @@ class GoongMapsClientTest {
   }
 
   @Test
-  @DisplayName("N-01 autocomplete gửi input, sessiontoken, location, api_key và đọc structured_formatting")
+  @DisplayName("Func114-UTCID01 autocomplete sends all params and reads structured_formatting")
   void autocomplete_success() {
     server
         .expect(requestTo(Matchers.startsWith(BASE_URL + GoongMapsClient.AUTOCOMPLETE_PATH + "?")))
@@ -195,7 +195,7 @@ class GoongMapsClientTest {
   }
 
   @Test
-  @DisplayName("N-01 autocomplete không gửi sessiontoken và location khi không có")
+  @DisplayName("Func114-UTCID02 autocomplete omits sessiontoken and location when absent")
   void autocomplete_optionalParamsOmitted() {
     server
         .expect(request -> assertThat(request.getURI().getRawQuery())
@@ -230,7 +230,7 @@ class GoongMapsClientTest {
   }
 
   @Test
-  @DisplayName("N-01 N-02 DEL-GEO-01 ZERO_RESULTS trả rỗng cho cả 4 chức năng")
+  @DisplayName("Func114-UTCID03 autocomplete (and the 3 other calls) return empty on ZERO_RESULTS")
   void zeroResults_returnsEmpty() {
     String body = "{\"status\": \"ZERO_RESULTS\"}";
     respondJson(GoongMapsClient.GEOCODE_PATH, body);
@@ -255,9 +255,9 @@ class GoongMapsClientTest {
     assertThat(client.placeDetail("p", null)).isEmpty();
   }
 
-  @ParameterizedTest(name = "HTTP {0}")
+  @ParameterizedTest(name = "Func114-UTCID04 [{index}] HTTP {0}")
   @ValueSource(ints = {401, 403})
-  @DisplayName("N-01 DEL-GEO-01 HTTP 401/403 được service ánh xạ thành 503")
+  @DisplayName("Func114-UTCID04 autocomplete HTTP 401/403 is mapped to 503 by the service")
   void accessDeniedHttpStatus_mapsTo503(int status) {
     server
         .expect(request -> {})
@@ -270,14 +270,14 @@ class GoongMapsClientTest {
   }
 
   @Test
-  @DisplayName("N-01 DEL-GEO-01 REQUEST_DENIED được service ánh xạ thành 503")
+  @DisplayName("Func114-UTCID05 autocomplete status REQUEST_DENIED is mapped to 503")
   void requestDenied_mapsTo503() {
     respondJson(GoongMapsClient.AUTOCOMPLETE_PATH, "{\"status\": \"REQUEST_DENIED\"}");
 
     assertMappedTo(ErrorCode.GEOCODING_SERVICE_UNAVAILABLE);
   }
 
-  @ParameterizedTest(name = "{0}")
+  @ParameterizedTest(name = "Func114-UTCID06 [{index}] {0}")
   @ValueSource(
       strings = {
         "{\"status\": \"OVER_QUERY_LIMIT\", \"predictions\": []}",
@@ -287,16 +287,16 @@ class GoongMapsClientTest {
         "<html>oops</html>",
         ""
       })
-  @DisplayName("N-01 DEL-GEO-01 OVER_QUERY_LIMIT và JSON lạ được service ánh xạ thành 502")
+  @DisplayName("Func114-UTCID06 autocomplete OVER_QUERY_LIMIT or unreadable JSON is mapped to 502")
   void quotaOrUnreadableBody_mapsTo502(String body) {
     respondJson(GoongMapsClient.AUTOCOMPLETE_PATH, body);
 
     assertMappedTo(ErrorCode.GEOCODING_API_ERROR);
   }
 
-  @ParameterizedTest(name = "HTTP {0}")
+  @ParameterizedTest(name = "Func114-UTCID07 [{index}] HTTP {0}")
   @ValueSource(ints = {404, 429, 500, 503})
-  @DisplayName("N-01 DEL-GEO-01 HTTP 5xx, 429 và 404 sai đường dẫn được service ánh xạ thành 502")
+  @DisplayName("Func114-UTCID07 autocomplete HTTP 404/429/500/503 is mapped to 502")
   void upstreamHttpError_mapsTo502(int status) {
     server.expect(request -> {}).andRespond(withStatus(HttpStatus.valueOf(status)));
 
@@ -316,7 +316,7 @@ class GoongMapsClientTest {
   }
 
   @Test
-  @DisplayName("N-01 DEL-GEO-01 read-timeout trong cấu hình có hiệu lực, timeout thành 502")
+  @DisplayName("Func114-UTCID08 autocomplete read timeout from config applies and maps to 502")
   void readTimeout_isApplied() throws IOException {
     CountDownLatch release = new CountDownLatch(1);
     HttpServer slow =
@@ -344,7 +344,7 @@ class GoongMapsClientTest {
   }
 
   @Test
-  @DisplayName("N-01 DEL-GEO-01 API key không xuất hiện trong log, kể cả DEBUG, và trong thông điệp lỗi")
+  @DisplayName("Func114-UTCID09 autocomplete never writes the API key to logs or error messages")
   void apiKey_neverLogged() {
     Logger root = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
     Level previous = root.getLevel();
@@ -392,6 +392,74 @@ class GoongMapsClientTest {
     assertThat(ApiKeyMasker.mask("không có gì")).isEqualTo("không có gì");
     assertThat(ApiKeyMasker.mask(null)).isNull();
     assertThat(properties(BASE_URL, Duration.ofSeconds(1)).toString()).doesNotContain(FAKE_KEY);
+  }
+
+  @Test
+  @DisplayName("Func114-UTCID10 autocomplete skips a prediction that has no description")
+  void autocomplete_predictionWithoutDescriptionIsSkipped() {
+    respondJson(
+        GoongMapsClient.AUTOCOMPLETE_PATH,
+        """
+        {"status": "OK", "predictions": [
+          {"place_id": "p1"},
+          {"place_id": "p2", "description": "Đủ thông tin"}]}
+        """);
+
+    assertThat(client.autocomplete(SIMPLE_QUERY))
+        .containsExactly(new MapsSuggestion("p2", "Đủ thông tin", "Đủ thông tin", null));
+    server.verify();
+  }
+
+  @Test
+  @DisplayName("Func114-UTCID11 autocomplete with latitude but no longitude sends no location")
+  void autocomplete_latitudeOnlyDoesNotSendLocation() {
+    server
+        .expect(requestTo(Matchers.startsWith(BASE_URL + GoongMapsClient.AUTOCOMPLETE_PATH + "?")))
+        .andExpect(queryParam("input", "Tran"))
+        .andExpect(
+            request -> assertThat(request.getURI().getRawQuery()).doesNotContain("location"))
+        .andRespond(
+            withSuccess("{\"status\":\"OK\",\"predictions\":[]}", MediaType.APPLICATION_JSON));
+
+    assertThat(client.autocomplete(new AutocompleteQuery("Tran", null, 21.5, null))).isEmpty();
+    server.verify();
+  }
+
+  @Test
+  @DisplayName("Func114-UTCID12 autocomplete keeps main_text and null secondary_text")
+  void autocomplete_mainTextWithoutSecondaryText() {
+    respondJson(
+        GoongMapsClient.AUTOCOMPLETE_PATH,
+        """
+        {"status": "OK", "predictions": [
+          {"place_id": "p1", "description": "Trần Duy Hưng, Hà Nội",
+           "structured_formatting": {"main_text": "Trần Duy Hưng"}}]}
+        """);
+
+    assertThat(client.autocomplete(SIMPLE_QUERY))
+        .containsExactly(
+            new MapsSuggestion("p1", "Trần Duy Hưng, Hà Nội", "Trần Duy Hưng", null));
+    server.verify();
+  }
+
+  @Test
+  @DisplayName("Func114-UTCID13 autocomplete encodes & and + in the input value")
+  void autocomplete_encodesSpecialCharactersInInput() {
+    server
+        .expect(requestTo(Matchers.startsWith(BASE_URL + GoongMapsClient.AUTOCOMPLETE_PATH + "?")))
+        .andExpect(
+            request ->
+                assertThat(
+                        URLDecoder.decode(request.getURI().getRawQuery(), StandardCharsets.UTF_8))
+                    .contains("input=Trần & Co+1"))
+        // "&", "+" phải được encode, không tách thành tham số khác.
+        .andExpect(request -> assertThat(request.getURI().getRawQuery()).contains("%26", "%2B"))
+        .andRespond(
+            withSuccess("{\"status\":\"OK\",\"predictions\":[]}", MediaType.APPLICATION_JSON));
+
+    assertThat(client.autocomplete(new AutocompleteQuery("Trần & Co+1", null, null, null)))
+        .isEmpty();
+    server.verify();
   }
 
   /** Gọi autocomplete qua service thật, kiểm mã lỗi và message trả cho FE không lộ key. */

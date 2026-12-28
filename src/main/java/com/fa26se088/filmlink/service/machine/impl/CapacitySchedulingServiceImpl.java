@@ -3,6 +3,7 @@ package com.fa26se088.filmlink.service.machine.impl;
 import com.fa26se088.filmlink.dto.machine.CapacityProposal;
 import com.fa26se088.filmlink.dto.machine.CapacityRequest;
 import com.fa26se088.filmlink.dto.machine.DayAllocation;
+import com.fa26se088.filmlink.dto.machine.DayCapacity;
 import com.fa26se088.filmlink.dto.machine.ExpressAvailability;
 import com.fa26se088.filmlink.dto.machine.RollGroup;
 import com.fa26se088.filmlink.entity.BaseEntity;
@@ -30,6 +31,7 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -309,6 +311,78 @@ public class CapacitySchedulingServiceImpl implements CapacitySchedulingService 
   }
 
   @Override
+  @Transactional(readOnly = true)
+  public List<DayCapacity> getDailyCapacity(
+      Long filmLabId,
+      LocalDate from,
+      int days,
+      MachineType machineType,
+      Long filmProcessId,
+      Long filmFormatId) {
+    FilmLab lab =
+        filmLabRepository
+            .findById(filmLabId)
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.LAB_NOT_FOUND, "Không tìm thấy Film Lab với ID " + filmLabId));
+    List<Machine> machines = machineRepository.findWithCatalogByFilmLabId(filmLabId);
+    machineRepository.findWithWorkingHoursByFilmLabId(filmLabId);
+    if (machines.stream().noneMatch(machine -> machine.getStatus() == MachineStatus.ACTIVE)) {
+      throw new BusinessException(
+          ErrorCode.LAB_MACHINES_NOT_READY,
+          "Lab chưa có máy nào đang hoạt động nên chưa có lịch công suất.");
+    }
+
+    List<MachineSnapshot> snapshots = machines.stream().map(this::toMachineSnapshot).toList();
+    // Lịch công suất không tính ngày hẹn trả nên không cần đệm QC và số ngày cam kết.
+    LabScheduleConfig labConfig =
+        new LabScheduleConfig(
+            buildOpeningHours(lab.getId(), machines), 0, expressDailyCapPercent(lab), 0);
+    return engine.dailyCapacity(
+        labConfig,
+        snapshots,
+        loadActiveIncidents(filmLabId),
+        servedGroups(snapshots, filmProcessId, filmFormatId),
+        machineType,
+        from,
+        days);
+  }
+
+  /**
+   * Các cặp quy trình và khổ phim mà lab khai báo đủ cả máy tráng lẫn máy scan, theo cấu hình máy
+   * (không xét trạng thái, để cặp đang mất hết công suất vì sự cố vẫn hiện với công suất 0).
+   */
+  private static List<RollGroup> servedGroups(
+      List<MachineSnapshot> machines, Long filmProcessId, Long filmFormatId) {
+    Set<Long> scannedFormats =
+        machines.stream()
+            .filter(machine -> machine.machineType() == MachineType.SCANNER)
+            .flatMap(machine -> machine.formatIds().stream())
+            .collect(Collectors.toSet());
+    List<RollGroup> groups = new ArrayList<>();
+    for (MachineSnapshot machine : machines) {
+      if (machine.machineType() != MachineType.PROCESSOR) {
+        continue;
+      }
+      for (Long processId : machine.processIds()) {
+        for (Long formatId : machine.formatIds()) {
+          if (scannedFormats.contains(formatId)
+              && (filmProcessId == null || filmProcessId.equals(processId))
+              && (filmFormatId == null || filmFormatId.equals(formatId))) {
+            groups.add(new RollGroup(processId, formatId, 1, 0));
+          }
+        }
+      }
+    }
+    return groups.stream()
+        .distinct()
+        .sorted(
+            Comparator.comparing(RollGroup::filmProcessId).thenComparing(RollGroup::filmFormatId))
+        .toList();
+  }
+
+  @Override
   @Transactional
   public void release(Long serviceOrderId) {
     Objects.requireNonNull(serviceOrderId, "serviceOrderId must not be null");
@@ -351,9 +425,24 @@ public class CapacitySchedulingServiceImpl implements CapacitySchedulingService 
 
   private LabScheduleConfig buildLabScheduleConfig(
       FilmLab lab, List<Machine> machines, CapacityRequest request) {
+    int qcBufferHours = lab.getQcBufferHours() != null ? lab.getQcBufferHours() : 0;
+    return new LabScheduleConfig(
+        buildOpeningHours(lab.getId(), machines),
+        qcBufferHours,
+        expressDailyCapPercent(lab),
+        resolveCommitmentWorkingDays(lab, request));
+  }
+
+  private static Integer expressDailyCapPercent(FilmLab lab) {
+    return lab.getExpressDailyCapPercent() != null
+        ? lab.getExpressDailyCapPercent().intValue()
+        : null;
+  }
+
+  private Map<Short, WorkingWindow> buildOpeningHours(Long filmLabId, List<Machine> machines) {
     Map<Short, WorkingWindow> openingHours = new HashMap<>();
     List<FilmLabOpeningHour> labHours =
-        filmLabOpeningHourRepository.findByFilmLabIdOrderByDayOfWeek(lab.getId());
+        filmLabOpeningHourRepository.findByFilmLabIdOrderByDayOfWeek(filmLabId);
     for (FilmLabOpeningHour hour : labHours) {
       openingHours.put(
           hour.getDayOfWeek(),
@@ -388,15 +477,7 @@ public class CapacitySchedulingServiceImpl implements CapacitySchedulingService 
       }
     }
 
-    int qcBufferHours = lab.getQcBufferHours() != null ? lab.getQcBufferHours() : 0;
-    Integer expressCapPercent =
-        lab.getExpressDailyCapPercent() != null
-            ? lab.getExpressDailyCapPercent().intValue()
-            : null;
-    int commitmentWorkingDays = resolveCommitmentWorkingDays(lab, request);
-
-    return new LabScheduleConfig(
-        openingHours, qcBufferHours, expressCapPercent, commitmentWorkingDays);
+    return openingHours;
   }
 
   private int resolveCommitmentWorkingDays(FilmLab lab, CapacityRequest request) {

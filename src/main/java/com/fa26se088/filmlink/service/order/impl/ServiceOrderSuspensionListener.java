@@ -72,6 +72,7 @@ public class ServiceOrderSuspensionListener {
   private final UserAccountService userAccountService;
   private final AuditLogService auditLogService;
   private final ApplicationEventPublisher eventPublisher;
+  private final OrderShipmentStatusReader orderShipmentStatusReader;
 
   /**
    * BR-36: khoá tài khoản → mọi đơn đang mở ({@link #SUSPENDABLE_STATUSES}) của tài khoản chuyển
@@ -154,6 +155,12 @@ public class ServiceOrderSuspensionListener {
             "Service order {} stays SUSPENDED: other party {} is still locked",
             order.getId(),
             otherParty);
+        continue;
+      }
+      if (orderShipmentStatusReader.hasLostShipment(order.getId())) {
+        log.info(
+            "Service order {} stays SUSPENDED: shipment is currently LOST",
+            order.getId());
         continue;
       }
       ServiceOrderStatus restored = order.getStatusBeforeSuspension();

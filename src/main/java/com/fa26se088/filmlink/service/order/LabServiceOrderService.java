@@ -3,6 +3,7 @@ package com.fa26se088.filmlink.service.order;
 import com.fa26se088.filmlink.dto.archive.request.SetFullResolutionLinkRequest;
 import com.fa26se088.filmlink.dto.archive.response.ScanFileResponse;
 import com.fa26se088.filmlink.dto.common.PageResponse;
+import com.fa26se088.filmlink.dto.delivery.response.ShipmentResponse;
 import com.fa26se088.filmlink.dto.order.request.ConfirmFilmReceiptRequest;
 import com.fa26se088.filmlink.dto.order.request.ConfirmScheduleRequest;
 import com.fa26se088.filmlink.dto.order.request.RecordFilmReturnRequest;
@@ -177,4 +178,7 @@ public interface LabServiceOrderService {
       Long orderId,
       RecordFilmReturnRequest request,
       List<MultipartFile> photos);
+
+  /** UC21: danh sách vận đơn của đơn dịch vụ thuộc Film Lab (đơn lab khác -> 404). */
+  List<ShipmentResponse> getLabOrderShipments(Long ownerAccountId, Long orderId);
 }

@@ -1,27 +1,35 @@
 package com.fa26se088.filmlink.controller.account;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fa26se088.filmlink.client.notification.EmailClient;
 import com.fa26se088.filmlink.dto.account.request.SubmitLabApplicationRequest;
+import com.fa26se088.filmlink.entity.account.UserAccount;
 import com.fa26se088.filmlink.entity.account.enums.LabApplicationStatus;
+import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
+import com.fa26se088.filmlink.entity.account.enums.UserAccountStatus;
 import com.fa26se088.filmlink.repository.account.LabRegistrationApplicationRepository;
+import com.fa26se088.filmlink.repository.account.UserAccountRepository;
 import com.fa26se088.filmlink.repository.masterdata.FilmFormatRepository;
 import com.fa26se088.filmlink.repository.masterdata.FilmProcessRepository;
 import com.fa26se088.filmlink.repository.masterdata.ServiceTypeRepository;
+import com.fa26se088.filmlink.security.JwtTokenProvider;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,6 +38,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -59,6 +69,10 @@ class LabApplicationControllerIntegrationTest {
     private FilmFormatRepository filmFormatRepository;
     @Autowired
     private JdbcTemplate jdbcTemplate;
+    @Autowired
+    private UserAccountRepository userAccountRepository;
+    @Autowired
+    private JwtTokenProvider jwtTokenProvider;
 
     @MockitoBean
     private EmailClient emailClient;
@@ -121,7 +135,8 @@ class LabApplicationControllerIntegrationTest {
                         multipart(API_PATH)
                                 .file(dataPart)
                                 .file(doc1)
-                                .file(doc2))
+                                .file(doc2)
+                                .param("documentTypes", "BUSINESS_LICENSE", "OTHER"))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.id").isNumber())
                 .andExpect(jsonPath("$.applicationCode").value(matchesPattern("^LA[0-9]{6}[0-9A-Z]{6}$")))
@@ -130,6 +145,8 @@ class LabApplicationControllerIntegrationTest {
                 .andExpect(jsonPath("$.status").value(LabApplicationStatus.PENDING_REVIEW.name()))
                 .andExpect(jsonPath("$.isDuplicateSuspected").value(false))
                 .andExpect(jsonPath("$.documents.length()").value(2))
+                .andExpect(jsonPath("$.documents[0].documentType").value("BUSINESS_LICENSE"))
+                .andExpect(jsonPath("$.documents[1].documentType").value("OTHER"))
                 .andReturn()
                 .getResponse()
                 .getContentAsString(StandardCharsets.UTF_8);
@@ -167,7 +184,7 @@ class LabApplicationControllerIntegrationTest {
                 "%PDF-1.4 sample content".getBytes(StandardCharsets.UTF_8));
 
         String responseBody = mockMvc
-                .perform(multipart(API_PATH).file(dataPart).file(doc))
+                .perform(multipart(API_PATH).file(dataPart).file(doc).param("documentTypes", "BUSINESS_LICENSE"))
                 .andExpect(status().isCreated())
                 .andReturn()
                 .getResponse()
@@ -205,14 +222,16 @@ class LabApplicationControllerIntegrationTest {
                 mockMvc.perform(
                                 multipart(API_PATH)
                                         .file(dataPart(labName, "0312345679"))
-                                        .file(pdf("big.pdf", 12 * 1024 * 1024)))
+                                        .file(pdf("big.pdf", 12 * 1024 * 1024))
+                                        .param("documentTypes", "BUSINESS_LICENSE"))
                         .andReturn()
                         .getResponse();
         MockHttpServletResponse noTaxCodeResponse =
                 mockMvc.perform(
                                 multipart(API_PATH)
                                         .file(dataPart(labName, null))
-                                        .file(pdf("license.pdf", 100)))
+                                        .file(pdf("license.pdf", 100))
+                                        .param("documentTypes", "BUSINESS_LICENSE"))
                         .andReturn()
                         .getResponse();
 
@@ -303,7 +322,177 @@ class LabApplicationControllerIntegrationTest {
                 new byte[] { 1, 2 });
 
         mockMvc
-                .perform(multipart(API_PATH).file(dataPart).file(doc))
+                .perform(multipart(API_PATH).file(dataPart).file(doc).param("documentTypes", "BUSINESS_LICENSE"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("P05-01 Thiếu BUSINESS_LICENSE -> 400 LAB_APPLICATION_LICENSE_REQUIRED; lệch độ dài documentTypes -> 400")
+    void p05_submit_missingLicenseOrMismatchedDocumentTypes_returns400() throws Exception {
+        mockMvc
+                .perform(
+                        multipart(API_PATH)
+                                .file(dataPart("No License Lab", "0312345680"))
+                                .file(pdf("other.pdf", 100))
+                                .param("documentTypes", "OTHER"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("LAB_APPLICATION_LICENSE_REQUIRED"));
+
+        mockMvc
+                .perform(
+                        multipart(API_PATH)
+                                .file(dataPart("Mismatch Lab", "0312345681"))
+                                .file(pdf("doc1.pdf", 100))
+                                .file(pdf("doc2.pdf", 100))
+                                .param("documentTypes", "BUSINESS_LICENSE"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    @DisplayName("P05-02 Admin yêu cầu bổ sung -> AWAITING_INFORMATION (reviewed_at=NULL), Guest PUT cập nhật -> PENDING_REVIEW, sai email 404, version conflict 409")
+    void p05_moreInfoFlow_endToEnd() throws Exception {
+        String tag = UUID.randomUUID().toString().substring(0, 8);
+        UserAccount admin = new UserAccount();
+        admin.setEmail("p05-admin-" + tag + "@test.com");
+        admin.setPasswordHash("hashed");
+        admin.setFullName("Admin P05");
+        admin.setRole(UserAccountRole.ADMIN);
+        admin.setStatus(UserAccountStatus.ACTIVE);
+        admin.setEmailVerifiedAt(java.time.Instant.now());
+        admin.setTermsAcceptedAt(java.time.Instant.now());
+        admin = userAccountRepository.save(admin);
+        String adminToken =
+                jwtTokenProvider.generateAccessToken(admin.getId(), admin.getEmail(), UserAccountRole.ADMIN);
+
+        String submitBody =
+                mockMvc
+                        .perform(
+                                multipart(API_PATH)
+                                        .file(dataPart("MoreInfo Lab " + tag, "0312345682"))
+                                        .file(pdf("license.pdf", 100))
+                                        .param("documentTypes", "BUSINESS_LICENSE"))
+                        .andExpect(status().isCreated())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(StandardCharsets.UTF_8);
+        JsonNode created = objectMapper.readTree(submitBody);
+        long appId = created.get("id").asLong();
+        String appCode = created.get("applicationCode").asText();
+        createdApplicationIds.add(appId);
+
+        String detailBefore =
+                mockMvc
+                        .perform(
+                                get("/api/v1/admin/lab-applications/{id}", appId)
+                                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString(StandardCharsets.UTF_8);
+        int version = objectMapper.readTree(detailBefore).get("version").asInt();
+
+        // Stale version -> 409 LAB_APPLICATION_CONFLICT
+        mockMvc
+                .perform(
+                        post("/api/v1/admin/lab-applications/{id}/information-requests", appId)
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        """
+                                        {"message": "Vui lòng bổ sung bản chụp rõ nét hơn của giấy phép.", "version": 99}
+                                        """))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LAB_APPLICATION_CONFLICT"));
+
+        // Valid request -> AWAITING_INFORMATION, reviewed_at = NULL
+        mockMvc
+                .perform(
+                        post("/api/v1/admin/lab-applications/{id}/information-requests", appId)
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        """
+                                        {"message": "Vui lòng bổ sung bản chụp rõ nét hơn của giấy phép.", "version": %d}
+                                        """
+                                                .formatted(version)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("AWAITING_INFORMATION"))
+                .andExpect(jsonPath("$.reviewedAt").doesNotExist())
+                .andExpect(jsonPath("$.infoRequestNote").value("Vui lòng bổ sung bản chụp rõ nét hơn của giấy phép."));
+
+        // Admin detail exposes documentType + signed url
+        mockMvc
+                .perform(
+                        get("/api/v1/admin/lab-applications/{id}", appId)
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.documents[0].documentType").value("BUSINESS_LICENSE"))
+                .andExpect(jsonPath("$.documents[0].url").isNotEmpty());
+
+        // Wrong contactEmail -> 404 (anti-enumeration)
+        SubmitLabApplicationRequest wrongEmailReq =
+                new SubmitLabApplicationRequest(
+                        "MoreInfo Lab Updated",
+                        "0312345682",
+                        "12 Ly Tu Trong",
+                        "Quan 1",
+                        "TP Ho Chi Minh",
+                        "wrong@filmclub.vn",
+                        "0912345678",
+                        Set.of(activeServiceTypeId),
+                        Set.of(activeFilmProcessId),
+                        Set.of(activeFilmFormatId));
+        mockMvc
+                .perform(
+                        multipart(HttpMethod.PUT, API_PATH + "/" + appCode)
+                                .file(
+                                        new MockMultipartFile(
+                                                "data",
+                                                "",
+                                                MediaType.APPLICATION_JSON_VALUE,
+                                                objectMapper.writeValueAsBytes(wrongEmailReq))))
+                .andExpect(status().isNotFound());
+
+        // Matching contactEmail (case-insensitive) -> PENDING_REVIEW + infoUpdatedAt set
+        SubmitLabApplicationRequest validUpdateReq =
+                new SubmitLabApplicationRequest(
+                        "MoreInfo Lab Updated " + tag,
+                        "0312345682",
+                        "12 Ly Tu Trong",
+                        "Quan 1",
+                        "TP Ho Chi Minh",
+                        "F0203@FILMCLUB.VN",
+                        "0912345678",
+                        Set.of(activeServiceTypeId),
+                        Set.of(activeFilmProcessId),
+                        Set.of(activeFilmFormatId));
+        mockMvc
+                .perform(
+                        multipart(HttpMethod.PUT, API_PATH + "/" + appCode)
+                                .file(
+                                        new MockMultipartFile(
+                                                "data",
+                                                "",
+                                                MediaType.APPLICATION_JSON_VALUE,
+                                                objectMapper.writeValueAsBytes(validUpdateReq))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PENDING_REVIEW"))
+                .andExpect(jsonPath("$.labName").value("MoreInfo Lab Updated " + tag))
+                .andExpect(jsonPath("$.infoUpdatedAt").isNotEmpty());
+
+        // PUT again when status is PENDING_REVIEW (not AWAITING_INFORMATION) -> 409
+        mockMvc
+                .perform(
+                        multipart(HttpMethod.PUT, API_PATH + "/" + appCode)
+                                .file(
+                                        new MockMultipartFile(
+                                                "data",
+                                                "",
+                                                MediaType.APPLICATION_JSON_VALUE,
+                                                objectMapper.writeValueAsBytes(validUpdateReq))))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("LAB_APPLICATION_ALREADY_REVIEWED"));
+
+        assertThat(applicationCount("MoreInfo Lab Updated " + tag)).isEqualTo(1);
     }
 }

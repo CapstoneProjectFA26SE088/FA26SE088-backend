@@ -36,7 +36,7 @@ class LabRecommendationScorerTest {
   }
 
   @Test
-  @DisplayName("B1-01 điểm tối đa: khớp hồ sơ, sát nhà, 5 sao, 100% đúng hạn, từng đặt → 100")
+  @DisplayName("Func107-UTCID01 score of perfect lab (match, 0 km, 5 stars, 100% on time) is 100")
   void score_perfect_is100() {
     Breakdown breakdown =
         LabRecommendationScorer.score(
@@ -46,7 +46,7 @@ class LabRecommendationScorerTest {
   }
 
   @Test
-  @DisplayName("B1-01 điểm thấp nhất: không khớp, ở mép bán kính, 1 sao, 0% đúng hạn → 0")
+  @DisplayName("Func107-UTCID02 score of worst lab (no match, radius edge, 1 star, 0%) is 0")
   void score_worst_is0() {
     LabInput worst =
         new LabInput(1, 10.0, Set.of(F135), Set.of(C41), null, 1.0, 3, 0.0, false, 50_000L);
@@ -59,7 +59,8 @@ class LabRecommendationScorerTest {
   }
 
   @Test
-  @DisplayName("B1-01 thiếu dữ liệu: chưa review, chưa đủ đơn, không sở thích → trung tính 0,5")
+  @DisplayName(
+      "Func107-UTCID03 score with no review, no on-time data, no preference is neutral 0.5")
   void score_missingData_isNeutral() {
     Breakdown breakdown =
         LabRecommendationScorer.score(lab(1, 5.0, null, null, false), Preferences.NONE, 10.0);
@@ -73,7 +74,7 @@ class LabRecommendationScorerTest {
   }
 
   @Test
-  @DisplayName("B1-01 không có toạ độ: bỏ yếu tố khoảng cách, điểm chia trên 75 trọng số còn lại")
+  @DisplayName("Func107-UTCID04 score without coordinates drops distance and divides by 75")
   void score_withoutCoordinates_dropsDistance() {
     Breakdown breakdown =
         LabRecommendationScorer.score(
@@ -84,7 +85,7 @@ class LabRecommendationScorerTest {
   }
 
   @Test
-  @DisplayName("B1-01 khoảng cách tuyến tính trong bán kính: gần hơn điểm cao hơn")
+  @DisplayName("Func107-UTCID05 score distance is linear inside radius: nearer lab scores higher")
   void score_distanceIsLinear() {
     Preferences preferences = new Preferences(Set.of(F120), Set.of(E6));
     Breakdown near = LabRecommendationScorer.score(lab(1, 2.0, 4.0, 0.9, false), preferences, 10.0);
@@ -96,7 +97,7 @@ class LabRecommendationScorerTest {
   }
 
   @Test
-  @DisplayName("B1-01 tất định: cùng input gọi nhiều lần cho cùng điểm và cùng câu lý do")
+  @DisplayName("Func107-UTCID06 score is deterministic over 20 calls with the same input")
   void score_isDeterministic() {
     LabInput input = lab(7, 2.34, 4.5, 0.95, false);
     Preferences preferences = new Preferences(Set.of(F120), Set.of(E6));
@@ -111,7 +112,7 @@ class LabRecommendationScorerTest {
   }
 
   @Test
-  @DisplayName("B1-01 BR-28 điểm không dùng hoa hồng: input không có hoa hồng, hai lab như nhau bằng điểm")
+  @DisplayName("Func107-UTCID07 score has no commission factor (BR-28)")
   void score_hasNoCommissionFactor() {
     // LabInput không có trường tỉ lệ hoa hồng: hai lab chỉ khác hoa hồng là hai input giống hệt.
     assertThat(LabInput.class.getRecordComponents())
@@ -125,6 +126,68 @@ class LabRecommendationScorerTest {
         LabRecommendationScorer.score(lab(2, 3.0, 4.0, 0.9, false), preferences, 10.0);
 
     assertThat(labWithHighCommission.score()).isEqualTo(labWithZeroCommission.score());
+  }
+
+  @Test
+  @DisplayName(
+      "Func107-UTCID08 score of lab 15 km away in a 10 km radius clamps distance to 0")
+  void score_beyondRadiusClampsDistanceToZero() {
+    Breakdown breakdown =
+        LabRecommendationScorer.score(
+            lab(1, 15.0, 4.0, 0.9, false), new Preferences(Set.of(F120), Set.of(E6)), 10.0);
+
+    assertThat(breakdown.distance()).isEqualTo(0.0);
+    // (35*1 + 25*0 + 15*0.75 + 15*0.9 + 10*0) / 100 * 100 = 59.75 → 59.8
+    assertThat(breakdown.score()).isEqualTo(59.8);
+  }
+
+  @Test
+  @DisplayName("Func107-UTCID09 score clamps rating 6.0 and on-time 1.5 to factor 1.0")
+  void score_outOfRangeRatingAndOnTimeAreClamped() {
+    Breakdown breakdown =
+        LabRecommendationScorer.score(
+            lab(1, 0.0, 6.0, 1.5, true), new Preferences(Set.of(F120), Set.of(E6)), 10.0);
+
+    assertThat(breakdown.rating()).isEqualTo(1.0);
+    assertThat(breakdown.onTime()).isEqualTo(1.0);
+    assertThat(breakdown.score()).isEqualTo(100.0);
+  }
+
+  @Test
+  @DisplayName("Func107-UTCID10 score with radius 0 drops the distance factor")
+  void score_zeroRadiusDropsDistance() {
+    Breakdown breakdown =
+        LabRecommendationScorer.score(
+            lab(1, 2.0, 5.0, 1.0, true), new Preferences(Set.of(F120), Set.of(E6)), 0.0);
+
+    assertThat(breakdown.distance()).isNull();
+    assertThat(breakdown.score()).isEqualTo(100.0);
+  }
+
+  @Test
+  @DisplayName(
+      "Func107-UTCID11 score of lab without coordinates inside a radius gives distance 0")
+  void score_labWithoutCoordinatesGetsZeroDistance() {
+    Breakdown breakdown =
+        LabRecommendationScorer.score(
+            lab(1, null, 5.0, 1.0, true), new Preferences(Set.of(F120), Set.of(E6)), 10.0);
+
+    assertThat(breakdown.distance()).isEqualTo(0.0);
+    // (35 + 25*0 + 15 + 15 + 10) / 100 * 100 = 75
+    assertThat(breakdown.score()).isEqualTo(75.0);
+  }
+
+  @Test
+  @DisplayName(
+      "Func107-UTCID12 score with format matched and process not matched gives profile 0.5")
+  void score_partialProfileMatchIsHalf() {
+    Breakdown breakdown =
+        LabRecommendationScorer.score(
+            lab(1, 0.0, 5.0, 1.0, true), new Preferences(Set.of(F120), Set.of(C41)), 10.0);
+
+    assertThat(breakdown.profile()).isEqualTo(0.5);
+    // (35*0.5 + 25 + 15 + 15 + 10) / 100 * 100 = 82.5
+    assertThat(breakdown.score()).isEqualTo(82.5);
   }
 
   @Test

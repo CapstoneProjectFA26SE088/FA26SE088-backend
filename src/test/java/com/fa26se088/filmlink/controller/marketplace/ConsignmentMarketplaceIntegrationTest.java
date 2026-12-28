@@ -119,7 +119,7 @@ class ConsignmentMarketplaceIntegrationTest {
     when(paymentGatewayClient.provider()).thenReturn("VNPAY");
     when(paymentGatewayClient.isConfigured()).thenReturn(true);
     when(paymentGatewayClient.buildPaymentUrl(
-            anyString(), anyLong(), anyString(), any(), anyString(), anyString()))
+            anyString(), anyLong(), anyString(), any(), anyString(), anyString(), any(), any(), any()))
         .thenAnswer(
             i ->
                 "https://sandbox.vnpayment.vn/paymentv2/vpcpay.html?vnp_TxnRef="
@@ -167,6 +167,18 @@ class ConsignmentMarketplaceIntegrationTest {
                 "ALTER TABLE consignment_handovers DISABLE TRIGGER consignment_handovers_append_only");
             jdbcTemplate.execute(
                 "ALTER TABLE price_offers DISABLE TRIGGER price_offers_immutable");
+            jdbcTemplate.execute(
+                "ALTER TABLE consignment_price_agreements"
+                    + " DISABLE TRIGGER consignment_price_agreements_append_only");
+            jdbcTemplate.execute(
+                "ALTER TABLE reference_price_snapshots"
+                    + " DISABLE TRIGGER reference_price_snapshots_append_only");
+            jdbcTemplate.execute(
+                "ALTER TABLE condition_reports"
+                    + " DISABLE TRIGGER condition_reports_lock_after_publish");
+            jdbcTemplate.execute(
+                "ALTER TABLE condition_report_checks"
+                    + " DISABLE TRIGGER condition_report_checks_lock_after_publish");
 
             jdbcTemplate.update(
                 "DELETE FROM payout_items WHERE consignment_sale_id IN (" + saleIds + ")");
@@ -193,10 +205,27 @@ class ConsignmentMarketplaceIntegrationTest {
                     + ")");
             jdbcTemplate.update(
                 "DELETE FROM consignment_handovers WHERE consignment_sale_id IN (" + saleIds + ")");
+            jdbcTemplate.update(
+                "DELETE FROM market_price_observations WHERE consignment_sale_id IN ("
+                    + saleIds
+                    + ")");
             jdbcTemplate.update("DELETE FROM consignment_sales WHERE film_lab_id = ?", id);
             jdbcTemplate.update("DELETE FROM consignment_listings WHERE film_lab_id = ?", id);
             jdbcTemplate.update(
+                "DELETE FROM price_exception_reviews WHERE reference_snapshot_id IN"
+                    + " (SELECT id FROM reference_price_snapshots WHERE consignment_item_id IN ("
+                    + itemIds
+                    + "))");
+            jdbcTemplate.update(
+                "DELETE FROM consignment_price_agreements WHERE consignment_item_id IN ("
+                    + itemIds
+                    + ")");
+            jdbcTemplate.update(
                 "DELETE FROM price_offers WHERE consignment_item_id IN (" + itemIds + ")");
+            jdbcTemplate.update(
+                "DELETE FROM reference_price_snapshots WHERE consignment_item_id IN ("
+                    + itemIds
+                    + ")");
             jdbcTemplate.update(
                 "DELETE FROM condition_report_checks WHERE condition_report_id IN"
                     + " (SELECT id FROM condition_reports WHERE consignment_item_id IN ("
@@ -215,6 +244,18 @@ class ConsignmentMarketplaceIntegrationTest {
             jdbcTemplate.update("DELETE FROM consignment_bookings WHERE film_lab_id = ?", id);
             jdbcTemplate.update("DELETE FROM consignment_lab_settings WHERE film_lab_id = ?", id);
 
+            jdbcTemplate.execute(
+                "ALTER TABLE condition_report_checks"
+                    + " ENABLE TRIGGER condition_report_checks_lock_after_publish");
+            jdbcTemplate.execute(
+                "ALTER TABLE condition_reports"
+                    + " ENABLE TRIGGER condition_reports_lock_after_publish");
+            jdbcTemplate.execute(
+                "ALTER TABLE reference_price_snapshots"
+                    + " ENABLE TRIGGER reference_price_snapshots_append_only");
+            jdbcTemplate.execute(
+                "ALTER TABLE consignment_price_agreements"
+                    + " ENABLE TRIGGER consignment_price_agreements_append_only");
             jdbcTemplate.execute("ALTER TABLE price_offers ENABLE TRIGGER price_offers_immutable");
             jdbcTemplate.execute(
                 "ALTER TABLE consignment_handovers ENABLE TRIGGER consignment_handovers_append_only");
@@ -943,7 +984,15 @@ class ConsignmentMarketplaceIntegrationTest {
     String webReturn = "https://web.example.test/payments/vnpay-return";
     when(paymentGatewayClient.isAllowedReturnUrl(webReturn)).thenReturn(true);
     when(paymentGatewayClient.buildPaymentUrl(
-            anyString(), anyLong(), anyString(), any(), anyString(), anyString(), anyString()))
+            anyString(),
+            anyLong(),
+            anyString(),
+            any(),
+            anyString(),
+            anyString(),
+            anyString(),
+            any(),
+            any()))
         .thenAnswer(i -> "https://sandbox.vnpayment.vn/pay?vnp_ReturnUrl=" + i.getArgument(6));
 
     mockMvc

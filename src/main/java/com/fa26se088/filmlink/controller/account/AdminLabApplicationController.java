@@ -2,6 +2,7 @@ package com.fa26se088.filmlink.controller.account;
 
 import com.fa26se088.filmlink.dto.account.request.ApproveLabApplicationRequest;
 import com.fa26se088.filmlink.dto.account.request.RejectLabApplicationRequest;
+import com.fa26se088.filmlink.dto.account.request.RequestLabApplicationInfoRequest;
 import com.fa26se088.filmlink.dto.account.response.AdminLabApplicationSummaryResponse;
 import com.fa26se088.filmlink.dto.account.response.LabApplicationResponse;
 import com.fa26se088.filmlink.dto.common.PageResponse;
@@ -77,5 +78,21 @@ public class AdminLabApplicationController {
       @AuthenticationPrincipal AuthenticatedAccount account) {
     Long adminAccountId = account != null ? account.id() : null;
     return labApplicationAdminService.rejectApplication(id, request, adminAccountId);
+  }
+
+  /** Yêu cầu người nộp đơn bổ sung thông tin hồ sơ (UC08). */
+  @PostMapping("/{id}/information-requests")
+  @Operation(
+      summary = "Yêu cầu bổ sung thông tin đơn đăng ký lab (UC08)",
+      description =
+          "Chuyển trạng thái PENDING_REVIEW -> AWAITING_INFORMATION, giữ reviewed_at = NULL, gửi"
+              + " email thông báo và ghi audit. Mã lỗi: LAB_APPLICATION_ALREADY_REVIEWED (409),"
+              + " LAB_APPLICATION_CONFLICT (409).")
+  public LabApplicationResponse requestInformation(
+      @PathVariable Long id,
+      @Valid @RequestBody RequestLabApplicationInfoRequest request,
+      @AuthenticationPrincipal AuthenticatedAccount account) {
+    Long adminAccountId = account != null ? account.id() : null;
+    return labApplicationAdminService.requestInformation(id, request, adminAccountId);
   }
 }

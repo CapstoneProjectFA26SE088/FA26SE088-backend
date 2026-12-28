@@ -1,6 +1,7 @@
 package com.fa26se088.filmlink.repository.marketplace;
 
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentSale;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentSaleCancellationReason;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentSaleStatus;
 import jakarta.persistence.LockModeType;
 import java.time.Instant;
@@ -39,6 +40,21 @@ public interface ConsignmentSaleRepository extends JpaRepository<ConsignmentSale
           + " ORDER BY s.id")
   List<ConsignmentSale> findOverdueForUpdate(
       @Param("status") ConsignmentSaleStatus status, @Param("now") Instant now);
+
+  /** Danh sách ID giao dịch chưa thanh toán đã quá hạn để job xử lý từng bản ghi trong REQUIRES_NEW. */
+  @Query(
+      "SELECT s.id FROM ConsignmentSale s WHERE s.status = :status AND s.paymentDueAt < :now"
+          + " ORDER BY s.id")
+  List<Long> findOverdueIds(
+      @Param("status") ConsignmentSaleStatus status, @Param("now") Instant now);
+
+  /** Đếm số lần người mua để hết hạn thanh toán trên cùng tin đăng trong cửa sổ thời gian (chống giữ hàng). */
+  long countByBuyerAccountIdAndConsignmentListingIdAndStatusAndCancellationReasonAndCancelledAtAfter(
+      Long buyerAccountId,
+      Long consignmentListingId,
+      ConsignmentSaleStatus status,
+      ConsignmentSaleCancellationReason cancellationReason,
+      Instant since);
 
   /** Giao dịch đã bàn giao và hết thời gian yêu cầu trả hàng, chờ chi trả cho người bán. */
   List<ConsignmentSale> findByStatusAndReturnWindowEndsAtLessThanEqualOrderByIdAsc(

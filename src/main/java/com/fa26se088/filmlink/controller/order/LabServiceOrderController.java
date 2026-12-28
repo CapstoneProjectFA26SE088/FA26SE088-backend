@@ -3,6 +3,7 @@ package com.fa26se088.filmlink.controller.order;
 import com.fa26se088.filmlink.dto.archive.request.SetFullResolutionLinkRequest;
 import com.fa26se088.filmlink.dto.archive.response.ScanFileResponse;
 import com.fa26se088.filmlink.dto.common.PageResponse;
+import com.fa26se088.filmlink.dto.delivery.response.ShipmentResponse;
 import com.fa26se088.filmlink.dto.order.request.ConfirmFilmReceiptRequest;
 import com.fa26se088.filmlink.dto.order.request.ConfirmScheduleRequest;
 import com.fa26se088.filmlink.dto.order.request.RecordFilmReturnRequest;
@@ -15,9 +16,12 @@ import com.fa26se088.filmlink.dto.order.response.LabOrderProgressResponse;
 import com.fa26se088.filmlink.dto.order.response.LabServiceOrderResponse;
 import com.fa26se088.filmlink.dto.order.response.LabServiceOrderSummaryResponse;
 import com.fa26se088.filmlink.dto.order.response.ScheduleProposalResponse;
+import com.fa26se088.filmlink.dto.payment.request.RecordOrderPayAtLabRequest;
+import com.fa26se088.filmlink.dto.payment.response.PayAtLabCollectionResponse;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.service.order.LabOrderProgressService;
 import com.fa26se088.filmlink.service.order.LabServiceOrderService;
+import com.fa26se088.filmlink.service.order.OrderPayAtLabService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Encoding;
@@ -26,6 +30,7 @@ import jakarta.validation.Valid;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springdoc.core.annotations.ParameterObject;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -37,6 +42,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -59,6 +65,7 @@ public class LabServiceOrderController {
 
   private final LabServiceOrderService labServiceOrderService;
   private final LabOrderProgressService labOrderProgressService;
+  private final OrderPayAtLabService orderPayAtLabService;
 
   @GetMapping
   @Operation(
@@ -199,6 +206,15 @@ public class LabServiceOrderController {
     return labServiceOrderService.recordStage(account.id(), id, request);
   }
 
+  @GetMapping("/{id}/shipments")
+  @Operation(
+      summary = "Danh sách vận đơn giao nhận của đơn thuộc Film Lab (UC21, UC27)",
+      description = "Đơn không tồn tại hoặc thuộc lab khác -> 404 ORDER_NOT_FOUND.")
+  public List<ShipmentResponse> getLabOrderShipments(
+      @AuthenticationPrincipal AuthenticatedAccount account, @PathVariable Long id) {
+    return labServiceOrderService.getLabOrderShipments(account.id(), id);
+  }
+
   @PostMapping(
       path = "/{id}/rolls/{rollId}/damage",
       consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -302,5 +318,23 @@ public class LabServiceOrderController {
       @Valid @RequestPart("data") RecordFilmReturnRequest data,
       @RequestPart(value = "photos", required = false) List<MultipartFile> photos) {
     return labServiceOrderService.returnFilm(account.id(), id, data, photos);
+  }
+
+  @PostMapping("/{id}/pay-at-lab-collection")
+  @ResponseStatus(HttpStatus.CREATED)
+  @Operation(
+      summary = "Ghi nhận đã thu tiền tại lab cho đơn PAY_AT_LAB (UC31, BR-24)",
+      description =
+          "UC31: chỉ áp dụng cho đơn PAY_AT_LAB sau khi lab đã nhận phim (từ"
+              + " AWAITING_MACHINE_ASSIGNMENT đến DELIVERED). Số tiền phải khớp chính xác tổng đơn."
+              + " Cho phép ghi lại tối đa 1 lần sau khi Photographer phản đối (DISPUTED). Mã lỗi:"
+              + " ORDER_NOT_FOUND (404), PAY_AT_LAB_NOT_ALLOWED (409),"
+              + " PAY_AT_LAB_ALREADY_RECORDED (409), PAY_AT_LAB_AMOUNT_MISMATCH (422),"
+              + " VALIDATION_ERROR (400).")
+  public PayAtLabCollectionResponse recordPayAtLabCollection(
+      @AuthenticationPrincipal AuthenticatedAccount account,
+      @PathVariable Long id,
+      @Valid @RequestBody RecordOrderPayAtLabRequest request) {
+    return orderPayAtLabService.recordCollection(account.id(), id, request);
   }
 }

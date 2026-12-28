@@ -3,6 +3,7 @@ package com.fa26se088.filmlink.service.marketplace;
 import com.fa26se088.filmlink.dto.marketplace.response.BuyerSaleResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemDetailResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemOverviewResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentPriceAgreementResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentSaleResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.LabBookingSummaryResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.LabSaleSummaryResponse;
@@ -42,6 +43,13 @@ public interface ConsignmentQueryService {
       AuthenticatedAccount owner, ConsignmentItemStatus status, Pageable pageable);
 
   ConsignmentItemDetailResponse getLabItem(AuthenticatedAccount owner, Long itemId);
+
+  /**
+   * Lịch sử các phiên bản chốt giá ký gửi bất biến của một thiết bị thuộc Film Lab theo thứ tự
+   * {@code versionNumber} tăng dần (UC47, UC48, BR-52).
+   */
+  List<ConsignmentPriceAgreementResponse> listLabItemPriceAgreements(
+      AuthenticatedAccount owner, Long itemId);
 
   Page<LabSaleSummaryResponse> listLabSales(
       AuthenticatedAccount owner, ConsignmentSaleStatus status, Pageable pageable);

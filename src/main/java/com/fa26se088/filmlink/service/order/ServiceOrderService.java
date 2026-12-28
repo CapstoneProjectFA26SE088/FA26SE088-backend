@@ -1,6 +1,7 @@
 package com.fa26se088.filmlink.service.order;
 
 import com.fa26se088.filmlink.dto.common.PageResponse;
+import com.fa26se088.filmlink.dto.delivery.response.ShipmentResponse;
 import com.fa26se088.filmlink.dto.order.request.AnswerScheduleChangeRequest;
 import com.fa26se088.filmlink.dto.order.request.CancelServiceOrderRequest;
 import com.fa26se088.filmlink.dto.order.request.CreateServiceOrderRequest;
@@ -135,4 +136,7 @@ public interface ServiceOrderService {
    * {@code PAY_AT_LAB} / {@code COD} chưa tự đóng (chờ contract ghi nhận thu tiền).
    */
   int autoCloseDeliveredOrders();
+
+  /** UC21: danh sách vận đơn của đơn dịch vụ thuộc Photographer (đơn người khác -> 404). */
+  java.util.List<ShipmentResponse> getMyOrderShipments(Long photographerAccountId, Long orderId);
 }

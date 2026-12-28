@@ -8,6 +8,7 @@ import com.fa26se088.filmlink.dto.marketplace.response.ConditionReportResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentHandoverResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemDetailResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemOverviewResponse;
+import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentPriceAgreementResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentSaleResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.LabBookingSummaryResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.LabSaleSummaryResponse;
@@ -41,6 +42,7 @@ import com.fa26se088.filmlink.repository.marketplace.ConsignmentHandoverReposito
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentItemPhotoRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentItemRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentListingRepository;
+import com.fa26se088.filmlink.repository.marketplace.ConsignmentPriceAgreementRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentSaleRepository;
 import com.fa26se088.filmlink.repository.marketplace.PriceOfferRepository;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
@@ -88,6 +90,7 @@ public class ConsignmentQueryServiceImpl implements ConsignmentQueryService {
   private final ConsignmentHandoverRepository handoverRepository;
   private final ConsignmentHandoverPhotoRepository handoverPhotoRepository;
   private final PriceOfferRepository offerRepository;
+  private final ConsignmentPriceAgreementRepository priceAgreementRepository;
   private final ConditionReportRepository reportRepository;
   private final ConditionReportCheckRepository checkRepository;
   private final ConsignmentItemPhotoRepository photoRepository;
@@ -225,6 +228,25 @@ public class ConsignmentQueryServiceImpl implements ConsignmentQueryService {
       throw itemNotFound();
     }
     return toDetail(item);
+  }
+
+  @Override
+  public List<ConsignmentPriceAgreementResponse> listLabItemPriceAgreements(
+      AuthenticatedAccount owner, Long itemId) {
+    FilmLab lab = labAccessService.requireOwnedLab(owner.id());
+    ConsignmentItem item =
+        itemRepository
+            .findByIdWithBooking(itemId)
+            .filter(i -> Objects.equals(i.getBooking().getFilmLabId(), lab.getId()))
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.CONSIGNMENT_ITEM_NOT_FOUND, "Không tìm thấy thiết bị ký gửi."));
+    return priceAgreementRepository
+        .findByConsignmentItemIdOrderByVersionNumberAsc(item.getId())
+        .stream()
+        .map(consignmentMapper::toPriceAgreementResponse)
+        .toList();
   }
 
   @Override

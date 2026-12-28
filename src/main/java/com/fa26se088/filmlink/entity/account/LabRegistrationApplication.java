@@ -88,6 +88,9 @@ public class LabRegistrationApplication extends BaseEntity {
   @Column(name = "info_requested_at")
   private Instant infoRequestedAt;
 
+  @Column(name = "info_updated_at")
+  private Instant infoUpdatedAt;
+
   @Version
   @Column(name = "version", nullable = false)
   private Integer version = 0;

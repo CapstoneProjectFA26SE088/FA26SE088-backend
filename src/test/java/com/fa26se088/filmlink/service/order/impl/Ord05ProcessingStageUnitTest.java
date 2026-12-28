@@ -65,6 +65,7 @@ import com.fa26se088.filmlink.repository.order.ServiceOrderRepository;
 import com.fa26se088.filmlink.service.account.UserAccountService;
 import com.fa26se088.filmlink.service.archive.ArchiveService;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
+import com.fa26se088.filmlink.service.delivery.ShipmentService;
 import com.fa26se088.filmlink.service.delivery.FilmHandoverService;
 import com.fa26se088.filmlink.service.lab.FilmLabService;
 import com.fa26se088.filmlink.service.lab.LabAccessService;
@@ -75,6 +76,7 @@ import com.fa26se088.filmlink.service.masterdata.PrintSizeService;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import com.fa26se088.filmlink.service.payment.CommissionService;
+import com.fa26se088.filmlink.service.payment.OrderPayAtLabPaymentService;
 import com.fa26se088.filmlink.service.payment.PaymentService;
 import com.fa26se088.filmlink.service.order.ServiceOrderService;
 import java.io.InputStream;
@@ -134,6 +136,9 @@ class Ord05ProcessingStageUnitTest {
   @Mock private ArchiveService archiveService;
   @Mock private StorageClient storageClient;
   @Mock private PaymentService paymentService;
+  @Mock private OrderPayAtLabPaymentService orderPayAtLabPaymentService;
+  @Mock private OrderComplaintStatusReader orderComplaintStatusReader;
+  @Mock private ShipmentService shipmentService;
   @Mock private CommissionService commissionService;
   @Mock private OrderPrintLineRepository orderPrintLineRepository;
   @Mock private PrintSizeService printSizeService;
@@ -168,6 +173,8 @@ class Ord05ProcessingStageUnitTest {
             archiveService,
             storageClient,
             paymentService,
+            orderPayAtLabPaymentService,
+            shipmentService,
             orderPrintLineRepository,
             printSizeService,
             serviceOrderService,
@@ -200,6 +207,9 @@ class Ord05ProcessingStageUnitTest {
             storageClient,
             commissionService,
             paymentService,
+            orderPayAtLabPaymentService,
+            orderComplaintStatusReader,
+            shipmentService,
             capacitySchedulingService,
             orderPrintLineRepository,
             printSizeService,
@@ -837,6 +847,7 @@ class Ord05ProcessingStageUnitTest {
     when(filmRollDamagePhotoRepository.findByFilmRollIdInOrderByFilmRollIdAscIdAsc(List.of(1001L)))
         .thenReturn(List.of());
     when(archiveService.getScanStatuses(List.of(1002L))).thenReturn(Map.of());
+    when(orderPayAtLabPaymentService.hasConfirmedCollection(ORDER_ID)).thenReturn(true);
 
     photographerService.confirmReceipt(PHOTOGRAPHER_ID, ORDER_ID);
 

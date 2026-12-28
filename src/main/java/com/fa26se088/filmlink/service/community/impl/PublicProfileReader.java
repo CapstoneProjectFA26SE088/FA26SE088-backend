@@ -28,7 +28,7 @@ class PublicProfileReader {
 
   private static final String PROFILE =
       """
-      SELECT u.id, u.full_name, u.avatar_blob_key, u.role, u.created_at,
+      SELECT u.id, u.full_name, u.avatar_blob_key, u.cover_blob_key, u.role, u.created_at,
              l.id AS lab_id, l.lab_name,
              (SELECT count(*) FROM photo_feed_posts p
                WHERE p.author_account_id = u.id AND p.status = 'VISIBLE') AS feed_posts,
@@ -56,6 +56,7 @@ class PublicProfileReader {
             params(accountId),
             (rs, rowNum) -> {
               String avatarBlobKey = rs.getString("avatar_blob_key");
+              String coverBlobKey = rs.getString("cover_blob_key");
               UserAccountRole role = UserAccountRole.valueOf(rs.getString("role"));
               return new PublicProfileResponse(
                   rs.getLong("id"),
@@ -70,7 +71,8 @@ class PublicProfileReader {
                       rs.getLong("feed_posts"),
                       rs.getLong("forum_threads"),
                       rs.getLong("forum_answers"),
-                      rs.getLong("accepted_answers")));
+                      rs.getLong("accepted_answers")),
+                  coverBlobKey == null ? null : storageClient.signedUrl(coverBlobKey));
             })
         .stream()
         .findFirst();

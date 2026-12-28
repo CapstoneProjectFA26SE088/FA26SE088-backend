@@ -146,4 +146,15 @@ public interface ServiceOrderRepository extends JpaRepository<ServiceOrder, Long
       @Param("paymentMethod") PaymentMethod paymentMethod,
       @Param("deliveredBefore") Instant deliveredBefore,
       Pageable pageable);
+
+  /** UC29 / UH-22: đơn DELIVERED (ONLINE hoặc PAY_AT_LAB, bỏ COD) quá hạn tự đóng. */
+  @Query(
+      "select o.id from ServiceOrder o where o.status = :status"
+          + " and o.paymentMethod in :paymentMethods and o.deliveredAt < :deliveredBefore"
+          + " order by o.deliveredAt asc, o.id asc")
+  List<Long> findIdsByStatusAndPaymentMethodsDeliveredBefore(
+      @Param("status") ServiceOrderStatus status,
+      @Param("paymentMethods") Collection<PaymentMethod> paymentMethods,
+      @Param("deliveredBefore") Instant deliveredBefore,
+      Pageable pageable);
 }

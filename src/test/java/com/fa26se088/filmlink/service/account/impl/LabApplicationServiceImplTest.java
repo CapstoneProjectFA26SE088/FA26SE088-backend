@@ -27,6 +27,7 @@ import com.fa26se088.filmlink.repository.account.LabRegistrationApplicationRepos
 import com.fa26se088.filmlink.repository.masterdata.FilmFormatRepository;
 import com.fa26se088.filmlink.repository.masterdata.FilmProcessRepository;
 import com.fa26se088.filmlink.repository.masterdata.ServiceTypeRepository;
+import com.fa26se088.filmlink.service.audit.AuditLogService;
 import java.io.InputStream;
 import java.net.URI;
 import java.util.Collections;
@@ -53,6 +54,7 @@ class LabApplicationServiceImplTest {
   @Mock private FilmFormatRepository filmFormatRepository;
   @Mock private StorageClient storageClient;
   @Mock private EmailClient emailClient;
+  @Mock private AuditLogService auditLogService;
 
   private LabApplicationServiceImpl service;
 
@@ -66,7 +68,8 @@ class LabApplicationServiceImplTest {
             filmFormatRepository,
             storageClient,
             emailClient,
-            new LabApplicationMapper());
+            new LabApplicationMapper(),
+            auditLogService);
   }
 
   @Test
@@ -95,7 +98,9 @@ class LabApplicationServiceImplTest {
           return app;
         });
 
-    LabApplicationResponse response = service.submitApplication(request, List.of(file1, file2));
+    LabApplicationResponse response =
+        service.submitApplication(
+            request, List.of(file1, file2), List.of("BUSINESS_LICENSE", "OTHER"));
 
     assertThat(response).isNotNull();
     assertThat(response.id()).isEqualTo(100L);
@@ -127,7 +132,8 @@ class LabApplicationServiceImplTest {
     when(applicationRepository.save(any(LabRegistrationApplication.class)))
         .thenAnswer(inv -> inv.getArgument(0));
 
-    LabApplicationResponse response = service.submitApplication(request, List.of(file));
+    LabApplicationResponse response =
+        service.submitApplication(request, List.of(file), List.of("BUSINESS_LICENSE"));
 
     assertThat(response.isDuplicateSuspected()).isTrue();
   }
@@ -137,7 +143,8 @@ class LabApplicationServiceImplTest {
   void submitApplication_emptyDocuments_throwsException() {
     SubmitLabApplicationRequest request = createValidRequest();
 
-    assertThatThrownBy(() -> service.submitApplication(request, Collections.emptyList()))
+    assertThatThrownBy(
+            () -> service.submitApplication(request, Collections.emptyList(), Collections.emptyList()))
         .isInstanceOfSatisfying(
             BusinessException.class,
             ex -> assertThat(ex.getErrorCode())
@@ -159,7 +166,12 @@ class LabApplicationServiceImplTest {
             new MockMultipartFile("documents", "5.pdf", "application/pdf", new byte[] {1}),
             new MockMultipartFile("documents", "6.pdf", "application/pdf", new byte[] {1}));
 
-    assertThatThrownBy(() -> service.submitApplication(request, sixFiles))
+    assertThatThrownBy(
+            () ->
+                service.submitApplication(
+                    request,
+                    sixFiles,
+                    List.of("BUSINESS_LICENSE", "OTHER", "OTHER", "OTHER", "OTHER", "OTHER")))
         .isInstanceOfSatisfying(
             BusinessException.class,
             ex -> assertThat(ex.getErrorCode())
@@ -179,7 +191,8 @@ class LabApplicationServiceImplTest {
     when(serviceTypeRepository.findAllById(request.serviceTypeIds()))
         .thenReturn(List.of(inactiveService));
 
-    assertThatThrownBy(() -> service.submitApplication(request, List.of(file)))
+    assertThatThrownBy(
+            () -> service.submitApplication(request, List.of(file), List.of("BUSINESS_LICENSE")))
         .isInstanceOfSatisfying(
             BusinessException.class,
             ex -> assertThat(ex.getErrorCode())
@@ -203,7 +216,10 @@ class LabApplicationServiceImplTest {
     when(storageClient.upload(eq(StoragePurpose.LAB_DOCUMENT), eq("doc2.pdf"), any(), eq(1L)))
         .thenThrow(new BusinessException(ErrorCode.STORAGE_FILE_TOO_LARGE, "File quá lớn"));
 
-    assertThatThrownBy(() -> service.submitApplication(request, List.of(file1, file2)))
+    assertThatThrownBy(
+            () ->
+                service.submitApplication(
+                    request, List.of(file1, file2), List.of("BUSINESS_LICENSE", "OTHER")))
         .isInstanceOf(BusinessException.class);
 
     verify(storageClient).delete("lab-document/key1");

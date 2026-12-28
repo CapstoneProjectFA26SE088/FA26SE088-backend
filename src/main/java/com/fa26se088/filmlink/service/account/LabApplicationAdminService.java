@@ -2,6 +2,7 @@ package com.fa26se088.filmlink.service.account;
 
 import com.fa26se088.filmlink.dto.account.request.ApproveLabApplicationRequest;
 import com.fa26se088.filmlink.dto.account.request.RejectLabApplicationRequest;
+import com.fa26se088.filmlink.dto.account.request.RequestLabApplicationInfoRequest;
 import com.fa26se088.filmlink.dto.account.response.AdminLabApplicationSummaryResponse;
 import com.fa26se088.filmlink.dto.account.response.LabApplicationResponse;
 import com.fa26se088.filmlink.dto.common.PageResponse;
@@ -54,4 +55,11 @@ public interface LabApplicationAdminService {
    */
   LabApplicationResponse rejectApplication(
       Long id, RejectLabApplicationRequest request, Long adminAccountId);
+
+  /**
+   * Yêu cầu người nộp đơn bổ sung thông tin hồ sơ (UC08): chuyển PENDING_REVIEW ->
+   * AWAITING_INFORMATION, giữ reviewed_at = NULL, ghi audit và gửi email sau commit.
+   */
+  LabApplicationResponse requestInformation(
+      Long id, RequestLabApplicationInfoRequest request, Long adminAccountId);
 }

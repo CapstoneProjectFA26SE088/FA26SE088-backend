@@ -5,6 +5,7 @@ import com.fa26se088.filmlink.entity.marketplace.enums.PriceOfferParty;
 import com.fa26se088.filmlink.entity.marketplace.enums.PriceOfferPurpose;
 import com.fa26se088.filmlink.entity.marketplace.enums.PriceOfferStatus;
 import java.time.Instant;
+import java.util.List;
 
 /** Thông tin một lượt đề xuất giá bán ký gửi (UC47). */
 public record PriceOfferResponse(
@@ -21,4 +22,7 @@ public record PriceOfferResponse(
     PriceOfferStatus status,
     Instant responseDueAt,
     Instant respondedAt,
-    Instant createdAt) {}
+    Instant createdAt,
+    Long referenceSnapshotId,
+    String exceptionReason,
+    List<String> evaluatedRuleTags) {}

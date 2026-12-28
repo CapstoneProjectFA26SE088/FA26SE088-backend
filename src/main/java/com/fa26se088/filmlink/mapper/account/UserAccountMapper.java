@@ -10,6 +10,10 @@ import org.springframework.stereotype.Component;
 public class UserAccountMapper {
 
   public UserAccountResponse toResponse(UserAccount account, URI avatarUrl) {
+    return toResponse(account, avatarUrl, null);
+  }
+
+  public UserAccountResponse toResponse(UserAccount account, URI avatarUrl, URI coverUrl) {
     return new UserAccountResponse(
         account.getId(),
         account.getEmail(),
@@ -24,6 +28,7 @@ public class UserAccountMapper {
         avatarUrl,
         account.isInAppNotificationEnabled(),
         account.isEmailNotificationEnabled(),
-        account.isPushNotificationEnabled());
+        account.isPushNotificationEnabled(),
+        coverUrl);
   }
 }

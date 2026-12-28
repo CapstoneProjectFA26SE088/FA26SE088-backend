@@ -2,6 +2,7 @@ package com.fa26se088.filmlink.dto.order.response;
 
 import com.fa26se088.filmlink.dto.delivery.response.FilmHandoverResponse;
 import com.fa26se088.filmlink.dto.machine.response.OrderScheduleChangeResponse;
+import com.fa26se088.filmlink.dto.payment.response.PayAtLabCollectionResponse;
 import com.fa26se088.filmlink.entity.machine.enums.ServiceTier;
 import com.fa26se088.filmlink.entity.order.enums.FilmHandoverMethod;
 import com.fa26se088.filmlink.entity.order.enums.PaymentMethod;
@@ -71,4 +72,5 @@ public record LabServiceOrderResponse(
     boolean filmReturnPending,
     List<OrderPrintLineResponse> printLines,
     long printSubtotalVnd,
-    Long outstandingVnd) {}
+    Long outstandingVnd,
+    PayAtLabCollectionResponse payAtLabCollection) {}

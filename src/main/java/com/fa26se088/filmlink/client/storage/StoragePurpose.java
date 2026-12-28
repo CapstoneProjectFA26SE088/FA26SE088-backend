@@ -81,7 +81,22 @@ public enum StoragePurpose {
    * xoá sau 24 giờ bởi {@code FilmSimulationCleanupJob}; bản đã lưu được giữ.
    */
   AI_NEGATIVE_CONVERSION(
-      "ai-negative-conversion", 20 * StoragePurpose.MB, Set.of(StorageFileType.JPEG));
+      "ai-negative-conversion", 20 * StoragePurpose.MB, Set.of(StorageFileType.JPEG)),
+
+  /** Bằng chứng khiếu nại đơn hàng / ký gửi (UC51): PDF/JPG/PNG, tối đa 10 MB mỗi file. */
+  COMPLAINT_EVIDENCE(
+      "complaint-evidence",
+      10 * StoragePurpose.MB,
+      Set.of(StorageFileType.PDF, StorageFileType.JPEG, StorageFileType.PNG)),
+
+  /** Ảnh bằng chứng yêu cầu trả hàng ký gửi (UC66): JPG/PNG, tối đa 10 MB mỗi file. */
+  CONSIGNMENT_RETURN_PHOTO(
+      "consignment-return-photo",
+      10 * StoragePurpose.MB,
+      Set.of(StorageFileType.JPEG, StorageFileType.PNG)),
+
+  /** Ảnh bìa trang cá nhân (N-08): JPG/PNG, tối đa 10 MB. */
+  COVER_IMAGE("cover-image", 10 * StoragePurpose.MB, Set.of(StorageFileType.JPEG, StorageFileType.PNG));
 
   private static final long MB = 1024L * 1024L;
 

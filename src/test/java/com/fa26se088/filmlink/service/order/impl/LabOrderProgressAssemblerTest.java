@@ -73,7 +73,7 @@ class LabOrderProgressAssemblerTest {
   // --- Trước khi xử lý ---
 
   @Test
-  @DisplayName("N-10 UC22 AWAITING_PAYMENT: đang ở PAYMENT, chờ khách, không có hành động")
+  @DisplayName("Func106-UTCID01 assemble AWAITING_PAYMENT: current step PAYMENT, no action")
   void awaitingPayment() {
     givenOrder(ServiceOrderStatus.AWAITING_PAYMENT, PaymentMethod.ONLINE);
     payment = pay(PaymentPurpose.ORDER_PAYMENT, PaymentStatus.PENDING, 0);
@@ -90,7 +90,8 @@ class LabOrderProgressAssemblerTest {
   }
 
   @Test
-  @DisplayName("N-10 UC22 đơn PAY_AT_LAB: PAYMENT và TOP_UP là SKIPPED kèm note")
+  @DisplayName(
+      "Func106-UTCID02 assemble PAY_AT_LAB order: PAYMENT and TOP_UP are SKIPPED with note")
   void payAtLab() {
     givenOrder(ServiceOrderStatus.AWAITING_LAB_CONFIRMATION, PaymentMethod.PAY_AT_LAB);
 
@@ -105,7 +106,7 @@ class LabOrderProgressAssemblerTest {
   }
 
   @Test
-  @DisplayName("N-10 UC22 AWAITING_LAB_CONFIRMATION quá hạn phản hồi: overdue, có ACCEPT và REJECT")
+  @DisplayName("Func106-UTCID03 assemble lab response overdue by 1s: overdue, ACCEPT and REJECT")
   void awaitingLabConfirmationOverdue() {
     givenOrder(ServiceOrderStatus.AWAITING_LAB_CONFIRMATION, PaymentMethod.ONLINE);
     order.setLabResponseDueAt(NOW.minusSeconds(1));
@@ -132,7 +133,7 @@ class LabOrderProgressAssemblerTest {
   }
 
   @Test
-  @DisplayName("N-10 UC23 AWAITING_FILM: đang ở FILM_RECEIPT, có CONFIRM_RECEIPT và REJECT")
+  @DisplayName("Func106-UTCID04 assemble AWAITING_FILM: FILM_RECEIPT, CONFIRM_RECEIPT and REJECT")
   void awaitingFilm() {
     givenOrder(ServiceOrderStatus.AWAITING_FILM, PaymentMethod.ONLINE);
 
@@ -150,7 +151,7 @@ class LabOrderProgressAssemblerTest {
   }
 
   @Test
-  @DisplayName("N-10 UC69 AWAITING_MACHINE_ASSIGNMENT: xem đề xuất (GET) và xác nhận ngày hẹn")
+  @DisplayName("Func106-UTCID05 assemble AWAITING_MACHINE_ASSIGNMENT: view proposal and confirm")
   void awaitingMachineAssignment() {
     givenOrder(ServiceOrderStatus.AWAITING_MACHINE_ASSIGNMENT, PaymentMethod.ONLINE);
 
@@ -170,7 +171,7 @@ class LabOrderProgressAssemblerTest {
   }
 
   @Test
-  @DisplayName("N-10 UC23 FILM_RECEIPT.at lấy lúc bàn giao dù giá bị chốt lại; thiếu bản ghi thì lấy lúc chốt giá")
+  @DisplayName("Func106-UTCID06 assemble FILM_RECEIPT.at uses handover time, else price lock time")
   void filmReceiptAt() {
     givenOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.ONLINE);
     Instant relockedAt = SCHEDULED.plusSeconds(60);
@@ -182,7 +183,7 @@ class LabOrderProgressAssemblerTest {
   }
 
   @Test
-  @DisplayName("N-10 UC22 REJECT có đúng ở các trạng thái reject() chấp nhận")
+  @DisplayName("Func106-UTCID07 assemble offers REJECT exactly in statuses the lab can reject")
   void rejectMatchesService() {
     givenOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.ONLINE);
     cancel("Khách đổi ý");
@@ -198,7 +199,7 @@ class LabOrderProgressAssemblerTest {
   // --- Đang xử lý ---
 
   @Test
-  @DisplayName("N-10 UC24 IN_PROCESSING ở WASHING: gợi ý DRYING, DELIVER_SCANS tắt vì chưa QC")
+  @DisplayName("Func106-UTCID08 assemble IN_PROCESSING at WASHING: next DRYING, DELIVER_SCANS off")
   void inProcessingAtWashing() {
     givenOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.ONLINE);
     stagesUpTo(ProcessingStage.WASHING);
@@ -234,7 +235,7 @@ class LabOrderProgressAssemblerTest {
   }
 
   @Test
-  @DisplayName("N-10 UC26 IN_PROCESSING ở QC, cuộn 2 thiếu link: DELIVER_SCANS tắt, nêu đúng cuộn")
+  @DisplayName("Func106-UTCID09 assemble at QC with roll #2 missing link: DELIVER_SCANS disabled")
   void atQcMissingLink() {
     givenOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.ONLINE);
     stagesUpTo(ProcessingStage.QC);
@@ -260,7 +261,8 @@ class LabOrderProgressAssemblerTest {
   }
 
   @Test
-  @DisplayName("N-10 UC26 IN_PROCESSING ở QC đủ điều kiện: DELIVER_SCANS bật; mỗi cuộn RECEIVED 3 hành động")
+  @DisplayName(
+      "Func106-UTCID10 assemble at QC ready: DELIVER_SCANS on, 3 actions per RECEIVED roll")
   void atQcReady() {
     givenOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.ONLINE);
     stagesUpTo(ProcessingStage.QC);
@@ -293,7 +295,8 @@ class LabOrderProgressAssemblerTest {
   }
 
   @Test
-  @DisplayName("N-10 UC24 Admin lùi công đoạn DRYING → DEVELOPING: hiện tại là DEVELOPING, at theo bản ghi lùi")
+  @DisplayName(
+      "Func106-UTCID11 assemble after Admin reverts DRYING to DEVELOPING: current DEVELOPING")
   void adminReversion() {
     givenOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.ONLINE);
     stagesUpTo(ProcessingStage.DRYING);
@@ -320,7 +323,8 @@ class LabOrderProgressAssemblerTest {
   }
 
   @Test
-  @DisplayName("N-10 UC69 IN_PROCESSING quá ngày hẹn trả: PROCESSING overdue")
+  @DisplayName(
+      "Func106-UTCID12 assemble IN_PROCESSING past promised return date: PROCESSING overdue")
   void processingOverdue() {
     givenOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.ONLINE);
     order.setPromisedReturnAt(NOW.minusSeconds(60));
@@ -330,7 +334,7 @@ class LabOrderProgressAssemblerTest {
   }
 
   @Test
-  @DisplayName("N-10 UC24 đơn ONLINE còn nợ khi đang xử lý: TOP_UP UPCOMING; trả sớm thì DONE")
+  @DisplayName("Func106-UTCID13 assemble ONLINE order owing money: TOP_UP UPCOMING, DONE once paid")
   void topUpWhileProcessing() {
     givenOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.ONLINE);
     stagesUpTo(ProcessingStage.RECEIVED);
@@ -348,7 +352,7 @@ class LabOrderProgressAssemblerTest {
   // --- Sau khi giao scan ---
 
   @Test
-  @DisplayName("N-10 UC26 AWAITING_TOP_UP: đã giao scan, chờ khách trả thêm, không có hành động")
+  @DisplayName("Func106-UTCID14 assemble AWAITING_TOP_UP: scans delivered, waiting, no action")
   void awaitingTopUp() {
     givenDelivered(ServiceOrderStatus.AWAITING_TOP_UP);
     order.setFinalTotalVnd(150_000L);
@@ -370,7 +374,7 @@ class LabOrderProgressAssemblerTest {
   }
 
   @Test
-  @DisplayName("N-10 UC27 READY_FOR_HANDOVER: đang ở FILM_RETURN, có RETURN_FILM")
+  @DisplayName("Func106-UTCID15 assemble READY_FOR_HANDOVER: current FILM_RETURN, RETURN_FILM")
   void readyForHandover() {
     givenDelivered(ServiceOrderStatus.READY_FOR_HANDOVER);
 
@@ -386,7 +390,7 @@ class LabOrderProgressAssemblerTest {
   }
 
   @Test
-  @DisplayName("N-10 UC28 DELIVERED: đang ở CLOSED, chờ khách xác nhận, không có hành động")
+  @DisplayName("Func106-UTCID16 assemble DELIVERED: current CLOSED, waiting customer, no action")
   void delivered() {
     givenDelivered(ServiceOrderStatus.DELIVERED);
 
@@ -400,7 +404,7 @@ class LabOrderProgressAssemblerTest {
   }
 
   @Test
-  @DisplayName("N-10 UC28 CLOSED không nợ: mọi bước DONE, TOP_UP SKIPPED, không có bước hiện tại")
+  @DisplayName("Func106-UTCID17 assemble CLOSED: all steps DONE, TOP_UP SKIPPED, no current step")
   void closed() {
     givenDelivered(ServiceOrderStatus.CLOSED);
 
@@ -415,7 +419,7 @@ class LabOrderProgressAssemblerTest {
   // --- Huỷ, tạm dừng ---
 
   @Test
-  @DisplayName("N-10 UC22 lab từ chối đơn: LAB_CONFIRMATION và mọi bước sau CANCELLED, note có lý do")
+  @DisplayName("Func106-UTCID18 assemble rejected by lab: later steps CANCELLED, note has reason")
   void rejectedByLab() {
     givenOrder(ServiceOrderStatus.AWAITING_LAB_CONFIRMATION, PaymentMethod.ONLINE);
     cancel("Lab đang quá tải trong tuần này");
@@ -433,7 +437,7 @@ class LabOrderProgressAssemblerTest {
   }
 
   @Test
-  @DisplayName("N-10 UC60 huỷ khi chưa thanh toán và khi chờ phim: bước dở đúng mốc cuối cùng")
+  @DisplayName("Func106-UTCID19 assemble cancelled before payment and before film: last milestone")
   void cancelledBeforeReceipt() {
     givenOrder(ServiceOrderStatus.AWAITING_PAYMENT, PaymentMethod.ONLINE);
     cancel("Quá hạn thanh toán");
@@ -448,7 +452,7 @@ class LabOrderProgressAssemblerTest {
   }
 
   @Test
-  @DisplayName("N-10 UC60 UC27 huỷ khi đang xử lý, phim còn ở lab: FILM_RETURN CURRENT, có RETURN_FILM")
+  @DisplayName("Func106-UTCID20 assemble cancelled while processing with film at lab: RETURN_FILM")
   void cancelledWithFilmReturnPending() {
     givenOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.ONLINE);
     stagesUpTo(ProcessingStage.DEVELOPING);
@@ -481,7 +485,7 @@ class LabOrderProgressAssemblerTest {
   }
 
   @Test
-  @DisplayName("N-10 UC60 UC26 huỷ ở QC: đã giao scan thì dở ở TOP_UP, mới gửi link thì dở ở PROCESSING")
+  @DisplayName("Func106-UTCID21 assemble cancelled at QC: TOP_UP vs PROCESSING by scan delivery")
   void cancelledAtQc() {
     givenDelivered(ServiceOrderStatus.AWAITING_TOP_UP);
     cancel("Khách không trả thêm");
@@ -500,7 +504,7 @@ class LabOrderProgressAssemblerTest {
   }
 
   @Test
-  @DisplayName("N-10 UC24 SUSPENDED khi đang xử lý: blocked có lý do, bước giữ nguyên, actions rỗng")
+  @DisplayName("Func106-UTCID22 assemble SUSPENDED while processing: blocked reason, no action")
   void suspended() {
     givenOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.ONLINE);
     stagesUpTo(ProcessingStage.WASHING);
@@ -524,7 +528,7 @@ class LabOrderProgressAssemblerTest {
   // --- Cuộn phim ---
 
   @Test
-  @DisplayName("N-10 UC23 UC26 cuộn phim: displayName bỏ push/pull khi tráng chuẩn, warnings là mã")
+  @DisplayName("Func106-UTCID23 assemble rolls: displayName drops normal push, warnings as codes")
   void rolls() {
     givenOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.ONLINE);
     stagesUpTo(ProcessingStage.RECEIVED);
@@ -551,9 +555,9 @@ class LabOrderProgressAssemblerTest {
 
   // --- Admin và Photographer ---
 
-  @ParameterizedTest
+  @ParameterizedTest(name = "Func106-UTCID24 [{index}] {0}")
   @EnumSource(ProcessingStage.class)
-  @DisplayName("N-11 UC24 Admin: REVERT_STAGE chỉ khi IN_PROCESSING và công đoạn khác RECEIVED")
+  @DisplayName("Func106-UTCID24 assemble for Admin: REVERT_STAGE only when stage is not RECEIVED")
   void adminRevertAction(ProcessingStage current) {
     givenOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.PAY_AT_LAB);
     stagesUpTo(current);
@@ -576,12 +580,12 @@ class LabOrderProgressAssemblerTest {
     }
   }
 
-  @ParameterizedTest
+  @ParameterizedTest(name = "Func106-UTCID25 [{index}] {0}")
   @EnumSource(
       value = ServiceOrderStatus.class,
       mode = EnumSource.Mode.EXCLUDE,
       names = {"IN_PROCESSING", "CANCELLED", "SUSPENDED"})
-  @DisplayName("N-11 UC24 Admin: trạng thái khác IN_PROCESSING không có hành động")
+  @DisplayName("Func106-UTCID25 assemble for Admin: no action outside IN_PROCESSING (8 statuses)")
   void adminHasNoActionOutsideProcessing(ServiceOrderStatus status) {
     givenOrder(status, PaymentMethod.PAY_AT_LAB);
     stagesUpTo(ProcessingStage.QC);
@@ -590,7 +594,7 @@ class LabOrderProgressAssemblerTest {
   }
 
   @Test
-  @DisplayName("N-11 N-10 UC24 BR-36 SUSPENDED: Admin không lùi được, khách thấy lý do viết cho khách")
+  @DisplayName("Func106-UTCID26 assemble SUSPENDED for Admin: no revert; customer sees own reason")
   void suspendedForOtherAudiences() {
     givenOrder(ServiceOrderStatus.IN_PROCESSING, PaymentMethod.PAY_AT_LAB);
     stagesUpTo(ProcessingStage.DRYING);

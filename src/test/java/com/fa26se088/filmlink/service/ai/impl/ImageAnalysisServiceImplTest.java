@@ -2,6 +2,7 @@ package com.fa26se088.filmlink.service.ai.impl;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -43,6 +44,7 @@ import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -66,6 +68,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 class ImageAnalysisServiceImplTest {
 
   private static final Instant NOW = Instant.parse("2026-12-17T03:00:00Z");
+  /** NOW = 10:00 giờ VN ngày 17/12 → đầu ngày là 17:00 UTC ngày 16/12. */
+  private static final Instant START_OF_VN_DAY = Instant.parse("2026-12-16T17:00:00Z");
   private static final long OWNER_ID = 1L;
   private static final long ARCHIVE_ROLL_ID = 2L;
   private static final long FILM_ROLL_ID = 3L;
@@ -98,7 +102,7 @@ class ImageAnalysisServiceImplTest {
   }
 
   @Test
-  @DisplayName("UC40: tính năng tắt → yêu cầu phân tích trả 503, không tạo dòng, không gọi AI")
+  @DisplayName("Func110-UTCID01 requestAnalysis with feature off throws AI_PROVIDER_UNAVAILABLE")
   void requestAnalysis_disabled() {
     assertThatThrownBy(() -> service(false).requestAnalysis(OWNER_ID, ARCHIVE_ROLL_ID))
         .isInstanceOfSatisfying(
@@ -109,7 +113,7 @@ class ImageAnalysisServiceImplTest {
   }
 
   @Test
-  @DisplayName("UC40, BR-04: cuộn không phải của mình → 404 kể cả khi tính năng tắt")
+  @DisplayName("Func110-UTCID02 requestAnalysis by non-owner throws ARCHIVE_ROLL_NOT_FOUND")
   void requestAnalysis_notOwner() {
     assertThatThrownBy(() -> service(false).requestAnalysis(99L, ARCHIVE_ROLL_ID))
         .isInstanceOfSatisfying(
@@ -274,7 +278,7 @@ class ImageAnalysisServiceImplTest {
   }
 
   @Test
-  @DisplayName("UC40: ảnh thứ 201 trong ngày → 429, không gửi ảnh nào; sang ngày mới (giờ VN) gọi lại được")
+  @DisplayName("Func110-UTCID03 requestAnalysis image 201 of the day is refused; next VN day is OK")
   void requestAnalysis_dailyQuota() {
     ImageAnalysis failed = completed(11L, 21L, null);
     when(archiveService.getCurrentScanFileRefs(FILM_ROLL_ID)).thenReturn(List.of(scan(21L)));
@@ -314,7 +318,7 @@ class ImageAnalysisServiceImplTest {
   }
 
   @Test
-  @DisplayName("UC40: ảnh PENDING đang chờ hoặc đã COMPLETED không tốn hạn mức")
+  @DisplayName("Func110-UTCID04 requestAnalysis does not count PENDING or COMPLETED images")
   void requestAnalysis_pendingAndCompletedAreFree() {
     ImageAnalysis pending = completed(11L, 21L, null);
     pending.setStatus(ImageAnalysisStatus.PENDING);
@@ -327,6 +331,135 @@ class ImageAnalysisServiceImplTest {
 
     verifyNoInteractions(aiInteractionRepository);
     verify(dispatcher).dispatch(List.of(11L));
+  }
+
+  @Test
+  @DisplayName(
+      "Func110-UTCID05 requestAnalysis creates rows for 2 new previews and uses 2 images")
+  void requestAnalysis_newPreviewsUseQuota() {
+    List<ImageAnalysis> stored = givenTwoNewPreviews();
+    when(aiInteractionRepository.sumRequestedImages(OWNER_ID, START_OF_VN_DAY)).thenReturn(0L);
+
+    List<ImageAnalysisResponse> result = service(true).requestAnalysis(OWNER_ID, ARCHIVE_ROLL_ID);
+
+    assertThat(result).hasSize(2);
+    assertThat(stored)
+        .extracting(ImageAnalysis::getScanFileId, ImageAnalysis::getStatus)
+        .containsExactly(
+            tuple(21L, ImageAnalysisStatus.PENDING),
+            tuple(22L, ImageAnalysisStatus.PENDING));
+    verify(dispatcher).dispatch(List.of(11L, 12L));
+    assertQuotaRowSaved(2);
+  }
+
+  @Test
+  @DisplayName(
+      "Func110-UTCID06 requestAnalysis reaching exactly 200 images (198 + 2) is allowed")
+  void requestAnalysis_exactlyReachingQuotaIsAllowed() {
+    givenTwoNewPreviews();
+    when(aiInteractionRepository.sumRequestedImages(OWNER_ID, START_OF_VN_DAY)).thenReturn(198L);
+
+    service(true).requestAnalysis(OWNER_ID, ARCHIVE_ROLL_ID);
+
+    verify(dispatcher).dispatch(List.of(11L, 12L));
+    assertQuotaRowSaved(2);
+  }
+
+  @Test
+  @DisplayName(
+      "Func110-UTCID07 requestAnalysis RETRYING image over quota throws QUOTA_EXCEEDED")
+  void requestAnalysis_retryingImageCountsTowardQuota() {
+    ImageAnalysis retrying = completed(11L, 21L, null);
+    retrying.setStatus(ImageAnalysisStatus.RETRYING);
+    when(archiveService.getCurrentScanFileRefs(FILM_ROLL_ID)).thenReturn(List.of(scan(21L)));
+    when(imageAnalysisRepository.findByScanFileIdIn(anyCollection()))
+        .thenReturn(List.of(retrying));
+    when(aiInteractionRepository.sumRequestedImages(OWNER_ID, START_OF_VN_DAY)).thenReturn(200L);
+
+    assertThatThrownBy(() -> service(true).requestAnalysis(OWNER_ID, ARCHIVE_ROLL_ID))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex ->
+                assertThat(ex.getErrorCode())
+                    .isEqualTo(ErrorCode.AI_IMAGE_ANALYSIS_QUOTA_EXCEEDED));
+    verify(dispatcher, never()).dispatch(anyList());
+    verify(aiInteractionRepository, never()).save(any());
+  }
+
+  @Test
+  @DisplayName(
+      "Func110-UTCID08 requestAnalysis of unknown archive roll throws ARCHIVE_ROLL_NOT_FOUND")
+  void requestAnalysis_unknownArchiveRoll() {
+    when(archiveService.findFilmRollId(404L)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> service(true).requestAnalysis(OWNER_ID, 404L))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.ARCHIVE_ROLL_NOT_FOUND));
+    verifyNoInteractions(dispatcher, imageAnalysisRepository, aiInteractionRepository);
+  }
+
+  @Test
+  @DisplayName("Func110-UTCID09 requestAnalysis of roll without previews returns empty list")
+  void requestAnalysis_rollWithoutPreviews() {
+    when(archiveService.getCurrentScanFileRefs(FILM_ROLL_ID)).thenReturn(List.of());
+
+    List<ImageAnalysisResponse> result = service(true).requestAnalysis(OWNER_ID, ARCHIVE_ROLL_ID);
+
+    assertThat(result).isEmpty();
+    verify(dispatcher, never()).dispatch(anyList());
+    verifyNoInteractions(aiInteractionRepository);
+  }
+
+  @Test
+  @DisplayName(
+      "Func110-UTCID10 requestAnalysis resets a FAILED image to PENDING with 0 attempts")
+  void requestAnalysis_failedImageIsReset() {
+    ImageAnalysis failed = completed(11L, 21L, null);
+    failed.setStatus(ImageAnalysisStatus.FAILED);
+    failed.setAttemptCount((short) 3);
+    failed.setLastError("LLM timeout");
+    when(archiveService.getCurrentScanFileRefs(FILM_ROLL_ID)).thenReturn(List.of(scan(21L)));
+    when(imageAnalysisRepository.findByScanFileIdIn(anyCollection())).thenReturn(List.of(failed));
+    when(aiInteractionRepository.sumRequestedImages(OWNER_ID, START_OF_VN_DAY)).thenReturn(0L);
+
+    service(true).requestAnalysis(OWNER_ID, ARCHIVE_ROLL_ID);
+
+    assertThat(failed.getStatus()).isEqualTo(ImageAnalysisStatus.PENDING);
+    assertThat(failed.getAttemptCount()).isEqualTo((short) 0);
+    assertThat(failed.getLastError()).isNull();
+    verify(imageAnalysisRepository).save(failed);
+    verify(dispatcher).dispatch(List.of(11L));
+    assertQuotaRowSaved(1);
+  }
+
+  /** Hai ảnh xem trước 21, 22 chưa từng phân tích; dòng mới được gán id 11, 12 khi lưu. */
+  private List<ImageAnalysis> givenTwoNewPreviews() {
+    List<ImageAnalysis> stored = new ArrayList<>();
+    when(archiveService.getCurrentScanFileRefs(FILM_ROLL_ID))
+        .thenReturn(List.of(scan(21L), scan(22L)));
+    when(imageAnalysisRepository.saveAll(any()))
+        .thenAnswer(
+            inv -> {
+              List<ImageAnalysis> rows = inv.getArgument(0);
+              for (ImageAnalysis row : rows) {
+                ReflectionTestUtils.setField(row, "id", 11L + stored.size());
+                stored.add(row);
+              }
+              return rows;
+            });
+    when(imageAnalysisRepository.findByScanFileIdIn(anyCollection()))
+        .thenAnswer(inv -> List.copyOf(stored));
+    return stored;
+  }
+
+  private void assertQuotaRowSaved(int requestedImages) {
+    ArgumentCaptor<AiInteraction> saved = ArgumentCaptor.forClass(AiInteraction.class);
+    verify(aiInteractionRepository).save(saved.capture());
+    assertThat(saved.getValue().getUserAccountId()).isEqualTo(OWNER_ID);
+    assertThat(saved.getValue().getFeature()).isEqualTo(AiFeature.IMAGE_ANALYSIS);
+    assertThat(saved.getValue().getRequestPayload())
+        .isEqualTo(Map.of("archiveRollId", ARCHIVE_ROLL_ID, "requestedImages", requestedImages));
   }
 
   @Test

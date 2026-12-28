@@ -13,8 +13,10 @@ import static org.mockito.Mockito.when;
 import com.fa26se088.filmlink.client.storage.StorageClient;
 import com.fa26se088.filmlink.client.storage.StoragePurpose;
 import com.fa26se088.filmlink.dto.lab.response.OrderingFilmLabResponse;
+import com.fa26se088.filmlink.dto.marketplace.request.CancelConsignmentRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.CreateConsignmentPurchaseRequest;
 import com.fa26se088.filmlink.dto.marketplace.request.RecordConsignmentHandoverRequest;
+import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentItemResponse;
 import com.fa26se088.filmlink.dto.marketplace.response.ConsignmentSaleResponse;
 import com.fa26se088.filmlink.dto.payment.CompletedSaleCommission;
 import com.fa26se088.filmlink.dto.payment.response.PaymentLink;
@@ -25,12 +27,15 @@ import com.fa26se088.filmlink.entity.marketplace.ConsignmentHandover;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentItem;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentLabSettings;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentListing;
+import com.fa26se088.filmlink.entity.marketplace.ConsignmentPriceAgreement;
 import com.fa26se088.filmlink.entity.marketplace.ConsignmentSale;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentClosingReason;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentHandoverMethod;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentItemStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentItemType;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentListingStatus;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentPaymentMethod;
+import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentSaleCancellationReason;
 import com.fa26se088.filmlink.entity.marketplace.enums.ConsignmentSaleStatus;
 import com.fa26se088.filmlink.entity.masterdata.enums.SystemParameterKey;
 import com.fa26se088.filmlink.entity.payment.enums.PaymentPurpose;
@@ -42,6 +47,7 @@ import com.fa26se088.filmlink.repository.marketplace.ConsignmentHandoverReposito
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentItemRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentLabSettingsRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentListingRepository;
+import com.fa26se088.filmlink.repository.marketplace.ConsignmentPriceAgreementRepository;
 import com.fa26se088.filmlink.repository.marketplace.ConsignmentSaleRepository;
 import com.fa26se088.filmlink.security.AuthenticatedAccount;
 import com.fa26se088.filmlink.service.audit.AuditLogService;
@@ -68,6 +74,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -82,6 +89,7 @@ class ConsignmentSaleServiceImplTest {
 
   @Mock private ConsignmentListingRepository listingRepository;
   @Mock private ConsignmentItemRepository itemRepository;
+  @Mock private ConsignmentPriceAgreementRepository priceAgreementRepository;
   @Mock private ConsignmentLabSettingsRepository settingsRepository;
   @Mock private ConsignmentSaleRepository saleRepository;
   @Mock private ConsignmentHandoverRepository handoverRepository;
@@ -95,6 +103,7 @@ class ConsignmentSaleServiceImplTest {
   @Mock private StorageClient storageClient;
   @Mock private AuditLogService auditLogService;
   @Mock private ApplicationEventPublisher eventPublisher;
+  @Mock private NamedParameterJdbcTemplate jdbcTemplate;
 
   private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
 
@@ -108,8 +117,10 @@ class ConsignmentSaleServiceImplTest {
         new ConsignmentSaleServiceImpl(
             listingRepository,
             itemRepository,
+            priceAgreementRepository,
             settingsRepository,
             saleRepository,
+            null,
             handoverRepository,
             handoverPhotoRepository,
             new ConsignmentMapper(storageClient),
@@ -122,7 +133,9 @@ class ConsignmentSaleServiceImplTest {
             storageClient,
             auditLogService,
             eventPublisher,
-            clock);
+            clock,
+            jdbcTemplate,
+            null);
     ownerAuth = new AuthenticatedAccount(OWNER_ID, "owner@test.com", UserAccountRole.FILM_LAB_OWNER);
     buyerAuth = new AuthenticatedAccount(BUYER_ID, "buyer@test.com", UserAccountRole.PHOTOGRAPHER);
   }
@@ -959,6 +972,192 @@ class ConsignmentSaleServiceImplTest {
     verify(payoutService, never()).createSellerPayoutIfAbsent(anyLong(), anyLong(), anyLong());
   }
 
+  @Test
+  @DisplayName("TC-FIN-01 createPurchase conserves exact 1-VND split for 1,000,010 VND (10% / 5%)")
+  void tcFin01_createPurchase_exactOneVndConservation_tenAndFivePercent() {
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.ON_SALE);
+    listing.setPriceVnd(1_000_010L);
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.LISTED);
+    item.setAgreedPriceVnd(1_000_010L);
+
+    ConsignmentLabSettings settings = new ConsignmentLabSettings();
+    settings.setFilmLabId(LAB_ID);
+    settings.setConsignmentFeeRate(new BigDecimal("10.00"));
+
+    when(saleRepository.findByBuyerAccountIdAndIdempotencyKey(anyLong(), any()))
+        .thenReturn(Optional.empty());
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(settingsRepository.findById(LAB_ID)).thenReturn(Optional.of(settings));
+    when(systemParameterService.getDecimal(SystemParameterKey.CONSIGNMENT_COMMISSION_RATE))
+        .thenReturn(new BigDecimal("5.00"));
+    when(saleRepository.save(any(ConsignmentSale.class)))
+        .thenAnswer(
+            inv -> {
+              ConsignmentSale s = inv.getArgument(0);
+              ReflectionTestUtils.setField(s, "id", 701L);
+              return s;
+            });
+    when(paymentService.createSalePayment(anyLong(), anyLong(), anyLong(), anyString()))
+        .thenReturn(
+            new PaymentLink(
+                901L,
+                "PAY-901",
+                "https://pay.test/901",
+                NOW.plusSeconds(900)));
+
+    CreateConsignmentPurchaseRequest req =
+        new CreateConsignmentPurchaseRequest(
+            UUID.randomUUID(),
+            ConsignmentPaymentMethod.ONLINE,
+            ConsignmentHandoverMethod.PICKUP_AT_LAB);
+
+    ConsignmentSaleResponse res = service.createPurchase(500L, req, "127.0.0.1", buyerAuth);
+
+    assertThat(res.consignmentFeeVnd()).isEqualTo(100_001L);
+    assertThat(res.commissionVnd()).isEqualTo(50_001L);
+    assertThat(res.sellerPayoutVnd()).isEqualTo(850_008L);
+    assertThat(res.consignmentFeeVnd() + res.commissionVnd() + res.sellerPayoutVnd())
+        .isEqualTo(1_000_010L);
+  }
+
+  @Test
+  @DisplayName("TC-FIN-01 createPurchase conserves exact 1-VND split for 333,333 VND (12.5% / 5.5%)")
+  void tcFin01_createPurchase_exactOneVndConservation_fractionalRates() {
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.ON_SALE);
+    listing.setPriceVnd(333_333L);
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.LISTED);
+    item.setAgreedPriceVnd(333_333L);
+
+    ConsignmentLabSettings settings = new ConsignmentLabSettings();
+    settings.setFilmLabId(LAB_ID);
+    settings.setConsignmentFeeRate(new BigDecimal("12.50"));
+
+    when(saleRepository.findByBuyerAccountIdAndIdempotencyKey(anyLong(), any()))
+        .thenReturn(Optional.empty());
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(settingsRepository.findById(LAB_ID)).thenReturn(Optional.of(settings));
+    when(systemParameterService.getDecimal(SystemParameterKey.CONSIGNMENT_COMMISSION_RATE))
+        .thenReturn(new BigDecimal("5.50"));
+    when(saleRepository.save(any(ConsignmentSale.class)))
+        .thenAnswer(
+            inv -> {
+              ConsignmentSale s = inv.getArgument(0);
+              ReflectionTestUtils.setField(s, "id", 702L);
+              return s;
+            });
+    when(paymentService.createSalePayment(anyLong(), anyLong(), anyLong(), anyString()))
+        .thenReturn(
+            new PaymentLink(
+                902L,
+                "PAY-902",
+                "https://pay.test/902",
+                NOW.plusSeconds(900)));
+
+    CreateConsignmentPurchaseRequest req =
+        new CreateConsignmentPurchaseRequest(
+            UUID.randomUUID(),
+            ConsignmentPaymentMethod.ONLINE,
+            ConsignmentHandoverMethod.PICKUP_AT_LAB);
+
+    ConsignmentSaleResponse res = service.createPurchase(500L, req, "127.0.0.1", buyerAuth);
+
+    assertThat(res.consignmentFeeVnd()).isEqualTo(41_667L);
+    assertThat(res.commissionVnd()).isEqualTo(18_333L);
+    assertThat(res.sellerPayoutVnd()).isEqualTo(273_333L);
+    assertThat(res.consignmentFeeVnd() + res.commissionVnd() + res.sellerPayoutVnd())
+        .isEqualTo(333_333L);
+  }
+
+  @Test
+  @DisplayName("TC-FIN-01 createPurchase rejects feeRate + commRate >= 100% with BUSINESS_RULE_VIOLATION")
+  void tcFin01_createPurchase_rateSumAtOrAbove100_throwsBusinessRuleViolation() {
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.ON_SALE);
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.LISTED);
+    ConsignmentLabSettings settings = new ConsignmentLabSettings();
+    settings.setFilmLabId(LAB_ID);
+    settings.setConsignmentFeeRate(new BigDecimal("50.00"));
+
+    when(saleRepository.findByBuyerAccountIdAndIdempotencyKey(anyLong(), any()))
+        .thenReturn(Optional.empty());
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(settingsRepository.findById(LAB_ID)).thenReturn(Optional.of(settings));
+    when(systemParameterService.getDecimal(SystemParameterKey.CONSIGNMENT_COMMISSION_RATE))
+        .thenReturn(new BigDecimal("50.00"));
+
+    CreateConsignmentPurchaseRequest req =
+        new CreateConsignmentPurchaseRequest(
+            UUID.randomUUID(),
+            ConsignmentPaymentMethod.ONLINE,
+            ConsignmentHandoverMethod.PICKUP_AT_LAB);
+
+    assertThatThrownBy(() -> service.createPurchase(500L, req, "127.0.0.1", buyerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.BUSINESS_RULE_VIOLATION));
+    verify(saleRepository, never()).save(any());
+  }
+
+  @Test
+  @DisplayName("TC-BR50-01 markItemLostOrDamaged anchors compensation to latest price agreement")
+  void tcBr5001_markItemLostOrDamaged_anchorsToLatestAgreement() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.LISTED);
+    item.setAgreedPriceVnd(2_800_000L);
+
+    ConsignmentPriceAgreement latestAgreement = new ConsignmentPriceAgreement();
+    latestAgreement.setConsignmentItemId(200L);
+    latestAgreement.setVersionNumber((short) 2);
+    latestAgreement.setAgreedPriceVnd(2_750_000L);
+
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+    when(priceAgreementRepository.findTopByConsignmentItemIdOrderByVersionNumberDesc(200L))
+        .thenReturn(Optional.of(latestAgreement));
+    when(itemRepository.save(any(ConsignmentItem.class))).thenAnswer(inv -> inv.getArgument(0));
+    when(listingRepository.findByConsignmentItemId(200L)).thenReturn(Optional.empty());
+
+    ConsignmentItemResponse response =
+        service.markItemLostOrDamaged(
+            200L, new CancelConsignmentRequest("Mất thiết bị tại kho Lab"), ownerAuth);
+
+    assertThat(response.status()).isEqualTo(ConsignmentItemStatus.LOST_OR_DAMAGED);
+    assertThat(response.compensationAmountVnd()).isEqualTo(2_750_000L);
+  }
+
+  @Test
+  @DisplayName("TC-BR50-01 markItemLostOrDamaged falls back to agreedPriceVnd and handles pre-agreement null safely")
+  void tcBr5001_markItemLostOrDamaged_fallbackAndPreAgreementNullSafe() {
+    FilmLab lab = new FilmLab();
+    ReflectionTestUtils.setField(lab, "id", LAB_ID);
+    when(labAccessService.requireOwnedLab(OWNER_ID)).thenReturn(lab);
+    when(itemRepository.save(any(ConsignmentItem.class))).thenAnswer(inv -> inv.getArgument(0));
+    when(listingRepository.findByConsignmentItemId(200L)).thenReturn(Optional.empty());
+    when(priceAgreementRepository.findTopByConsignmentItemIdOrderByVersionNumberDesc(200L))
+        .thenReturn(Optional.empty());
+
+    ConsignmentItem legacyItem = sampleItem(ConsignmentItemStatus.READY_TO_LIST);
+    legacyItem.setAgreedPriceVnd(3_100_000L);
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(legacyItem));
+
+    ConsignmentItemResponse legacyRes =
+        service.markItemLostOrDamaged(200L, new CancelConsignmentRequest("Sự cố rơi vỡ"), ownerAuth);
+    assertThat(legacyRes.compensationAmountVnd()).isEqualTo(3_100_000L);
+
+    ConsignmentItem preAgreementItem = sampleItem(ConsignmentItemStatus.AWAITING_INSPECTION);
+    preAgreementItem.setAgreedPriceVnd(null);
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(preAgreementItem));
+
+    ConsignmentItemResponse preRes =
+        service.markItemLostOrDamaged(
+            200L, new CancelConsignmentRequest("Hư hỏng trước chốt giá"), ownerAuth);
+    assertThat(preRes.status()).isEqualTo(ConsignmentItemStatus.LOST_OR_DAMAGED);
+    assertThat(preRes.compensationAmountVnd()).isNull();
+  }
+
   private static ConsignmentListing sampleListing(ConsignmentListingStatus status) {
     ConsignmentListing l = new ConsignmentListing();
     ReflectionTestUtils.setField(l, "id", 500L);
@@ -1007,5 +1206,150 @@ class ConsignmentSaleServiceImplTest {
     s.setCommissionVnd(150_000L);
     s.setSellerPayoutVnd(2_550_000L);
     return s;
+  }
+
+  @Test
+  @DisplayName("Wave OTP-2 AUD-07: expireUnpaidSales cô lập lỗi từng bản ghi trong batch")
+  void expireUnpaidSales_isolatesPerRecordFailures() {
+    ConsignmentSale sale2 = sampleSale(ConsignmentSaleStatus.AWAITING_PAYMENT);
+    ReflectionTestUtils.setField(sale2, "id", 602L);
+    sale2.setPaymentDueAt(NOW.minusSeconds(60));
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.LOCKED);
+    listing.setExpiresAt(NOW.plusSeconds(86400));
+
+    when(saleRepository.findOverdueIds(ConsignmentSaleStatus.AWAITING_PAYMENT, NOW))
+        .thenReturn(List.of(601L, 602L));
+    when(saleRepository.findByIdForUpdate(601L)).thenThrow(new RuntimeException("Row locked"));
+    when(saleRepository.findByIdForUpdate(602L)).thenReturn(Optional.of(sale2));
+    when(saleRepository.save(sale2)).thenReturn(sale2);
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+    when(jdbcTemplate.queryForList(anyString(), any(java.util.Map.class), eq(String.class)))
+        .thenReturn(List.of("ACTIVE", "ACTIVE"));
+
+    int expired = service.expireUnpaidSales();
+
+    assertThat(expired).isEqualTo(1);
+    assertThat(sale2.getStatus()).isEqualTo(ConsignmentSaleStatus.CANCELLED);
+    assertThat(listing.getStatus()).isEqualTo(ConsignmentListingStatus.ON_SALE);
+  }
+
+  @Test
+  @DisplayName("Wave OTP-2 AUD-07: nhả khoá khi tin quá hạn 60 ngày chuyển HIDDEN và item AWAITING_COLLECTION")
+  void expireUnpaidSales_listingExpired60Days_setsHiddenAndAwaitingCollection() {
+    ConsignmentSale sale = sampleSale(ConsignmentSaleStatus.AWAITING_PAYMENT);
+    sale.setPaymentDueAt(NOW.minusSeconds(60));
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.LOCKED);
+    listing.setExpiresAt(NOW.minusSeconds(10));
+    ConsignmentItem item = sampleItem(ConsignmentItemStatus.LISTED);
+
+    when(saleRepository.findOverdueIds(ConsignmentSaleStatus.AWAITING_PAYMENT, NOW))
+        .thenReturn(List.of(600L));
+    when(saleRepository.findByIdForUpdate(600L)).thenReturn(Optional.of(sale));
+    when(saleRepository.save(sale)).thenReturn(sale);
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+    when(itemRepository.findByIdWithBooking(200L)).thenReturn(Optional.of(item));
+
+    int expired = service.expireUnpaidSales();
+
+    assertThat(expired).isEqualTo(1);
+    assertThat(listing.getStatus()).isEqualTo(ConsignmentListingStatus.HIDDEN);
+    assertThat(listing.getHiddenReason()).isEqualTo("Hết hạn ký gửi");
+    assertThat(item.getStatus()).isEqualTo(ConsignmentItemStatus.AWAITING_COLLECTION);
+    assertThat(item.getClosingReason()).isEqualTo(ConsignmentClosingReason.EXPIRED_NO_RESPONSE);
+  }
+
+  @Test
+  @DisplayName("Wave OTP-2 AUD-07: nhả khoá khi người bán hoặc Lab bị LOCKED không mở lại ON_SALE")
+  void expireUnpaidSales_sellerOrLabLocked_setsHiddenInsteadOfOnSale() {
+    ConsignmentSale sale = sampleSale(ConsignmentSaleStatus.AWAITING_PAYMENT);
+    sale.setPaymentDueAt(NOW.minusSeconds(60));
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.LOCKED);
+    listing.setExpiresAt(NOW.plusSeconds(86400));
+
+    when(saleRepository.findOverdueIds(ConsignmentSaleStatus.AWAITING_PAYMENT, NOW))
+        .thenReturn(List.of(600L));
+    when(saleRepository.findByIdForUpdate(600L)).thenReturn(Optional.of(sale));
+    when(saleRepository.save(sale)).thenReturn(sale);
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+    when(jdbcTemplate.queryForList(anyString(), any(java.util.Map.class), eq(String.class)))
+        .thenReturn(List.of("ACTIVE", "LOCKED"));
+
+    int expired = service.expireUnpaidSales();
+
+    assertThat(expired).isEqualTo(1);
+    assertThat(listing.getStatus()).isEqualTo(ConsignmentListingStatus.HIDDEN);
+  }
+
+  @Test
+  @DisplayName("Wave OTP-2 AUD-07: nhả khoá không ghi đè tin đăng đã bị ẩn/gỡ (HIDDEN/REMOVED)")
+  void expireUnpaidSales_listingAlreadyRemoved_doesNotRestoreOnSale() {
+    ConsignmentSale sale = sampleSale(ConsignmentSaleStatus.AWAITING_PAYMENT);
+    sale.setPaymentDueAt(NOW.minusSeconds(60));
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.REMOVED);
+
+    when(saleRepository.findOverdueIds(ConsignmentSaleStatus.AWAITING_PAYMENT, NOW))
+        .thenReturn(List.of(600L));
+    when(saleRepository.findByIdForUpdate(600L)).thenReturn(Optional.of(sale));
+    when(saleRepository.save(sale)).thenReturn(sale);
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+
+    int expired = service.expireUnpaidSales();
+
+    assertThat(expired).isEqualTo(1);
+    assertThat(listing.getStatus()).isEqualTo(ConsignmentListingStatus.REMOVED);
+    verify(listingRepository, never()).save(any());
+  }
+
+  @Test
+  @DisplayName("Wave OTP-2 AUD-07: createPurchase từ chối tin đăng quá hạn ký gửi (409)")
+  void createPurchase_expiredListing_throwsConflict() {
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.ON_SALE);
+    listing.setExpiresAt(NOW.minusSeconds(1));
+    CreateConsignmentPurchaseRequest req =
+        new CreateConsignmentPurchaseRequest(
+            UUID.randomUUID(),
+            ConsignmentPaymentMethod.ONLINE,
+            ConsignmentHandoverMethod.PICKUP_AT_LAB,
+            null);
+
+    when(saleRepository.findByBuyerAccountIdAndIdempotencyKey(eq(BUYER_ID), any()))
+        .thenReturn(Optional.empty());
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+
+    assertThatThrownBy(() -> service.createPurchase(500L, req, "127.0.0.1", buyerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.CONSIGNMENT_LISTING_UNAVAILABLE));
+  }
+
+  @Test
+  @DisplayName("Wave OTP-2 AUD-07: chống giữ hàng chặn lần đặt mua thứ 3 sau 2 lần hết hạn trong 24h (429)")
+  void createPurchase_antiHoardingBlocksThirdAttemptAfterTwoExpiredLocksIn24h() {
+    ConsignmentListing listing = sampleListing(ConsignmentListingStatus.ON_SALE);
+    listing.setExpiresAt(NOW.plusSeconds(86400));
+    CreateConsignmentPurchaseRequest req =
+        new CreateConsignmentPurchaseRequest(
+            UUID.randomUUID(),
+            ConsignmentPaymentMethod.ONLINE,
+            ConsignmentHandoverMethod.PICKUP_AT_LAB,
+            null);
+
+    when(saleRepository.findByBuyerAccountIdAndIdempotencyKey(eq(BUYER_ID), any()))
+        .thenReturn(Optional.empty());
+    when(listingRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(listing));
+    when(saleRepository
+            .countByBuyerAccountIdAndConsignmentListingIdAndStatusAndCancellationReasonAndCancelledAtAfter(
+                eq(BUYER_ID),
+                eq(500L),
+                eq(ConsignmentSaleStatus.CANCELLED),
+                eq(ConsignmentSaleCancellationReason.PAYMENT_EXPIRED),
+                any(Instant.class)))
+        .thenReturn(2L);
+
+    assertThatThrownBy(() -> service.createPurchase(500L, req, "127.0.0.1", buyerAuth))
+        .isInstanceOfSatisfying(
+            BusinessException.class,
+            ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.RATE_LIMIT_EXCEEDED));
+    verify(saleRepository, never()).save(any());
   }
 }

@@ -18,6 +18,7 @@ public record FinancialSummaryResponse(
     long collectedDebtCommissionVnd,
     long uncollectedDebtReceivableVnd,
     long retainedCancellationFeeVnd,
+    long cancellationFeePayoutVnd,
     long netRealizedProfitVnd,
     long gatewayCashInVnd,
     long debtTransferCashInVnd,

@@ -29,6 +29,19 @@ public interface PriceOfferRepository extends JpaRepository<PriceOffer, Long> {
   List<PriceOffer> findByConsignmentItemIdInAndStatus(
       Collection<Long> consignmentItemIds, PriceOfferStatus status);
 
+  List<PriceOffer> findByConsignmentItemIdAndPurposeAndStatus(
+      Long consignmentItemId, PriceOfferPurpose purpose, PriceOfferStatus status);
+
+  List<PriceOffer> findByConsignmentItemIdAndPurposeAndOfferedByPartyOrderByRoundNumberDesc(
+      Long consignmentItemId, PriceOfferPurpose purpose, PriceOfferParty offeredByParty);
+
+  java.util.Optional<PriceOffer>
+      findFirstByConsignmentItemIdAndPurposeAndOfferedByPartyAndStatusOrderByCreatedAtDesc(
+          Long consignmentItemId,
+          PriceOfferPurpose purpose,
+          PriceOfferParty offeredByParty,
+          PriceOfferStatus status);
+
   /** Đề xuất giá đang PENDING đã quá hạn phản hồi, khoá để job hết hạn xử lý an toàn (UC47). */
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query(

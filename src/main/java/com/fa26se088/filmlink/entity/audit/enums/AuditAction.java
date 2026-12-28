@@ -40,6 +40,39 @@ public enum AuditAction {
   /** UC10: Admin từ chối hồ sơ Expert; after ghi {@code accountId} và lý do. */
   EXPERT_APPLICATION_REJECTED,
 
+  /** UC11, BR-36: Admin khoá tài khoản người dùng. */
+  ACCOUNT_LOCKED,
+
+  /** UC11, BR-36: Admin mở khoá tài khoản người dùng. */
+  ACCOUNT_UNLOCKED,
+
+  /** UC11, BR-01: Admin tạo tài khoản Moderator mới. */
+  ACCOUNT_MODERATOR_CREATED,
+
+  /** UC11, BR-05: Admin thu hồi quyền Moderator (vô hiệu hoá tài khoản). */
+  ACCOUNT_MODERATOR_REVOKED,
+
+  /** UH-04: Admin cấp lại mật khẩu tạm và gửi lại thông tin đăng nhập cho Film Lab Owner. */
+  ACCOUNT_CREDENTIALS_RESENT,
+
+  /** UC08: Admin yêu cầu bổ sung thông tin hồ sơ đăng ký Film Lab. */
+  LAB_APPLICATION_INFORMATION_REQUESTED,
+
+  /** UC08: Người đăng ký cập nhật bổ sung hồ sơ đăng ký Film Lab. */
+  LAB_APPLICATION_UPDATED_BY_APPLICANT,
+
+  /** Wave OTP-1: xác thực OTP thành công (không ghi mã OTP thô). */
+  ACCOUNT_OTP_VERIFIED,
+
+  /** Wave OTP-1: gửi lại mã OTP (không ghi mã OTP thô). */
+  ACCOUNT_OTP_RESENT,
+
+  /** Wave OTP-1: job định kỳ dọn dẹp OTP và token đặt lại mật khẩu đã hết hạn / tiêu thụ. */
+  ACCOUNT_OTP_PURGED,
+
+  /** Wave OTP-1: ghi nhận yêu cầu đặt lại mật khẩu qua email (không ghi mã OTP thô). */
+  ACCOUNT_PASSWORD_RESET_REQUESTED,
+
   // --- masterdata (MD-02, UC54) ---
   MASTERDATA_CREATED,
   MASTERDATA_UPDATED,
@@ -82,8 +115,21 @@ public enum AuditAction {
   /** UC70: Film Lab Owner xác nhận giải quyết xong sự cố và khôi phục máy ACTIVE. */
   MACHINE_INCIDENT_RESOLVED,
 
+  /**
+   * UH-14: một lần chạy job nhắc đơn quá hạn / có nguy cơ trễ ngày hẹn. Actor System, target type
+   * {@code SERVICE_ORDER}, targetId = null (batch); after ghi số đơn {@code AT_RISK}, {@code
+   * OVERDUE}, số lần nhắc lab và số đơn báo Admin.
+   */
+  ORDER_DEADLINE_ALERTS_SENT,
+
   /** UC72: Photographer phản hồi thông báo dời ngày hẹn trả do sự cố máy. */
   SCHEDULE_CHANGE_ANSWERED,
+
+  /**
+   * UC72, BR-62, UH-53: quá {@code response_due_at} mà khách chưa trả lời, hệ thống tự ghi {@code
+   * WAIT}. Actor System; after ghi {@code autoAccepted = true}.
+   */
+  SCHEDULE_CHANGE_AUTO_ACCEPTED,
 
   // --- order ---
   /** UC20: Photographer tạo Service Order; after ghi mã đơn, lab, trạng thái, tổng tạm tính. */
@@ -221,6 +267,13 @@ public enum AuditAction {
   PAYOUT_RETRIED,
   PAYOUT_ACCOUNT_UPDATED,
   PAYMENT_EXPIRED,
+  PAY_AT_LAB_COLLECTION_RECORDED,
+  PAY_AT_LAB_COLLECTION_CONFIRMED,
+  PAY_AT_LAB_COLLECTION_DISPUTED,
+  PAY_AT_LAB_ADMIN_ALERTED,
+
+  /** Wave OTP-2 (AUD-02): IPN VNPay báo 00/00 sau khi giao dịch đã EXPIRED/CANCELLED, xếp hàng hoàn tiền thủ công. */
+  PAYMENT_LATE_IPN_REFUND_QUEUED,
 
   // --- marketplace (consignment WF-05) ---
   CONSIGNMENT_SETTINGS_UPDATED,
@@ -242,6 +295,21 @@ public enum AuditAction {
   CONSIGNMENT_BOOKING_MISSED,
   CONSIGNMENT_SALE_CANCELLED,
   CONSIGNMENT_ITEM_LOST_OR_DAMAGED,
+  LISTING_UPDATED,
+  LISTING_PRICE_REDUCTION_PROPOSED,
+  LISTING_HIDDEN,
+  LISTING_REMOVED,
+  CONSIGNMENT_RETURN_REQUESTED,
+  CONSIGNMENT_RETURN_ACCEPTED,
+  CONSIGNMENT_RETURN_ESCALATED,
+  CONSIGNMENT_RETURN_COMPLETED,
+  CONSIGNMENT_UNCOLLECTED_ADMIN_ALERTED,
+  /** Reference Price Engine: Admin nhập hàng loạt quan sát giá thị trường bên ngoài. */
+  MARKET_OBSERVATIONS_IMPORTED,
+  /** Reference Price Engine: Admin cập nhật trạng thái eligibility của quan sát giá thị trường. */
+  MARKET_OBSERVATION_ELIGIBILITY_UPDATED,
+  /** Reference Price Engine: Admin rà soát và xử lý ngoại lệ giá (PR-02 / PR-08). */
+  PRICE_EXCEPTION_REVIEWED,
 
   // --- community ---
   /** UC37: Photographer đánh giá lab; after ghi đơn, lab, số sao, số ảnh (không ghi nội dung). */
@@ -292,6 +360,25 @@ public enum AuditAction {
 
   /** UH-29: bác hàng loạt báo cáo của một người; target là tài khoản người gửi. */
   MODERATION_REPORTS_BULK_DISMISSED,
+
+  /** UC51: Photographer hoặc Film Lab Owner tạo mới / gộp khiếu nại đơn hàng. */
+  COMPLAINT_SUBMITTED,
+
+  /** UC52: Admin yêu cầu bổ sung thông tin cho khiếu nại. */
+  COMPLAINT_INFORMATION_REQUESTED,
+
+  /** UC52: Admin kết luận và đóng khiếu nại. */
+  COMPLAINT_RESOLVED,
+
+  /** UC52: Hệ thống phát lệnh hoàn tiền từ kết luận khiếu nại. */
+  COMPLAINT_REFUND_ISSUED,
+
+  // --- delivery (UC21, UC27, BR-41) ---
+  /** BR-41: Admin chuyển vận đơn sang chế độ xử lý thủ công (MANUAL). */
+  SHIPMENT_MANUAL_MODE_ENABLED,
+
+  /** UC21, BR-41: Admin cập nhật trạng thái vận đơn ở chế độ thủ công. */
+  SHIPMENT_STATUS_UPDATED,
 
   // --- ai ---
   /**

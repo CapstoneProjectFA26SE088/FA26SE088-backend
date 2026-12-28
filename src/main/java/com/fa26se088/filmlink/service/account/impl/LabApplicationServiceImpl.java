@@ -5,9 +5,13 @@ import com.fa26se088.filmlink.client.storage.StorageClient;
 import com.fa26se088.filmlink.client.storage.StoragePurpose;
 import com.fa26se088.filmlink.dto.account.request.SubmitLabApplicationRequest;
 import com.fa26se088.filmlink.dto.account.response.LabApplicationResponse;
+import com.fa26se088.filmlink.dto.audit.request.AuditEntry;
 import com.fa26se088.filmlink.entity.account.LabRegistrationApplication;
 import com.fa26se088.filmlink.entity.account.LabRegistrationDocument;
 import com.fa26se088.filmlink.entity.account.enums.LabApplicationStatus;
+import com.fa26se088.filmlink.entity.account.enums.LabRegistrationDocumentType;
+import com.fa26se088.filmlink.entity.audit.enums.AuditAction;
+import com.fa26se088.filmlink.entity.audit.enums.AuditTargetType;
 import com.fa26se088.filmlink.entity.masterdata.FilmFormat;
 import com.fa26se088.filmlink.entity.masterdata.FilmProcess;
 import com.fa26se088.filmlink.entity.masterdata.ServiceType;
@@ -20,8 +24,10 @@ import com.fa26se088.filmlink.repository.masterdata.FilmFormatRepository;
 import com.fa26se088.filmlink.repository.masterdata.FilmProcessRepository;
 import com.fa26se088.filmlink.repository.masterdata.ServiceTypeRepository;
 import com.fa26se088.filmlink.service.account.LabApplicationService;
+import com.fa26se088.filmlink.service.audit.AuditLogService;
 import java.io.IOException;
 import java.security.SecureRandom;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -51,6 +57,7 @@ public class LabApplicationServiceImpl implements LabApplicationService {
   private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("yyMMdd");
   private static final SecureRandom RANDOM = new SecureRandom();
   private static final Map<String, Object> DOCUMENTS_FIELD = Map.of("field", "documents");
+  private static final Map<String, Object> DOCUMENT_TYPES_FIELD = Map.of("field", "documentTypes");
 
   private final LabRegistrationApplicationRepository applicationRepository;
   private final ServiceTypeRepository serviceTypeRepository;
@@ -59,66 +66,25 @@ public class LabApplicationServiceImpl implements LabApplicationService {
   private final StorageClient storageClient;
   private final EmailClient emailClient;
   private final LabApplicationMapper mapper;
+  private final AuditLogService auditLogService;
 
   @Override
   @Transactional
   public LabApplicationResponse submitApplication(
-      SubmitLabApplicationRequest request, List<MultipartFile> documents) {
-    if (documents == null || documents.isEmpty() || documents.size() > 5) {
-      throw new BusinessException(
-          ErrorCode.LAB_APPLICATION_DOCUMENT_COUNT_INVALID,
-          "Hồ sơ đăng ký phải đính kèm từ 1 đến 5 tài liệu pháp lý",
-          DOCUMENTS_FIELD);
-    }
+      SubmitLabApplicationRequest request,
+      List<MultipartFile> documents,
+      List<String> documentTypes) {
+    List<LabRegistrationDocumentType> parsedTypes = validateDocumentsAndTypes(documents, documentTypes);
 
     // BR-16: Kiểm tra tính hợp lệ và trạng thái ACTIVE của Master Data
     Set<ServiceType> serviceTypes = validateServiceTypes(request.serviceTypeIds());
     Set<FilmProcess> filmProcesses = validateFilmProcesses(request.filmProcessIds());
     Set<FilmFormat> filmFormats = validateFilmFormats(request.filmFormatIds());
 
-    // Atomic Operation: Upload các file lên storage, nếu có lỗi thì dọn dẹp blob đã tải
     List<String> uploadedKeys = new ArrayList<>();
-    List<LabRegistrationDocument> documentEntities = new ArrayList<>();
     registerRollbackCleanup(uploadedKeys);
-
-    try {
-      for (MultipartFile file : documents) {
-        if (file == null || file.isEmpty()) {
-          continue;
-        }
-        String filename =
-            file.getOriginalFilename() != null ? file.getOriginalFilename() : "document";
-        String contentType =
-            file.getContentType() != null ? file.getContentType() : "application/pdf";
-
-        String blobKey =
-            storageClient.upload(
-                StoragePurpose.LAB_DOCUMENT, filename, file.getInputStream(), file.getSize());
-        uploadedKeys.add(blobKey);
-
-        LabRegistrationDocument doc = new LabRegistrationDocument();
-        doc.setFileName(filename);
-        doc.setBlobKey(blobKey);
-        doc.setContentType(contentType);
-        doc.setSizeBytes(file.getSize());
-        documentEntities.add(doc);
-      }
-    } catch (IOException e) {
-      cleanupBlobs(uploadedKeys);
-      throw new BusinessException(
-          ErrorCode.STORAGE_UNAVAILABLE, "Không thể đọc nội dung file tải lên");
-    } catch (RuntimeException e) {
-      cleanupBlobs(uploadedKeys);
-      throw withDocumentsField(e);
-    }
-
-    if (documentEntities.isEmpty()) {
-      cleanupBlobs(uploadedKeys);
-      throw new BusinessException(
-          ErrorCode.LAB_APPLICATION_DOCUMENT_COUNT_INVALID,
-          "Hồ sơ đăng ký cần ít nhất 1 file tài liệu hợp lệ",
-          DOCUMENTS_FIELD);
-    }
+    List<LabRegistrationDocument> documentEntities =
+        uploadDocuments(documents, parsedTypes, uploadedKeys);
 
     // UH-02: Kiểm tra trùng lặp mã số thuế hoặc địa chỉ
     boolean dupTax = applicationRepository.existsByTaxCode(request.taxCode().trim());
@@ -164,6 +130,214 @@ public class LabApplicationServiceImpl implements LabApplicationService {
         isDuplicateSuspected);
 
     return mapper.toResponse(application, storageClient);
+  }
+
+  /** UC08: Guest bổ sung và nộp lại hồ sơ đang ở trạng thái AWAITING_INFORMATION. */
+  @Override
+  @Transactional
+  public LabApplicationResponse updateApplicationByApplicant(
+      String applicationCode,
+      SubmitLabApplicationRequest request,
+      List<MultipartFile> documents,
+      List<String> documentTypes) {
+    LabRegistrationApplication application =
+        applicationRepository
+            .findByApplicationCode(applicationCode)
+            .orElseThrow(
+                () ->
+                    new BusinessException(
+                        ErrorCode.LAB_APPLICATION_NOT_FOUND,
+                        "Không tìm thấy đơn đăng ký với mã " + applicationCode));
+
+    String submittedEmail =
+        request.contactEmail() == null ? "" : request.contactEmail().trim().toLowerCase(Locale.ROOT);
+    String storedEmail =
+        application.getContactEmail() == null
+            ? ""
+            : application.getContactEmail().trim().toLowerCase(Locale.ROOT);
+    if (!submittedEmail.equals(storedEmail)) {
+      throw new BusinessException(
+          ErrorCode.LAB_APPLICATION_NOT_FOUND,
+          "Không tìm thấy đơn đăng ký với mã " + applicationCode);
+    }
+
+    if (application.getStatus() != LabApplicationStatus.AWAITING_INFORMATION) {
+      throw new BusinessException(
+          ErrorCode.LAB_APPLICATION_ALREADY_REVIEWED,
+          "Chỉ có thể cập nhật hồ sơ đang ở trạng thái yêu cầu bổ sung thông tin (AWAITING_INFORMATION).");
+    }
+
+    Set<ServiceType> serviceTypes = validateServiceTypes(request.serviceTypeIds());
+    Set<FilmProcess> filmProcesses = validateFilmProcesses(request.filmProcessIds());
+    Set<FilmFormat> filmFormats = validateFilmFormats(request.filmFormatIds());
+
+    List<String> oldBlobKeys = new ArrayList<>();
+    if (documents != null && !documents.isEmpty()) {
+      List<LabRegistrationDocumentType> parsedTypes =
+          validateDocumentsAndTypes(documents, documentTypes);
+      List<String> uploadedKeys = new ArrayList<>();
+      registerRollbackCleanup(uploadedKeys);
+      List<LabRegistrationDocument> newDocs =
+          uploadDocuments(documents, parsedTypes, uploadedKeys);
+      for (LabRegistrationDocument existing : application.getDocuments()) {
+        if (existing.getBlobKey() != null) {
+          oldBlobKeys.add(existing.getBlobKey());
+        }
+      }
+      application.getDocuments().clear();
+      for (LabRegistrationDocument doc : newDocs) {
+        application.addDocument(doc);
+      }
+      registerAfterCommitCleanup(oldBlobKeys);
+    } else {
+      boolean hasLicense =
+          application.getDocuments().stream()
+              .anyMatch(doc -> doc.getDocumentType() == LabRegistrationDocumentType.BUSINESS_LICENSE);
+      if (!hasLicense) {
+        throw new BusinessException(
+            ErrorCode.LAB_APPLICATION_LICENSE_REQUIRED,
+            "Hồ sơ đăng ký phải có ít nhất 1 giấy phép kinh doanh (BUSINESS_LICENSE).",
+            DOCUMENT_TYPES_FIELD);
+      }
+    }
+
+    application.setLabName(request.labName().trim());
+    application.setTaxCode(request.taxCode().trim());
+    application.setAddressLine(request.addressLine().trim());
+    application.setDistrict(request.district().trim());
+    application.setProvince(request.province().trim());
+    application.setContactPhone(request.contactPhone().trim());
+    application.setServiceTypes(serviceTypes);
+    application.setFilmProcesses(filmProcesses);
+    application.setFilmFormats(filmFormats);
+    application.setStatus(LabApplicationStatus.PENDING_REVIEW);
+    application.setInfoUpdatedAt(Instant.now());
+
+    application = applicationRepository.saveAndFlush(application);
+
+    auditLogService.recordSuccess(
+        new AuditEntry(
+            AuditAction.LAB_APPLICATION_UPDATED_BY_APPLICANT,
+            AuditTargetType.LAB_REGISTRATION_APPLICATION,
+            application.getId(),
+            "Người nộp đơn cập nhật bổ sung hồ sơ " + application.getApplicationCode(),
+            Map.of("status", LabApplicationStatus.AWAITING_INFORMATION.name()),
+            Map.of(
+                "status", LabApplicationStatus.PENDING_REVIEW.name(),
+                "documentsReplaced", !oldBlobKeys.isEmpty())));
+
+    return mapper.toResponse(application, storageClient);
+  }
+
+  private List<LabRegistrationDocumentType> validateDocumentsAndTypes(
+      List<MultipartFile> documents, List<String> rawDocumentTypes) {
+    if (documents == null || documents.isEmpty() || documents.size() > 5) {
+      throw new BusinessException(
+          ErrorCode.LAB_APPLICATION_DOCUMENT_COUNT_INVALID,
+          "Hồ sơ đăng ký phải đính kèm từ 1 đến 5 tài liệu pháp lý",
+          DOCUMENTS_FIELD);
+    }
+    if (rawDocumentTypes == null || rawDocumentTypes.size() != documents.size()) {
+      throw new BusinessException(
+          ErrorCode.VALIDATION_ERROR,
+          "Danh sách documentTypes phải khớp số lượng tệp tài liệu đính kèm.",
+          DOCUMENT_TYPES_FIELD);
+    }
+    List<LabRegistrationDocumentType> parsed = new ArrayList<>(rawDocumentTypes.size());
+    boolean hasBusinessLicense = false;
+    for (String raw : rawDocumentTypes) {
+      if (raw == null || raw.isBlank()) {
+        throw new BusinessException(
+            ErrorCode.VALIDATION_ERROR,
+            "Loại tài liệu chỉ nhận giá trị BUSINESS_LICENSE hoặc OTHER.",
+            DOCUMENT_TYPES_FIELD);
+      }
+      LabRegistrationDocumentType type;
+      try {
+        type = LabRegistrationDocumentType.valueOf(raw.trim().toUpperCase(Locale.ROOT));
+      } catch (IllegalArgumentException ex) {
+        throw new BusinessException(
+            ErrorCode.VALIDATION_ERROR,
+            "Loại tài liệu không hợp lệ: " + raw + ". Chỉ nhận BUSINESS_LICENSE hoặc OTHER.",
+            DOCUMENT_TYPES_FIELD);
+      }
+      if (type == LabRegistrationDocumentType.BUSINESS_LICENSE) {
+        hasBusinessLicense = true;
+      }
+      parsed.add(type);
+    }
+    if (!hasBusinessLicense) {
+      throw new BusinessException(
+          ErrorCode.LAB_APPLICATION_LICENSE_REQUIRED,
+          "Hồ sơ đăng ký phải đính kèm ít nhất 1 giấy phép kinh doanh (BUSINESS_LICENSE).",
+          DOCUMENT_TYPES_FIELD);
+    }
+    return parsed;
+  }
+
+  private List<LabRegistrationDocument> uploadDocuments(
+      List<MultipartFile> documents,
+      List<LabRegistrationDocumentType> types,
+      List<String> uploadedKeys) {
+    List<LabRegistrationDocument> documentEntities = new ArrayList<>();
+    try {
+      for (int i = 0; i < documents.size(); i++) {
+        MultipartFile file = documents.get(i);
+        if (file == null || file.isEmpty()) {
+          continue;
+        }
+        String filename =
+            file.getOriginalFilename() != null ? file.getOriginalFilename() : "document";
+        String contentType =
+            file.getContentType() != null ? file.getContentType() : "application/pdf";
+
+        String blobKey =
+            storageClient.upload(
+                StoragePurpose.LAB_DOCUMENT, filename, file.getInputStream(), file.getSize());
+        uploadedKeys.add(blobKey);
+
+        LabRegistrationDocument doc = new LabRegistrationDocument();
+        doc.setFileName(filename);
+        doc.setBlobKey(blobKey);
+        doc.setContentType(contentType);
+        doc.setSizeBytes(file.getSize());
+        doc.setDocumentType(types.get(i));
+        documentEntities.add(doc);
+      }
+    } catch (IOException e) {
+      cleanupBlobs(uploadedKeys);
+      throw new BusinessException(
+          ErrorCode.STORAGE_UNAVAILABLE, "Không thể đọc nội dung file tải lên");
+    } catch (RuntimeException e) {
+      cleanupBlobs(uploadedKeys);
+      throw withDocumentsField(e);
+    }
+
+    if (documentEntities.isEmpty()) {
+      cleanupBlobs(uploadedKeys);
+      throw new BusinessException(
+          ErrorCode.LAB_APPLICATION_DOCUMENT_COUNT_INVALID,
+          "Hồ sơ đăng ký cần ít nhất 1 file tài liệu hợp lệ",
+          DOCUMENTS_FIELD);
+    }
+    return documentEntities;
+  }
+
+  private void registerAfterCommitCleanup(List<String> oldBlobKeys) {
+    if (oldBlobKeys.isEmpty()) {
+      return;
+    }
+    if (TransactionSynchronizationManager.isSynchronizationActive()) {
+      TransactionSynchronizationManager.registerSynchronization(
+          new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+              if (status == STATUS_COMMITTED) {
+                cleanupBlobs(oldBlobKeys);
+              }
+            }
+          });
+    }
   }
 
   @Override
