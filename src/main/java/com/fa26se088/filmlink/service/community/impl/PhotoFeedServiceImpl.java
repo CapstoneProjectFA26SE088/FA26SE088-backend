@@ -161,7 +161,7 @@ public class PhotoFeedServiceImpl implements PhotoFeedService {
   @Transactional(readOnly = true)
   public FeedPostResponse getPost(Long viewerId, Long postId) {
     return postRepository
-        .findByIdAndStatus(postId, ContentStatus.VISIBLE)
+        .findVisibleById(postId)
         .map(post -> toResponse(post, viewerId))
         .orElseThrow(PhotoFeedServiceImpl::postNotFound);
   }
@@ -276,8 +276,10 @@ public class PhotoFeedServiceImpl implements PhotoFeedService {
         .orElseThrow(PhotoFeedServiceImpl::postNotFound);
   }
 
-  private static void requireVisible(PhotoFeedPost post) {
-    if (post.getStatus() != ContentStatus.VISIBLE) {
+  /** BR-36: tác giả không còn ACTIVE thì bài cũng đang ẩn. */
+  private void requireVisible(PhotoFeedPost post) {
+    if (post.getStatus() != ContentStatus.VISIBLE
+        || !profileReader.isActive(post.getAuthorAccountId())) {
       throw new BusinessException(
           ErrorCode.FEED_POST_NOT_VISIBLE, "Bài viết đã bị ẩn hoặc đã gỡ.");
     }

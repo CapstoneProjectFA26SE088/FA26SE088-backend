@@ -13,6 +13,9 @@ import org.springframework.web.multipart.MultipartFile;
 /**
  * Photo Feed và bài PR của lab (UC39). {@code viewerId} là người gọi, null khi không đăng nhập. Bài
  * không tồn tại hoặc không thuộc người gọi → 404 {@code RESOURCE_NOT_FOUND}.
+ *
+ * <p>UC11, BR-36: bài của tài khoản không còn {@code ACTIVE} coi như đang ẩn, dù {@code status} của
+ * bài không đổi. Mở khoá tài khoản thì bài tự hiện lại.
  */
 public interface PhotoFeedService {
 

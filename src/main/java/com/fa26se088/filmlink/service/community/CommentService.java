@@ -5,10 +5,16 @@ import com.fa26se088.filmlink.dto.community.request.CreateFeedCommentRequest;
 import com.fa26se088.filmlink.dto.community.response.FeedCommentResponse;
 import org.springframework.data.domain.Pageable;
 
-/** Bình luận bài Photo Feed (UC39). */
+/**
+ * Bình luận bài Photo Feed (UC39). Bài của tài khoản không còn {@code ACTIVE} coi như đang ẩn
+ * (UC11, BR-36).
+ */
 public interface CommentService {
 
-  /** Bình luận {@code VISIBLE} của bài đang hiển thị, cũ nhất trước. */
+  /**
+   * Bình luận {@code VISIBLE} của bài đang hiển thị, cũ nhất trước. Người viết không còn {@code
+   * ACTIVE} thì bình luận vẫn còn, {@code author.accountId} null.
+   */
   PageResponse<FeedCommentResponse> getComments(Long viewerId, Long postId, Pageable pageable);
 
   /** Bình luận một bài; bài đã ẩn / gỡ → 409 {@code FEED_POST_NOT_VISIBLE}. */

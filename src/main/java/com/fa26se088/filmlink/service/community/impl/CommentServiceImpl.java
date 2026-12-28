@@ -49,9 +49,7 @@ public class CommentServiceImpl implements CommentService {
   public PageResponse<FeedCommentResponse> getComments(
       Long viewerId, Long postId, Pageable pageable) {
     PhotoFeedPost post =
-        postRepository
-            .findByIdAndStatus(postId, ContentStatus.VISIBLE)
-            .orElseThrow(CommentServiceImpl::postNotFound);
+        postRepository.findVisibleById(postId).orElseThrow(CommentServiceImpl::postNotFound);
     Page<Comment> page =
         commentRepository.findByPost(
             postId,
@@ -144,10 +142,12 @@ public class CommentServiceImpl implements CommentService {
         .orElseThrow(CommentServiceImpl::commentNotFound);
   }
 
+  /** BR-36: tác giả không còn ACTIVE thì bài cũng đang ẩn. */
   private PhotoFeedPost requireVisiblePost(Long postId) {
     PhotoFeedPost post =
         postRepository.findById(postId).orElseThrow(CommentServiceImpl::postNotFound);
-    if (post.getStatus() != ContentStatus.VISIBLE) {
+    if (post.getStatus() != ContentStatus.VISIBLE
+        || !profileReader.isActive(post.getAuthorAccountId())) {
       throw new BusinessException(
           ErrorCode.FEED_POST_NOT_VISIBLE, "Bài viết đã bị ẩn hoặc đã gỡ.");
     }
@@ -170,12 +170,16 @@ public class CommentServiceImpl implements CommentService {
     return profileReader.findAuthors(Set.of(authorId)).get(authorId);
   }
 
+  /** BR-36: người viết không còn ACTIVE thì giữ bình luận và tên, bỏ {@code accountId}. */
   private FeedCommentResponse toResponse(
       Comment comment, AuthorProfile author, PhotoFeedPost post, Long viewerId) {
     return photoFeedMapper.toCommentResponse(
         comment,
         new FeedAuthorResponse(
-            author.id(), author.displayName(), author.avatarUrl(), author.role()),
+            author.active() ? author.id() : null,
+            author.displayName(),
+            author.avatarUrl(),
+            author.role()),
         post.getAuthorAccountId(),
         viewerId);
   }

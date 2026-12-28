@@ -16,7 +16,20 @@ import org.springframework.data.repository.query.Param;
 
 public interface PhotoFeedPostRepository extends JpaRepository<PhotoFeedPost, Long> {
 
-  Optional<PhotoFeedPost> findByIdAndStatus(Long id, ContentStatus status);
+  /**
+   * UC11, BR-36: tác giả còn ACTIVE. Khoá hoặc vô hiệu hoá tài khoản thì bài tự ẩn, mở khoá thì tự
+   * hiện lại vì trạng thái của bài không đổi. Khoá tạm của Moderator (UC50) không ẩn bài.
+   */
+  String AUTHOR_ACTIVE =
+      " and exists (select 1 from UserAccount a where a.id = p.authorAccountId and a.status ="
+          + " com.fa26se088.filmlink.entity.account.enums.UserAccountStatus.ACTIVE)";
+
+  /** UC39: bài công khai, tức là {@code VISIBLE} và tác giả còn ACTIVE. */
+  @Query(
+      "select p from PhotoFeedPost p where p.id = :id and p.status ="
+          + " com.fa26se088.filmlink.entity.community.enums.ContentStatus.VISIBLE"
+          + AUTHOR_ACTIVE)
+  Optional<PhotoFeedPost> findVisibleById(@Param("id") Long id);
 
   /** {@code SELECT ... FOR UPDATE}: tuần tự hoá sửa, gỡ và thích cùng một bài. */
   @Lock(LockModeType.PESSIMISTIC_WRITE)
@@ -38,8 +51,9 @@ public interface PhotoFeedPostRepository extends JpaRepository<PhotoFeedPost, Lo
       Pageable pageable);
 
   /**
-   * UC39: feed mới nhất trước; tham số null = không lọc. {@code labPost} true = chỉ bài PR của lab
-   * (tác giả là chủ của lab gắn với bài), false = chỉ bài người dùng.
+   * UC39: feed mới nhất trước, chỉ bài của tác giả còn ACTIVE; tham số null = không lọc. {@code
+   * labPost} true = chỉ bài PR của lab (tác giả là chủ của lab gắn với bài), false = chỉ bài người
+   * dùng.
    */
   @Query(
       """
@@ -54,8 +68,9 @@ public interface PhotoFeedPostRepository extends JpaRepository<PhotoFeedPost, Lo
              or (:labPost = false and not exists (
                    select 1 from FilmLab l
                    where l.id = p.filmLabId and l.ownerAccountId = p.authorAccountId)))
-      order by p.createdAt desc, p.id desc
-      """)
+      """
+          + AUTHOR_ACTIVE
+          + " order by p.createdAt desc, p.id desc")
   Page<PhotoFeedPost> search(
       @Param("status") ContentStatus status,
       @Param("labPost") Boolean labPost,

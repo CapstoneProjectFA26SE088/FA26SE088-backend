@@ -284,7 +284,7 @@ class PhotoFeedServiceImplTest {
   }
 
   private static AuthorProfile author(long id, UserAccountRole role) {
-    return new AuthorProfile(id, "Test Author", null, role);
+    return new AuthorProfile(id, "Test Author", null, role, true);
   }
 
   private static FilmStockResponse stock(long id, CatalogStatus status) {

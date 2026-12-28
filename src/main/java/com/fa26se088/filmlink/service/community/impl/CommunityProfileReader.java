@@ -30,7 +30,8 @@ class CommunityProfileReader {
     Map<Long, AuthorProfile> result = new HashMap<>();
     if (!accountIds.isEmpty()) {
       jdbcTemplate.query(
-          "SELECT id, full_name, avatar_blob_key, role FROM user_accounts WHERE id IN (:ids)",
+          "SELECT id, full_name, avatar_blob_key, role, status = 'ACTIVE' AS active"
+              + " FROM user_accounts WHERE id IN (:ids)",
           new MapSqlParameterSource("ids", accountIds),
           rs -> {
             String avatarBlobKey = rs.getString("avatar_blob_key");
@@ -40,10 +41,20 @@ class CommunityProfileReader {
                     rs.getLong("id"),
                     rs.getString("full_name"),
                     avatarBlobKey == null ? null : storageClient.signedUrl(avatarBlobKey),
-                    UserAccountRole.valueOf(rs.getString("role"))));
+                    UserAccountRole.valueOf(rs.getString("role")),
+                    rs.getBoolean("active")));
           });
     }
     return result;
+  }
+
+  /** UC11, BR-36: tài khoản còn ACTIVE; khoá tạm của Moderator (UC50) vẫn là ACTIVE. */
+  boolean isActive(Long accountId) {
+    return Boolean.TRUE.equals(
+        jdbcTemplate.queryForObject(
+            "SELECT EXISTS (SELECT 1 FROM user_accounts WHERE id = :id AND status = 'ACTIVE')",
+            new MapSqlParameterSource("id", accountId),
+            Boolean.class));
   }
 
   Map<Long, LabProfile> findLabs(Collection<Long> filmLabIds) {
@@ -62,8 +73,12 @@ class CommunityProfileReader {
     return result;
   }
 
-  /** {@code avatarUrl} là link ký có hạn, null khi chưa có avatar. */
-  record AuthorProfile(Long id, String displayName, URI avatarUrl, UserAccountRole role) {}
+  /**
+   * {@code avatarUrl} là link ký có hạn, null khi chưa có avatar. {@code active} false khi tài
+   * khoản bị Admin khoá, vô hiệu hoá hoặc đã xoá.
+   */
+  record AuthorProfile(
+      Long id, String displayName, URI avatarUrl, UserAccountRole role, boolean active) {}
 
   record LabProfile(Long id, String name, Long ownerAccountId) {}
 }

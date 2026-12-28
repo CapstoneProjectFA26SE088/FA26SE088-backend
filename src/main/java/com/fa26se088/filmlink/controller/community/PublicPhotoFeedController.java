@@ -46,7 +46,11 @@ public class PublicPhotoFeedController {
   }
 
   @GetMapping("/feed/posts/{postId}")
-  @Operation(summary = "Chi tiết bài đang hiển thị; bài đã ẩn / gỡ → 404")
+  @Operation(
+      summary = "Chi tiết bài đang hiển thị; bài đã ẩn / gỡ hoặc tác giả bị khoá → 404",
+      description =
+          "UC39, BR-36. Tác giả bị Admin khoá hoặc vô hiệu hoá thì bài không còn ở feed, trang lab"
+              + " và ở đây; mở khoá thì hiện lại. Khoá tạm của Moderator không ẩn bài.")
   public FeedPostResponse getPost(
       @AuthenticationPrincipal AuthenticatedAccount account, @PathVariable Long postId) {
     return photoFeedService.getPost(viewerId(account), postId);
@@ -62,7 +66,11 @@ public class PublicPhotoFeedController {
   }
 
   @GetMapping("/feed/posts/{postId}/comments")
-  @Operation(summary = "Bình luận đang hiển thị của bài, cũ nhất trước")
+  @Operation(
+      summary = "Bình luận đang hiển thị của bài, cũ nhất trước",
+      description =
+          "UC39, BR-36. Người viết không còn ACTIVE thì bình luận vẫn còn nhưng author.accountId ="
+              + " null: chỉ hiện tên, không gắn link.")
   public PageResponse<FeedCommentResponse> getComments(
       @AuthenticationPrincipal AuthenticatedAccount account,
       @PathVariable Long postId,

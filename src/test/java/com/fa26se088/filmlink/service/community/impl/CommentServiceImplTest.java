@@ -79,12 +79,13 @@ class CommentServiceImplTest {
     post = new PhotoFeedPost();
     post.setAuthorAccountId(POST_AUTHOR_ID);
     when(postRepository.findById(POST_ID)).thenReturn(Optional.of(post));
+    when(profileReader.isActive(POST_AUTHOR_ID)).thenReturn(true);
     when(profileReader.findAuthors(Set.of(ACCOUNT_ID)))
         .thenReturn(
             Map.of(
                 ACCOUNT_ID,
                 new AuthorProfile(
-                    ACCOUNT_ID, "Test Commenter", null, UserAccountRole.PHOTOGRAPHER)));
+                    ACCOUNT_ID, "Test Commenter", null, UserAccountRole.PHOTOGRAPHER, true)));
   }
 
   @Test
@@ -150,6 +151,14 @@ class CommentServiceImplTest {
   }
 
   @Test
+  @DisplayName("UC39, BR-36 create on a post whose author is locked is FEED_POST_NOT_VISIBLE")
+  void create_lockedPostAuthor_isRefused() {
+    when(profileReader.isActive(POST_AUTHOR_ID)).thenReturn(false);
+
+    assertRefused(ErrorCode.FEED_POST_NOT_VISIBLE);
+  }
+
+  @Test
   @DisplayName("UC39 update by the author trims and saves the new content")
   void update_byAuthor_savesContent() {
     Comment comment = storedComment(ContentStatus.VISIBLE);
@@ -181,6 +190,15 @@ class CommentServiceImplTest {
   @DisplayName("UC39 update of a comment on a hidden post is FEED_POST_NOT_VISIBLE")
   void update_hiddenPost_isRefused() {
     post.setStatus(ContentStatus.HIDDEN);
+
+    assertUpdateRefused(
+        ACCOUNT_ID, storedComment(ContentStatus.VISIBLE), ErrorCode.FEED_POST_NOT_VISIBLE);
+  }
+
+  @Test
+  @DisplayName("UC39, BR-36 update on a post whose author is locked is FEED_POST_NOT_VISIBLE")
+  void update_lockedPostAuthor_isRefused() {
+    when(profileReader.isActive(POST_AUTHOR_ID)).thenReturn(false);
 
     assertUpdateRefused(
         ACCOUNT_ID, storedComment(ContentStatus.VISIBLE), ErrorCode.FEED_POST_NOT_VISIBLE);
