@@ -13,7 +13,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fa26se088.filmlink.entity.account.UserAccount;
 import com.fa26se088.filmlink.entity.account.enums.UserAccountRole;
 import com.fa26se088.filmlink.utils.TestImages;
+import com.jayway.jsonpath.JsonPath;
 import java.awt.image.BufferedImage;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
@@ -347,7 +349,7 @@ class PhotoFeedIntegrationTest extends CommunityIntegrationTestBase {
     fetch(PUBLIC_POSTS + "/" + postId, null).andExpect(jsonPath("$.commentCount").value(2));
 
     String remove = "/api/v1/feed/comments/" + first;
-    call(delete(remove), photographer).andExpect(status().isNotFound());
+    call(delete(remove), account(UserAccountRole.PHOTOGRAPHER)).andExpect(status().isNotFound());
     call(delete(remove), owner).andExpect(status().isNoContent());
     assertThat(ids(fetch(path, null))).containsExactly(second);
     fetch(PUBLIC_POSTS + "/" + postId, null).andExpect(jsonPath("$.commentCount").value(1));
@@ -368,6 +370,110 @@ class PhotoFeedIntegrationTest extends CommunityIntegrationTestBase {
     comment(null, postId, "Đẹp quá").andExpect(status().isUnauthorized());
   }
 
+  @Test
+  @DisplayName("UC39 người viết sửa bình luận → 200, cắt khoảng trắng, updatedAt khác createdAt")
+  void updateComment() throws Exception {
+    long postId = publish(photographer, "{}");
+    ResultActions created =
+        comment(owner, postId, "Ảnh đep")
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.editable").value(true))
+            .andExpect(jsonPath("$.deletable").value(true));
+    assertThat(timeOf(created, "updatedAt")).isEqualTo(timeOf(created, "createdAt"));
+    final long first = idOf(created);
+    final long second = idOf(comment(photographer, postId, "Cảm ơn lab"));
+
+    ResultActions updated =
+        editComment(owner, first, "  Ảnh đẹp  ")
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(first))
+            .andExpect(jsonPath("$.content").value("Ảnh đẹp"))
+            .andExpect(jsonPath("$.author.accountId").value(owner.getId()))
+            .andExpect(jsonPath("$.editable").value(true))
+            .andExpect(jsonPath("$.deletable").value(true));
+    assertThat(timeOf(updated, "updatedAt")).isAfter(timeOf(updated, "createdAt"));
+
+    ResultActions list = fetch(PUBLIC_POSTS + "/" + postId + "/comments", null);
+    assertThat(ids(list)).containsExactly(first, second);
+    list.andExpect(jsonPath("$.content[0].content").value("Ảnh đẹp"));
+  }
+
+  @Test
+  @DisplayName("UC39 sửa bình luận: không token → 401; chủ bài, người khác → 404; sai nội dung → 400")
+  void updateComment_refused() throws Exception {
+    long postId = publish(photographer, "{}");
+    long commentId = idOf(comment(owner, postId, "Ảnh đẹp"));
+
+    editComment(null, commentId, "Chiếm").andExpect(status().isUnauthorized());
+    for (UserAccount other : List.of(photographer, account(UserAccountRole.PHOTOGRAPHER))) {
+      editComment(other, commentId, "Chiếm")
+          .andExpect(status().isNotFound())
+          .andExpect(jsonPath("$.errorCode").value("RESOURCE_NOT_FOUND"));
+    }
+    editComment(owner, 999999999L, "Chiếm").andExpect(status().isNotFound());
+    for (String invalid : List.of("  ", "a".repeat(1001))) {
+      editComment(owner, commentId, invalid)
+          .andExpect(status().isBadRequest())
+          .andExpect(jsonPath("$.errorCode").value("VALIDATION_ERROR"))
+          .andExpect(jsonPath("$.errors[0].field").value("content"));
+    }
+    fetch(PUBLIC_POSTS + "/" + postId + "/comments", null)
+        .andExpect(jsonPath("$.content[0].content").value("Ảnh đẹp"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"HIDDEN", "REMOVED"})
+  @DisplayName("UC39 sửa bình luận đã ẩn / gỡ, hoặc bình luận trên bài đã ẩn / gỡ → 409")
+  void updateComment_invisible(String contentStatus) throws Exception {
+    long postId = publish(photographer, "{}");
+    long commentId = idOf(comment(owner, postId, "Ảnh đẹp"));
+
+    jdbcTemplate.update(
+        "UPDATE photo_feed_comments SET status = ? WHERE id = ?", contentStatus, commentId);
+    editComment(owner, commentId, "Sửa")
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.errorCode").value("FEED_COMMENT_NOT_VISIBLE"));
+
+    jdbcTemplate.update(
+        "UPDATE photo_feed_comments SET status = 'VISIBLE' WHERE id = ?", commentId);
+    jdbcTemplate.update(
+        "UPDATE photo_feed_posts SET status = ? WHERE id = ?", contentStatus, postId);
+    editComment(owner, commentId, "Sửa")
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.errorCode").value("FEED_POST_NOT_VISIBLE"));
+  }
+
+  @Test
+  @DisplayName("UC39 chủ bài gỡ được bình luận của người khác nhưng không sửa được; audit một lần")
+  void removeComment_byPostAuthor() throws Exception {
+    long postId = publish(photographer, "{}");
+    final long byOwner = idOf(comment(owner, postId, "Ảnh đẹp"));
+    final long byPhotographer = idOf(comment(photographer, postId, "Cảm ơn lab"));
+    String path = PUBLIC_POSTS + "/" + postId + "/comments";
+
+    fetch(path, photographer)
+        .andExpect(jsonPath("$.content[0].editable").value(false))
+        .andExpect(jsonPath("$.content[0].deletable").value(true))
+        .andExpect(jsonPath("$.content[1].editable").value(true))
+        .andExpect(jsonPath("$.content[1].deletable").value(true));
+    fetch(path, null)
+        .andExpect(jsonPath("$.content[0].editable").value(false))
+        .andExpect(jsonPath("$.content[0].deletable").value(false));
+
+    call(delete("/api/v1/feed/comments/" + byOwner), null).andExpect(status().isUnauthorized());
+    for (int i = 0; i < 2; i++) {
+      call(delete("/api/v1/feed/comments/" + byOwner), photographer)
+          .andExpect(status().isNoContent());
+    }
+    assertThat(ids(fetch(path, null))).containsExactly(byPhotographer);
+    fetch(PUBLIC_POSTS + "/" + postId, null).andExpect(jsonPath("$.commentCount").value(1));
+    assertAudited("FEED_COMMENT_REMOVED", "PHOTO_FEED_COMMENT", byOwner, 1);
+
+    call(delete("/api/v1/feed/comments/" + byPhotographer), photographer)
+        .andExpect(status().isNoContent());
+    assertAudited("FEED_COMMENT_REMOVED", "PHOTO_FEED_COMMENT", byPhotographer, 0);
+  }
+
   // ---------------------------------------------------------------- tiện ích
 
   private ResultActions create(UserAccount caller, String data, MockMultipartFile... files)
@@ -384,6 +490,16 @@ class PhotoFeedIntegrationTest extends CommunityIntegrationTestBase {
       throws Exception {
     return callJson(
         post(POSTS + "/" + postId + "/comments"), caller, "{\"content\":\"" + content + "\"}");
+  }
+
+  private ResultActions editComment(UserAccount caller, long commentId, String content)
+      throws Exception {
+    return callJson(
+        put("/api/v1/feed/comments/" + commentId), caller, "{\"content\":\"" + content + "\"}");
+  }
+
+  private static Instant timeOf(ResultActions result, String field) throws Exception {
+    return Instant.parse(JsonPath.read(body(result), "$." + field));
   }
 
   private long filmStock(String name) {

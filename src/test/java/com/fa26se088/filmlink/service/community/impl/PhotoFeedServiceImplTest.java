@@ -48,6 +48,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.multipart.MultipartFile;
@@ -84,6 +85,7 @@ class PhotoFeedServiceImplTest {
   @Mock private FilmLabService filmLabService;
   @Mock private MasterdataService masterdataService;
   @Mock private AuditLogService auditLogService;
+  @Mock private ApplicationEventPublisher eventPublisher;
 
   private PhotoFeedServiceImpl service;
 
@@ -101,7 +103,8 @@ class PhotoFeedServiceImplTest {
             labAccessService,
             filmLabService,
             masterdataService,
-            auditLogService);
+            auditLogService,
+            eventPublisher);
     when(postRepository.saveAndFlush(any(PhotoFeedPost.class)))
         .thenAnswer(
             inv -> {
@@ -281,7 +284,7 @@ class PhotoFeedServiceImplTest {
   }
 
   private static AuthorProfile author(long id, UserAccountRole role) {
-    return new AuthorProfile(id, "Test Author", null, role);
+    return new AuthorProfile(id, "Test Author", null, role, true);
   }
 
   private static FilmStockResponse stock(long id, CatalogStatus status) {

@@ -16,7 +16,7 @@ import org.springframework.data.repository.query.Param;
 
 public interface CommentRepository extends JpaRepository<Comment, Long> {
 
-  /** {@code SELECT ... FOR UPDATE}: tuần tự hoá các quyết định kiểm duyệt (UC50). */
+  /** {@code SELECT ... FOR UPDATE}: tuần tự hoá sửa, gỡ (UC39) và quyết định kiểm duyệt (UC50). */
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("select c from Comment c where c.id = :id")
   Optional<Comment> findByIdForUpdate(@Param("id") Long id);

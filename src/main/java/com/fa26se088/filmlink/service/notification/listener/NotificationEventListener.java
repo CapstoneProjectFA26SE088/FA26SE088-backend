@@ -3,6 +3,7 @@ package com.fa26se088.filmlink.service.notification.listener;
 import com.fa26se088.filmlink.entity.notification.enums.NotificationType;
 import com.fa26se088.filmlink.service.account.event.UserAccountPasswordChangedEvent;
 import com.fa26se088.filmlink.service.notification.NotificationService;
+import com.fa26se088.filmlink.service.notification.event.NotificationChannel;
 import com.fa26se088.filmlink.service.notification.event.NotificationEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -40,6 +41,9 @@ public class NotificationEventListener {
    */
   @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT, fallbackExecution = true)
   public void handleNotificationEvent(NotificationEvent event) {
+    if (event.channel() == NotificationChannel.IN_APP_ONLY) {
+      return;
+    }
     log.info(
         "[NotificationEventListener] Nhận NotificationEvent: accountId={}, type={}, title='{}'",
         event.accountId(),
@@ -52,6 +56,18 @@ public class NotificationEventListener {
         event.title(),
         event.body(),
         event.link());
+  }
+
+  /**
+   * Thông báo {@link NotificationChannel#IN_APP_ONLY} không gửi gì ra ngoài nên ghi luôn trong
+   * transaction của nơi phát. Chờ AFTER_COMMIT thì mỗi request phải giữ hai kết nối DB, nhiều người
+   * cùng thích một lúc là cạn pool.
+   */
+  @TransactionalEventListener(phase = TransactionPhase.BEFORE_COMMIT, fallbackExecution = true)
+  public void handleInAppNotificationEvent(NotificationEvent event) {
+    if (event.channel() == NotificationChannel.IN_APP_ONLY) {
+      notificationService.notifyInApp(event);
+    }
   }
 
   /**

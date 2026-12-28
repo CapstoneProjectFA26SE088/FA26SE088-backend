@@ -127,9 +127,23 @@ public class PhotoFeedController {
     return commentService.create(account.id(), postId, request);
   }
 
+  @PutMapping("/feed/comments/{commentId}")
+  @Operation(
+      summary = "Sửa bình luận của mình, 1–1000 ký tự; của người khác → 404",
+      description =
+          "UC39. Chủ bài không sửa được bình luận của người khác. Bình luận đang bị ẩn / đã gỡ →"
+              + " 409 FEED_COMMENT_NOT_VISIBLE; bài đang bị ẩn / đã gỡ → 409 FEED_POST_NOT_VISIBLE.")
+  public FeedCommentResponse updateComment(
+      @AuthenticationPrincipal AuthenticatedAccount account,
+      @PathVariable Long commentId,
+      @Valid @RequestBody CreateFeedCommentRequest request) {
+    return commentService.update(account.id(), commentId, request);
+  }
+
   @DeleteMapping("/feed/comments/{commentId}")
   @ResponseStatus(HttpStatus.NO_CONTENT)
-  @Operation(summary = "Gỡ bình luận của mình; của người khác → 404 (UC39)")
+  @Operation(
+      summary = "Người viết hoặc chủ bài gỡ bình luận; người khác → 404, gỡ lại vẫn 204 (UC39)")
   public void removeComment(
       @AuthenticationPrincipal AuthenticatedAccount account, @PathVariable Long commentId) {
     commentService.remove(account.id(), commentId);
