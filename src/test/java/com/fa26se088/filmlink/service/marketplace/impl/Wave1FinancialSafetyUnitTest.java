@@ -325,6 +325,8 @@ class Wave1FinancialSafetyUnitTest {
     assertThat(adj.getAmountVnd()).isEqualTo(-200_000L);
     assertThat(adj.getCollectionMode()).isEqualTo(CommissionCollectionMode.DEBT);
     assertThat(adj.getStatus()).isEqualTo(CommissionStatus.OPEN);
+    // ck_commissions_waiver: waiver_reason IS NULL OR amount_vnd = 0
+    assertThat(adj.getWaiverReason()).isNull();
   }
 
   @Test
