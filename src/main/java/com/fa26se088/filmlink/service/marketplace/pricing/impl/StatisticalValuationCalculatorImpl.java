@@ -51,41 +51,65 @@ public class StatisticalValuationCalculatorImpl implements StatisticalValuationC
             .toList();
 
     QuantileMethod method = config.quantileMethod();
-    long q1 = computeQuantile(sortedPrices, P25, method);
     long q2 = computeQuantile(sortedPrices, P50, method);
-    long q3 = computeQuantile(sortedPrices, P75, method);
-    long iqr = q3 - q1;
+    Long q1;
+    Long q3;
+    Long iqr;
+    Long lowerSoft;
+    Long upperSoft;
+    Long lowerExtreme;
+    Long upperExtreme;
+    BigDecimal dispersionRatio;
 
-    BigDecimal iqrDec = BigDecimal.valueOf(iqr);
-    long lowerSoft =
-        Math.max(
-            0L,
-            BigDecimal.valueOf(q1)
-                .subtract(config.tukeyKSoft().multiply(iqrDec))
-                .setScale(0, RoundingMode.HALF_UP)
-                .longValue());
-    long upperSoft =
-        BigDecimal.valueOf(q3)
-            .add(config.tukeyKSoft().multiply(iqrDec))
-            .setScale(0, RoundingMode.HALF_UP)
-            .longValue();
-    long lowerExtreme =
-        Math.max(
-            0L,
-            BigDecimal.valueOf(q1)
-                .subtract(config.tukeyKExtreme().multiply(iqrDec))
-                .setScale(0, RoundingMode.HALF_UP)
-                .longValue());
-    long upperExtreme =
-        BigDecimal.valueOf(q3)
-            .add(config.tukeyKExtreme().multiply(iqrDec))
-            .setScale(0, RoundingMode.HALF_UP)
-            .longValue();
+    if (sortedPrices.size() == 1) {
+      // Single-point cohort (n = 1): quartiles, IQR, Tukey fences, and dispersion are undefined.
+      q1 = null;
+      q3 = null;
+      iqr = null;
+      lowerSoft = null;
+      upperSoft = null;
+      lowerExtreme = null;
+      upperExtreme = null;
+      dispersionRatio = null;
+    } else {
+      long q1Val = computeQuantile(sortedPrices, P25, method);
+      long q3Val = computeQuantile(sortedPrices, P75, method);
+      long iqrVal = q3Val - q1Val;
+      q1 = q1Val;
+      q3 = q3Val;
+      iqr = iqrVal;
 
-    BigDecimal dispersionRatio =
-        q2 > 0
-            ? iqrDec.divide(BigDecimal.valueOf(q2), DISPERSION_SCALE, RoundingMode.HALF_UP)
-            : null;
+      BigDecimal iqrDec = BigDecimal.valueOf(iqrVal);
+      lowerSoft =
+          Math.max(
+              0L,
+              BigDecimal.valueOf(q1Val)
+                  .subtract(config.tukeyKSoft().multiply(iqrDec))
+                  .setScale(0, RoundingMode.HALF_UP)
+                  .longValue());
+      upperSoft =
+          BigDecimal.valueOf(q3Val)
+              .add(config.tukeyKSoft().multiply(iqrDec))
+              .setScale(0, RoundingMode.HALF_UP)
+              .longValue();
+      lowerExtreme =
+          Math.max(
+              0L,
+              BigDecimal.valueOf(q1Val)
+                  .subtract(config.tukeyKExtreme().multiply(iqrDec))
+                  .setScale(0, RoundingMode.HALF_UP)
+                  .longValue());
+      upperExtreme =
+          BigDecimal.valueOf(q3Val)
+              .add(config.tukeyKExtreme().multiply(iqrDec))
+              .setScale(0, RoundingMode.HALF_UP)
+              .longValue();
+
+      dispersionRatio =
+          q2 > 0
+              ? iqrDec.divide(BigDecimal.valueOf(q2), DISPERSION_SCALE, RoundingMode.HALF_UP)
+              : null;
+    }
 
     // Algo 4: Condition-Adjusted Suggested Price
     FunctionalStatus effectiveTargetFunc =

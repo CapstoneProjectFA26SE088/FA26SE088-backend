@@ -24,6 +24,13 @@ public class ProductMatcherImpl implements ProductMatcher {
 
   private static final int MIN_PREFERRED_SAMPLES = 3;
 
+  private static final List<ObservationEligibility> ELIGIBLE_ONLY =
+      List.of(ObservationEligibility.ELIGIBLE);
+  private static final List<ObservationEligibility> ELIGIBLE_AND_REVIEW =
+      List.of(ObservationEligibility.ELIGIBLE, ObservationEligibility.NEEDS_REVIEW);
+  private static final List<MatchLevel> MATCH_TIERS =
+      List.of(MatchLevel.EXACT_MODEL, MatchLevel.COMPARABLE_VARIANT, MatchLevel.FALLBACK_CATEGORY);
+
   private final MarketPriceObservationRepository observationRepository;
   private final AssetIdentityNormalizer assetIdentityNormalizer;
 
@@ -33,146 +40,154 @@ public class ProductMatcherImpl implements ProductMatcher {
     String targetModel = resolveNormalizedModel(item);
     String targetMount = normalizeUpper(item.getLensMount());
 
-    // 1. Ưu tiên không gian SOLD_TRANSACTION (ELIGIBLE)
-    TierMatch soldEligible =
-        matchInPriceSpace(
-            item,
+    CandidateCache cache = new CandidateCache(item);
+
+    // Ưu tiên tầng khớp trước (EXACT_MODEL -> COMPARABLE_VARIANT -> FALLBACK_CATEGORY);
+    // trong cùng một tầng khớp, luôn ưu tiên SOLD_TRANSACTION trước ASKING_LISTING (tuyệt đối không
+    // trộn hai không gian giá và không để FALLBACK_CATEGORY của model khác lấn át EXACT_MODEL).
+    for (MatchLevel tier : MATCH_TIERS) {
+      if (tier == MatchLevel.EXACT_MODEL && targetModel == null) {
+        continue;
+      }
+      if (tier == MatchLevel.COMPARABLE_VARIANT && targetBrand == null) {
+        continue;
+      }
+
+      // 1. SOLD_TRANSACTION (ELIGIBLE) >= 3
+      List<MarketPriceObservation> soldEligible =
+          filterForTier(cache.soldEligible(), tier, targetBrand, targetModel, targetMount);
+      if (soldEligible.size() >= MIN_PREFERRED_SAMPLES) {
+        return new ProductMatchResult(
+            PriceSpaceType.SOLD_TRANSACTION, tier, soldEligible, false, false);
+      }
+
+      // 2. SOLD_TRANSACTION (ELIGIBLE + NEEDS_REVIEW) >= 3
+      List<MarketPriceObservation> soldWithReview =
+          filterForTier(cache.soldWithReview(), tier, targetBrand, targetModel, targetMount);
+      if (soldWithReview.size() >= MIN_PREFERRED_SAMPLES) {
+        return new ProductMatchResult(
             PriceSpaceType.SOLD_TRANSACTION,
-            List.of(ObservationEligibility.ELIGIBLE),
-            targetBrand,
-            targetModel,
-            targetMount);
-    if (soldEligible.observations().size() >= MIN_PREFERRED_SAMPLES) {
-      return new ProductMatchResult(
-          PriceSpaceType.SOLD_TRANSACTION,
-          soldEligible.level(),
-          soldEligible.observations(),
-          false,
-          false);
-    }
+            tier,
+            soldWithReview,
+            false,
+            containsNeedsReview(soldWithReview));
+      }
 
-    // 2. Nếu SOLD_TRANSACTION (ELIGIBLE) chưa đủ 3 mẫu, thử bổ sung NEEDS_REVIEW trong SOLD
-    TierMatch soldWithReview =
-        matchInPriceSpace(
-            item,
+      // 3. ASKING_LISTING (ELIGIBLE) >= 3
+      List<MarketPriceObservation> askEligible =
+          filterForTier(cache.askEligible(), tier, targetBrand, targetModel, targetMount);
+      if (askEligible.size() >= MIN_PREFERRED_SAMPLES) {
+        return new ProductMatchResult(
+            PriceSpaceType.ASKING_LISTING, tier, askEligible, true, false);
+      }
+
+      // 4. Cold-start ASKING_LISTING (ELIGIBLE + NEEDS_REVIEW) khi nhiều hơn hoặc bằng SOLD cùng tầng
+      List<MarketPriceObservation> askWithReview =
+          filterForTier(cache.askWithReview(), tier, targetBrand, targetModel, targetMount);
+      if (!askWithReview.isEmpty() && askWithReview.size() >= soldWithReview.size()) {
+        return new ProductMatchResult(
+            PriceSpaceType.ASKING_LISTING,
+            tier,
+            askWithReview,
+            true,
+            containsNeedsReview(askWithReview));
+      }
+
+      // 5. Giữ lại 1-2 mẫu SOLD cùng tầng nếu nhiều hơn ASKING cùng tầng
+      if (!soldWithReview.isEmpty()) {
+        return new ProductMatchResult(
             PriceSpaceType.SOLD_TRANSACTION,
-            List.of(ObservationEligibility.ELIGIBLE, ObservationEligibility.NEEDS_REVIEW),
-            targetBrand,
-            targetModel,
-            targetMount);
-    if (soldWithReview.observations().size() >= MIN_PREFERRED_SAMPLES) {
-      return new ProductMatchResult(
-          PriceSpaceType.SOLD_TRANSACTION,
-          soldWithReview.level(),
-          soldWithReview.observations(),
-          false,
-          containsNeedsReview(soldWithReview.observations()));
-    }
-
-    // 3. Fallback sang ASKING_LISTING (ELIGIBLE) — tuyệt đối không trộn SOLD với ASKING
-    TierMatch askEligible =
-        matchInPriceSpace(
-            item,
-            PriceSpaceType.ASKING_LISTING,
-            List.of(ObservationEligibility.ELIGIBLE),
-            targetBrand,
-            targetModel,
-            targetMount);
-    if (askEligible.observations().size() >= MIN_PREFERRED_SAMPLES) {
-      return new ProductMatchResult(
-          PriceSpaceType.ASKING_LISTING,
-          askEligible.level(),
-          askEligible.observations(),
-          true,
-          false);
-    }
-
-    // 4. Cold-start fallback sang ASKING_LISTING (ELIGIBLE + NEEDS_REVIEW) -> gắn PR-07 & PR-10
-    TierMatch askWithReview =
-        matchInPriceSpace(
-            item,
-            PriceSpaceType.ASKING_LISTING,
-            List.of(ObservationEligibility.ELIGIBLE, ObservationEligibility.NEEDS_REVIEW),
-            targetBrand,
-            targetModel,
-            targetMount);
-    if (!askWithReview.observations().isEmpty()
-        && askWithReview.observations().size() >= soldWithReview.observations().size()) {
-      return new ProductMatchResult(
-          PriceSpaceType.ASKING_LISTING,
-          askWithReview.level(),
-          askWithReview.observations(),
-          true,
-          containsNeedsReview(askWithReview.observations()));
-    }
-
-    // 5. Nếu vẫn còn 1-2 mẫu SOLD thì giữ nguyên không gian SOLD (sẽ được đánh LOW confidence)
-    if (!soldWithReview.observations().isEmpty()) {
-      return new ProductMatchResult(
-          PriceSpaceType.SOLD_TRANSACTION,
-          soldWithReview.level(),
-          soldWithReview.observations(),
-          false,
-          containsNeedsReview(soldWithReview.observations()));
+            tier,
+            soldWithReview,
+            false,
+            containsNeedsReview(soldWithReview));
+      }
     }
 
     return new ProductMatchResult(
         PriceSpaceType.ASKING_LISTING, MatchLevel.NONE, List.of(), true, false);
   }
 
-  private TierMatch matchInPriceSpace(
-      ConsignmentItem item,
-      PriceSpaceType priceSpace,
-      List<ObservationEligibility> eligibilities,
+  private List<MarketPriceObservation> filterForTier(
+      List<MarketPriceObservation> candidates,
+      MatchLevel tier,
       String targetBrand,
       String targetModel,
       String targetMount) {
-    List<MarketPriceObservation> candidates =
-        observationRepository
-            .findByAssetTypeAndPriceSpaceAndEligibilityInAndNoiseFalseAndComboBundleOrderByObservedAtDesc(
-                item.getItemType(), priceSpace, eligibilities, item.isComboBundle());
     if (candidates.isEmpty()) {
-      return new TierMatch(MatchLevel.NONE, List.of());
+      return List.of();
     }
-
-    // Level 1: EXACT_MODEL (cùng brand + normalizedModel)
-    if (targetModel != null) {
-      List<MarketPriceObservation> exact =
+    return switch (tier) {
+      case EXACT_MODEL ->
           candidates.stream()
               .filter(
                   obs ->
                       matchesBrandIfPresent(targetBrand, obs.getBrand())
                           && targetModel.equals(normalizeUpper(obs.getNormalizedModel())))
               .toList();
-      if (!exact.isEmpty()) {
-        return new TierMatch(MatchLevel.EXACT_MODEL, exact);
+      case COMPARABLE_VARIANT -> {
+        if (targetMount != null) {
+          yield candidates.stream()
+              .filter(
+                  obs ->
+                      targetBrand.equals(normalizeUpper(obs.getBrand()))
+                          && targetMount.equals(normalizeUpper(obs.getLensMount())))
+              .toList();
+        }
+        yield candidates.stream()
+            .filter(obs -> targetBrand.equals(normalizeUpper(obs.getBrand())))
+            .toList();
       }
+      case FALLBACK_CATEGORY -> candidates;
+      case NONE -> List.of();
+    };
+  }
+
+  private final class CandidateCache {
+    private final ConsignmentItem item;
+    private List<MarketPriceObservation> soldEligible;
+    private List<MarketPriceObservation> soldWithReview;
+    private List<MarketPriceObservation> askEligible;
+    private List<MarketPriceObservation> askWithReview;
+
+    private CandidateCache(ConsignmentItem item) {
+      this.item = item;
     }
 
-    // Level 2: COMPARABLE_VARIANT (cùng brand + cùng lensMount nếu có, hoặc cùng brand)
-    if (targetBrand != null) {
-      List<MarketPriceObservation> comparable;
-      if (targetMount != null) {
-        comparable =
-            candidates.stream()
-                .filter(
-                    obs ->
-                        targetBrand.equals(normalizeUpper(obs.getBrand()))
-                            && targetMount.equals(normalizeUpper(obs.getLensMount())))
-                .toList();
-      } else {
-        comparable =
-            candidates.stream()
-                .filter(obs -> targetBrand.equals(normalizeUpper(obs.getBrand())))
-                .toList();
+    private List<MarketPriceObservation> soldEligible() {
+      if (soldEligible == null) {
+        soldEligible = query(PriceSpaceType.SOLD_TRANSACTION, ELIGIBLE_ONLY);
       }
-      if (!comparable.isEmpty()) {
-        return new TierMatch(MatchLevel.COMPARABLE_VARIANT, comparable);
-      }
+      return soldEligible;
     }
 
-    // Level 3: FALLBACK_CATEGORY (cùng assetType)
-    return new TierMatch(MatchLevel.FALLBACK_CATEGORY, candidates);
+    private List<MarketPriceObservation> soldWithReview() {
+      if (soldWithReview == null) {
+        soldWithReview = query(PriceSpaceType.SOLD_TRANSACTION, ELIGIBLE_AND_REVIEW);
+      }
+      return soldWithReview;
+    }
+
+    private List<MarketPriceObservation> askEligible() {
+      if (askEligible == null) {
+        askEligible = query(PriceSpaceType.ASKING_LISTING, ELIGIBLE_ONLY);
+      }
+      return askEligible;
+    }
+
+    private List<MarketPriceObservation> askWithReview() {
+      if (askWithReview == null) {
+        askWithReview = query(PriceSpaceType.ASKING_LISTING, ELIGIBLE_AND_REVIEW);
+      }
+      return askWithReview;
+    }
+
+    private List<MarketPriceObservation> query(
+        PriceSpaceType priceSpace, List<ObservationEligibility> eligibilities) {
+      return observationRepository
+          .findByAssetTypeAndPriceSpaceAndEligibilityInAndNoiseFalseAndComboBundleOrderByObservedAtDesc(
+              item.getItemType(), priceSpace, eligibilities, item.isComboBundle());
+    }
   }
 
   private boolean matchesBrandIfPresent(String targetBrand, String obsBrand) {
@@ -204,6 +219,4 @@ public class ProductMatcherImpl implements ProductMatcher {
     }
     return raw.strip().toUpperCase(Locale.ROOT);
   }
-
-  private record TierMatch(MatchLevel level, List<MarketPriceObservation> observations) {}
 }

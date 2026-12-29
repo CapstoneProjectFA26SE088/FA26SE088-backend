@@ -44,9 +44,10 @@ public class NonBlockingPricingRuleEngineImpl implements NonBlockingPricingRuleE
       tags.add(PricingRuleCode.PR_04);
     }
 
-    // PR-05: Comparable or fallback match (S_match < 1.0)
+    // PR-05: Comparable or fallback match (S_match < 1.0, loại trừ MatchLevel.NONE khi không có mẫu)
     if (input.matchLevel() != null
         && input.matchLevel() != MatchLevel.EXACT_MODEL
+        && input.matchLevel() != MatchLevel.NONE
         && input.matchLevel().getMatchScore().compareTo(BigDecimal.ONE) < 0) {
       tags.add(PricingRuleCode.PR_05);
     }
@@ -58,8 +59,8 @@ public class NonBlockingPricingRuleEngineImpl implements NonBlockingPricingRuleE
       tags.add(PricingRuleCode.PR_06);
     }
 
-    // PR-07: Asking-price-only cohort
-    if (input.askingPriceOnly()) {
+    // PR-07: Asking-price-only cohort (chỉ gắn khi có ít nhất 1 mẫu rao bán)
+    if (input.askingPriceOnly() && input.uniqueSampleCount() > 0) {
       tags.add(PricingRuleCode.PR_07);
     }
 

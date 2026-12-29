@@ -130,7 +130,9 @@ public class ReferencePriceEngineServiceImpl implements ReferencePriceEngineServ
             config,
             now);
 
-    // Layer 4B (Algo 6): Non-blocking full tag accumulation (no early return)
+    // Layer 4B (Algo 6): Non-blocking full tag accumulation (no early return).
+    // PR-01/PR-02 chi danh gia gia de xuat UC47 (evaluateOfferRules), khong danh gia
+    // suggestedPriceVnd da quy doi hang voi hang rao Tukey tho cua nhom mau.
     RuleEvaluationResult ruleResult =
         pricingRuleEngine.evaluateSnapshotRules(
             new RuleEvaluationInput(
@@ -143,7 +145,7 @@ public class ReferencePriceEngineServiceImpl implements ReferencePriceEngineServ
                 valuation.partsOrRepairGuardrailTriggered(),
                 matchResult.needsReviewFallbackUsed(),
                 confidence.medianObservationAgeDays(),
-                valuation.suggestedPriceVnd(),
+                null,
                 valuation.lowerSoftFenceVnd(),
                 valuation.upperSoftFenceVnd(),
                 valuation.lowerExtremeFenceVnd(),

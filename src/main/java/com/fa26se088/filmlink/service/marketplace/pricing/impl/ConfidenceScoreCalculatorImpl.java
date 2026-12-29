@@ -130,7 +130,7 @@ public class ConfidenceScoreCalculatorImpl implements ConfidenceScoreCalculator 
     }
 
     Collections.sort(ageDaysList);
-    long medianAgeDays = ageDaysList.get(ageDaysList.size() / 2);
+    long medianAgeDays = computeMedianAgeDays(ageDaysList);
 
     return new ConfidenceScoreResult(
         sSample.setScale(SCORE_SCALE, RoundingMode.HALF_UP),
@@ -140,6 +140,17 @@ public class ConfidenceScoreCalculatorImpl implements ConfidenceScoreCalculator 
         sConf,
         tier,
         medianAgeDays);
+  }
+
+  private long computeMedianAgeDays(List<Long> sortedAsc) {
+    int size = sortedAsc.size();
+    int mid = size / 2;
+    if (size % 2 == 1) {
+      return sortedAsc.get(mid);
+    }
+    return BigDecimal.valueOf(sortedAsc.get(mid - 1) + sortedAsc.get(mid))
+        .divide(BigDecimal.valueOf(2), 0, RoundingMode.HALF_UP)
+        .longValue();
   }
 
   private BigDecimal conditionQuality(MarketPriceObservation obs) {

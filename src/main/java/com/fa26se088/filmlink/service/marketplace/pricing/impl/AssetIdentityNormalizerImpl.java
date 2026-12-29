@@ -44,6 +44,8 @@ public class AssetIdentityNormalizerImpl implements AssetIdentityNormalizer {
           "bo sac",
           "cục sạc",
           "cuc sac",
+          "sạc pin",
+          "sac pin",
           "pin sạc",
           "pin sac");
 
@@ -66,6 +68,9 @@ public class AssetIdentityNormalizerImpl implements AssetIdentityNormalizer {
 
   private static final List<String> COMBO_KEYWORDS =
       List.of("đi kèm", "di kem", "kèm", "+ len", "+ lens", "with lens", "combo");
+
+  /** Dấu cộng tách hai thiết bị trong tên combo thực tế (vd: "Canon AE-1 Program + FD 50mm f/1.4"). */
+  private static final Pattern PLUS_COMBO_PATTERN = Pattern.compile("\\s\\+\\s");
 
   private static final List<String> KNOWN_BRANDS =
       List.of(
@@ -108,6 +113,7 @@ public class AssetIdentityNormalizerImpl implements AssetIdentityNormalizer {
           "like new",
           "ngoại hình đẹp",
           "ngoai hinh dep",
+          "đẹp",
           "hoạt động tốt",
           "hoat dong tot",
           "ship cod",
@@ -142,9 +148,12 @@ public class AssetIdentityNormalizerImpl implements AssetIdentityNormalizer {
     for (String phrase : NOISE_PHRASES) {
       cleaned = cleaned.replace(phrase, " ");
     }
+    cleaned = cleaned.strip();
     if (brand != null && !brand.isBlank()) {
       String brandLower = brand.strip().toLowerCase(Locale.ROOT);
-      if (cleaned.startsWith(brandLower + " ")) {
+      if (cleaned.startsWith(brandLower)
+          && cleaned.length() > brandLower.length()
+          && !Character.isLetterOrDigit(cleaned.charAt(brandLower.length()))) {
         cleaned = cleaned.substring(brandLower.length()).strip();
       }
     }
@@ -188,7 +197,7 @@ public class AssetIdentityNormalizerImpl implements AssetIdentityNormalizer {
       return false;
     }
     String lower = rawText.toLowerCase(Locale.ROOT);
-    if (lower.contains("&")) {
+    if (lower.contains("&") || PLUS_COMBO_PATTERN.matcher(lower).find()) {
       return true;
     }
     for (String keyword : COMBO_KEYWORDS) {
