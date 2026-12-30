@@ -5,9 +5,10 @@ import java.awt.image.BufferedImage;
 
 /**
  * Thống kê dùng chung cho pipeline âm bản (F-27): histogram, phân vị, dải viền. Lớp thuần, tất
- * định: chỉ số nguyên, duyệt tuần tự.
+ * định: chỉ số nguyên, duyệt tuần tự. {@link #lumaHistogram} cũng dùng cho chấm chất lượng scan
+ * (UC57).
  */
-final class ImageStats {
+public final class ImageStats {
 
   /** Dải viền: 2% cạnh ngắn, ít nhất {@value #MIN_BORDER_PX} px. */
   static final double BORDER_FRACTION = 0.02;
@@ -61,7 +62,7 @@ final class ImageStats {
   }
 
   /** Histogram 256 mức của luminance Rec.709 ({@link ImageCodec#luma}). */
-  static long[] lumaHistogram(BufferedImage image) {
+  public static long[] lumaHistogram(BufferedImage image) {
     long[] histogram = new long[256];
     for (int p : ImageCodec.pixels(image)) {
       histogram[ImageCodec.luma(p)]++;

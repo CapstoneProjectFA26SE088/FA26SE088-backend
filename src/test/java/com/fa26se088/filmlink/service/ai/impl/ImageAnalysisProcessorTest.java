@@ -85,7 +85,10 @@ class ImageAnalysisProcessorTest {
     when(imageAnalysisRepository.findById(ANALYSIS_ID)).thenReturn(Optional.of(analysis));
     when(imageAnalysisRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
     when(archiveService.findScanFileRef(SCAN_ID))
-        .thenReturn(Optional.of(new ScanFileRefResponse(SCAN_ID, 5L, (short) 1, "blob/a.jpg", true)));
+        .thenReturn(
+            Optional.of(
+                new ScanFileRefResponse(
+                    SCAN_ID, 5L, (short) 1, "blob/a.jpg", true, (short) 64, (short) 48)));
     when(storageClient.download("blob/a.jpg")).thenReturn(jpeg(1200, 800));
     when(llmClient.isAvailable()).thenReturn(true);
     when(masterdataService.getFilmStocks(null))
