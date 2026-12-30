@@ -256,6 +256,32 @@ public enum SystemParameterKey {
   /** Model embedding hiện hành; đọc header cụm 5 trước khi đổi (M-05). */
   EMBEDDING_MODEL(ParameterValueType.STRING, SystemParameterCategory.AI_AND_ARCHIVE),
 
+  // ---- Scan Quality Assessment (UC57, BR-30) ----
+
+  /** UC57: 1 = tự chấm chất lượng Preview Scan sau khi upload, 0 = tắt. */
+  SCAN_QUALITY_ENABLED(ParameterValueType.INTEGER, SystemParameterCategory.AI_AND_ARCHIVE),
+
+  /** UC57: thu ảnh về cạnh dài này (px) trước khi đo, để hạt phim không bị tính là nét. */
+  SCAN_QUALITY_ANALYSIS_EDGE_PX(
+      ParameterValueType.INTEGER, SystemParameterCategory.AI_AND_ARCHIVE),
+
+  /** UC57, BR-30: phương sai Laplacian dưới mức này là ảnh mờ. */
+  SCAN_QUALITY_MIN_SHARPNESS(ParameterValueType.DECIMAL, SystemParameterCategory.AI_AND_ARCHIVE),
+
+  /** UC57, BR-30: % điểm bết tối / cháy sáng từ mức này trở lên là sai phơi sáng. */
+  SCAN_QUALITY_CLIPPED_MAX_PERCENT(
+      ParameterValueType.PERCENT, SystemParameterCategory.AI_AND_ARCHIVE),
+
+  /** UC57, BR-30: độ sáng trung bình (0–255) dưới mức này là thiếu sáng. */
+  SCAN_QUALITY_MEAN_LUMA_MIN(ParameterValueType.INTEGER, SystemParameterCategory.AI_AND_ARCHIVE),
+
+  /** UC57, BR-30: độ sáng trung bình (0–255) trên mức này là thừa sáng. */
+  SCAN_QUALITY_MEAN_LUMA_MAX(ParameterValueType.INTEGER, SystemParameterCategory.AI_AND_ARCHIVE),
+
+  /** UC57, BR-30: cạnh dài Preview Scan (px) dưới mức này là thiếu độ phân giải. */
+  SCAN_QUALITY_MIN_LONG_EDGE_PX(
+      ParameterValueType.INTEGER, SystemParameterCategory.AI_AND_ARCHIVE),
+
   // ---- Archive (M-04) ----
 
   /** Số ngày sau khi giao trả để lab xác nhận xóa bản sao scan của mình (BR-44). */

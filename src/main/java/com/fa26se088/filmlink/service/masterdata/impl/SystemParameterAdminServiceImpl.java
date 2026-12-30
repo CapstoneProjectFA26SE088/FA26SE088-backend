@@ -161,6 +161,19 @@ public class SystemParameterAdminServiceImpl implements SystemParameterAdminServ
             ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
             "Giá trị tham số " + key.name() + " không được là số âm.");
       }
+    } else if (key == SystemParameterKey.SCAN_QUALITY_ENABLED) {
+      if (intVal != 0 && intVal != 1) {
+        throw new BusinessException(
+            ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
+            "SCAN_QUALITY_ENABLED chỉ nhận 0 (tắt) hoặc 1 (bật) (UC57).");
+      }
+    } else if (key == SystemParameterKey.SCAN_QUALITY_MEAN_LUMA_MIN
+        || key == SystemParameterKey.SCAN_QUALITY_MEAN_LUMA_MAX) {
+      if (intVal < 0 || intVal > 255) {
+        throw new BusinessException(
+            ErrorCode.SYSTEM_PARAMETER_INVALID_VALUE,
+            "Ngưỡng độ sáng trung bình phải nằm trong khoảng 0–255 (UC57, BR-30).");
+      }
     } else {
       if (intVal <= 0) {
         throw new BusinessException(

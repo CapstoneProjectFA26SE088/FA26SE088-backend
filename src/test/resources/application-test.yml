@@ -30,3 +30,6 @@ spring:
     hikari:
       maximum-pool-size: 4
       minimum-idle: 1
+  # UC57: afterMigrate.sql tắt SCAN_QUALITY_ENABLED trong schema test.
+  flyway:
+    locations: classpath:db/migration,classpath:db/test-callback
