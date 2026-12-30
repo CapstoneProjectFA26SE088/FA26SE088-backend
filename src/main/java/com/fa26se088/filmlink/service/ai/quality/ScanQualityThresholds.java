@@ -11,6 +11,7 @@ import java.math.BigDecimal;
  * @param meanLumaMin luma trung bình dưới mức này là thiếu sáng
  * @param meanLumaMax luma trung bình trên mức này là thừa sáng
  * @param minLongEdgePx cạnh dài Preview Scan dưới mức này là thiếu độ phân giải
+ * @param lowDetailStdDev độ lệch chuẩn luma dưới mức này là ảnh ít chi tiết, không kết luận mờ
  */
 public record ScanQualityThresholds(
     int analysisEdgePx,
@@ -18,4 +19,5 @@ public record ScanQualityThresholds(
     double clippedMaxPercent,
     int meanLumaMin,
     int meanLumaMax,
-    int minLongEdgePx) {}
+    int minLongEdgePx,
+    BigDecimal lowDetailStdDev) {}

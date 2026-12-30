@@ -1,13 +1,20 @@
 package com.fa26se088.filmlink.controller.ai;
 
 import static com.fa26se088.filmlink.service.ai.quality.ScanQualityTestImages.checkerboard;
+import static com.fa26se088.filmlink.service.ai.quality.ScanQualityTestImages.gradient;
 import static com.fa26se088.filmlink.service.ai.quality.ScanQualityTestImages.uniform;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -16,6 +23,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.fa26se088.filmlink.client.llm.LlmClient;
+import com.fa26se088.filmlink.client.llm.LlmClient.ChatResult;
+import com.fa26se088.filmlink.client.llm.LlmClientException;
 import com.fa26se088.filmlink.client.storage.FullResolutionLinkVerifier.LinkVerification;
 import com.fa26se088.filmlink.client.storage.FullResolutionLinkVerifier;
 import com.fa26se088.filmlink.client.storage.StorageClient;
@@ -60,6 +70,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>Schema test tắt {@code SCAN_QUALITY_ENABLED} ({@code db/test-callback/afterMigrate.sql}); test
  * này bật lại ở {@code setUp} và tắt ở {@code cleanUp}. Chấm chạy trên luồng nền nên test chờ có
  * giới hạn trước khi kiểm và trước khi dọn dữ liệu.
+ *
+ * <p>{@code LlmClient} luôn là mock. LLM xác nhận lại tắt mặc định, test nào cần thì tự bật.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -82,6 +94,7 @@ class ScanQualityIntegrationTest {
   @Autowired private CacheManager cacheManager;
 
   @MockitoBean private NotificationService notificationService;
+  @MockitoBean private LlmClient llmClient;
   @MockitoBean private FullResolutionLinkVerifier fullResolutionLinkVerifier;
 
   private FilmLabFixture fixture;
@@ -170,6 +183,8 @@ class ScanQualityIntegrationTest {
     labIds.clear();
     fixture.cleanUp();
     setEnabled(false);
+    setLlmVerify(false);
+    setParameter("SCAN_QUALITY_MEAN_LUMA_MIN", "50");
   }
 
   @Test
@@ -180,7 +195,7 @@ class ScanQualityIntegrationTest {
     long orderId = orderInProcessing();
     long rollId = rollIds(orderId).get(0);
 
-    uploadScans(orderId, rollId, sharp(), jpeg(uniform(1280, 854, 0)), jpeg(uniform(640, 427, 255)))
+    uploadScans(orderId, rollId, sharp(), dark(), jpeg(gradient(640, 427, 200, 255)))
         .andExpect(status().isOk());
     awaitAssessments(orderId, 3);
 
@@ -195,6 +210,9 @@ class ScanQualityIntegrationTest {
         .andExpect(jsonPath("$.summary.underexposed").value(1))
         .andExpect(jsonPath("$.summary.overexposed").value(1))
         .andExpect(jsonPath("$.summary.lowResolution").value(1))
+        .andExpect(jsonPath("$.summary.withWarningBeforeAi").value(2))
+        .andExpect(jsonPath("$.summary.dismissedByAi").value(0))
+        .andExpect(jsonPath("$.summary.unverified").value(2))
         .andExpect(jsonPath("$.rolls", hasSize(1)))
         .andExpect(jsonPath("$.rolls[0].filmRollId").value(rollId))
         .andExpect(jsonPath("$.rolls[0].frames", hasSize(3)))
@@ -208,6 +226,12 @@ class ScanQualityIntegrationTest {
         .andExpect(jsonPath("$.rolls[0].frames[0].resolutionSufficient").value(true))
         .andExpect(jsonPath("$.rolls[0].frames[0].warning").value(false))
         .andExpect(jsonPath("$.rolls[0].frames[0].assessedAt", notNullValue()))
+        .andExpect(jsonPath("$.rolls[0].frames[0].lumaStdDev", greaterThan(12.0)))
+        .andExpect(jsonPath("$.rolls[0].frames[0].lowDetail").value(false))
+        .andExpect(jsonPath("$.rolls[0].frames[0].llmVerdict").value("NOT_APPLICABLE"))
+        .andExpect(jsonPath("$.rolls[0].frames[0].effectiveWarning").value(false))
+        .andExpect(jsonPath("$.rolls[0].frames[1].llmVerdict").value("UNVERIFIED"))
+        .andExpect(jsonPath("$.rolls[0].frames[1].effectiveWarning").value(true))
         .andExpect(jsonPath("$.rolls[0].frames[1].exposure").value("UNDEREXPOSED"))
         .andExpect(jsonPath("$.rolls[0].frames[1].warning").value(true))
         .andExpect(jsonPath("$.rolls[0].frames[2].exposure").value("OVEREXPOSED"))
@@ -284,14 +308,171 @@ class ScanQualityIntegrationTest {
         .andExpect(jsonPath("$.queued").value(0));
   }
 
+  @Test
+  @DisplayName(
+      "UC57, BR-30: LLM DISMISSED ảnh tối → effectiveWarning = false, dismissedByAi = 1, cảnh báo của"
+          + " thuật toán giữ nguyên")
+  void llmDismisses() throws Exception {
+    setLlmVerify(true);
+    llmAnswers("DISMISSED", "Ảnh cố tình chụp tối.");
+    long orderId = orderInProcessing();
+    uploadScans(orderId, rollIds(orderId).get(0), sharp(), dark()).andExpect(status().isOk());
+    awaitVerdicts(orderId, "DISMISSED", 1);
+
+    getReport(owner, orderId)
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.summary.withWarning").value(0))
+        .andExpect(jsonPath("$.summary.withWarningBeforeAi").value(1))
+        .andExpect(jsonPath("$.summary.dismissedByAi").value(1))
+        .andExpect(jsonPath("$.summary.unverified").value(0))
+        .andExpect(jsonPath("$.summary.underexposed").value(1))
+        .andExpect(jsonPath("$.rolls[0].frames[0].llmVerdict").value("NOT_APPLICABLE"))
+        .andExpect(jsonPath("$.rolls[0].frames[1].warning").value(true))
+        .andExpect(jsonPath("$.rolls[0].frames[1].effectiveWarning").value(false))
+        .andExpect(jsonPath("$.rolls[0].frames[1].llmReason").value("Ảnh cố tình chụp tối."));
+    verify(llmClient).chatWithImage(anyList(), any(), any());
+    assertThat(llmInteractions()).containsExactly("SUCCEEDED|gpt-test|DISMISSED|500|40");
+  }
+
+  @Test
+  @DisplayName(
+      "UC57, UH-08: LLM lỗi → UNVERIFIED và vẫn cảnh báo; LLM hoạt động lại → POST xác nhận lại,"
+          + " queued = 1 rồi 0")
+  void llmFails_thenVerifiedAgain() throws Exception {
+    setLlmVerify(true);
+    when(llmClient.isAvailable()).thenReturn(true);
+    doThrow(new LlmClientException("HTTP 500"))
+        .when(llmClient)
+        .chatWithImage(anyList(), any(), any());
+    long orderId = orderInProcessing();
+    uploadScans(orderId, rollIds(orderId).get(0), sharp(), dark()).andExpect(status().isOk());
+    awaitBatchLog();
+
+    getReport(owner, orderId)
+        .andExpect(jsonPath("$.summary.withWarning").value(1))
+        .andExpect(jsonPath("$.summary.unverified").value(1))
+        .andExpect(jsonPath("$.rolls[0].frames[1].llmVerdict").value("UNVERIFIED"))
+        .andExpect(jsonPath("$.rolls[0].frames[1].llmReason").value("Không gọi được dịch vụ AI"))
+        .andExpect(jsonPath("$.rolls[0].frames[1].effectiveWarning").value(true));
+
+    llmAnswers("CONFIRMED", "Ảnh thiếu sáng, nên scan lại.");
+    requestAssessments(owner, orderId)
+        .andExpect(status().isAccepted())
+        .andExpect(jsonPath("$.queued").value(1));
+    awaitVerdicts(orderId, "CONFIRMED", 1);
+    getReport(owner, orderId)
+        .andExpect(jsonPath("$.summary.withWarning").value(1))
+        .andExpect(jsonPath("$.summary.unverified").value(0))
+        .andExpect(
+            jsonPath("$.rolls[0].frames[1].llmReason").value("Ảnh thiếu sáng, nên scan lại."));
+    requestAssessments(owner, orderId)
+        .andExpect(status().isAccepted())
+        .andExpect(jsonPath("$.queued").value(0));
+    assertThat(llmInteractions())
+        .containsExactly("FAILED|null|UNVERIFIED|null|null", "SUCCEEDED|gpt-test|CONFIRMED|500|40");
+  }
+
+  @Test
+  @DisplayName("UC57: hết hạn mức ngày → không gọi LLM, UNVERIFIED kèm lý do, vẫn cảnh báo")
+  void llmDailyLimitReached() throws Exception {
+    setLlmVerify(true);
+    llmAnswers("DISMISSED", "x");
+    setParameter("SCAN_QUALITY_LLM_DAILY_LIMIT", "0");
+    try {
+      long orderId = orderInProcessing();
+      uploadScans(orderId, rollIds(orderId).get(0), dark()).andExpect(status().isOk());
+      awaitBatchLog();
+
+      getReport(owner, orderId)
+          .andExpect(jsonPath("$.rolls[0].frames[0].llmVerdict").value("UNVERIFIED"))
+          .andExpect(
+              jsonPath("$.rolls[0].frames[0].llmReason")
+                  .value("Đã hết hạn mức xác nhận AI trong ngày"))
+          .andExpect(jsonPath("$.rolls[0].frames[0].effectiveWarning").value(true));
+      verify(llmClient, never()).chatWithImage(anyList(), any(), any());
+    } finally {
+      setParameter("SCAN_QUALITY_LLM_DAILY_LIMIT", "300");
+    }
+  }
+
+  @Test
+  @DisplayName("UC57, UC54: Admin đặt MEAN_LUMA_MIN ≥ MEAN_LUMA_MAX → bị từ chối, giá trị giữ nguyên")
+  void admin_meanLumaMinNotBelowMax() throws Exception {
+    UserAccount admin = fixture.createAccount(UserAccountRole.ADMIN);
+    Integer version =
+        jdbcTemplate.queryForObject(
+            "SELECT version FROM system_parameters WHERE param_key = 'SCAN_QUALITY_MEAN_LUMA_MIN'",
+            Integer.class);
+    mockMvc
+        .perform(
+            put("/api/v1/admin/system-parameters/SCAN_QUALITY_MEAN_LUMA_MIN")
+                .header(HttpHeaders.AUTHORIZATION, bearer(admin))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"value\":\"205\",\"version\":" + version + "}"))
+        .andExpect(status().is4xxClientError())
+        .andExpect(jsonPath("$.errorCode").value("SYSTEM_PARAMETER_INVALID_VALUE"));
+    assertThat(
+            jdbcTemplate.queryForObject(
+                "SELECT param_value FROM system_parameters"
+                    + " WHERE param_key = 'SCAN_QUALITY_MEAN_LUMA_MIN'",
+                String.class))
+        .isEqualTo("50");
+  }
+
   // --- helpers ---
 
+  private void llmAnswers(String verdict, String reason) {
+    when(llmClient.isAvailable()).thenReturn(true);
+    doReturn(
+            new ChatResult(
+                "{\"verdict\":\"" + verdict + "\",\"reason\":\"" + reason + "\"}",
+                "gpt-test",
+                500,
+                40))
+        .when(llmClient)
+        .chatWithImage(anyList(), any(), any());
+  }
+
+  private void awaitVerdicts(long orderId, String verdict, int expected)
+      throws InterruptedException {
+    long deadline = System.nanoTime() + WAIT.toNanos();
+    while (jdbcTemplate.queryForObject(
+            "SELECT count(*) FROM scan_quality_assessments a"
+                + " JOIN scan_files s ON s.id = a.scan_file_id"
+                + " JOIN film_rolls r ON r.id = s.film_roll_id"
+                + " WHERE r.service_order_id = ? AND a.llm_verdict = ?",
+            Integer.class,
+            orderId,
+            verdict)
+        < expected) {
+      assertThat(System.nanoTime()).as("LLM verdict timed out").isLessThan(deadline);
+      Thread.sleep(50);
+    }
+  }
+
+  /** Dòng ai_interactions của từng lần gọi LLM: status|model|verdict|token vào|token ra. */
+  private List<String> llmInteractions() {
+    return jdbcTemplate.queryForList(
+        "SELECT concat_ws('|', status, coalesce(model_name, 'null'), response_payload ->> 'verdict',"
+            + " coalesce(prompt_tokens::text, 'null'), coalesce(completion_tokens::text, 'null'))"
+            + " FROM ai_interactions WHERE feature = 'SCAN_QUALITY_ASSESSMENT'"
+            + " AND jsonb_exists(request_payload, 'scanFileId') ORDER BY id",
+        String.class);
+  }
+
+  private void setLlmVerify(boolean enabled) {
+    setParameter("SCAN_QUALITY_LLM_VERIFY_ENABLED", enabled ? "1" : "0");
+  }
+
   /** Đổi tham số thẳng trong DB rồi xoá cache tham số của context này. */
-  private void setEnabled(boolean enabled) {
+  private void setParameter(String key, String value) {
     jdbcTemplate.update(
-        "UPDATE system_parameters SET param_value = ? WHERE param_key = 'SCAN_QUALITY_ENABLED'",
-        enabled ? "1" : "0");
+        "UPDATE system_parameters SET param_value = ? WHERE param_key = ?", value, key);
     cacheManager.getCache(CacheConfig.CACHE_SYSTEM_PARAMETERS).clear();
+  }
+
+  private void setEnabled(boolean enabled) {
+    setParameter("SCAN_QUALITY_ENABLED", enabled ? "1" : "0");
   }
 
   private ResultActions getReport(UserAccount account, long orderId) throws Exception {
@@ -331,7 +512,8 @@ class ScanQualityIntegrationTest {
               "SELECT concat_ws('|', status, model_name, coalesce(user_account_id::text, 'null'),"
                   + " request_payload ->> 'scanFileCount', response_payload ->> 'assessed',"
                   + " response_payload ->> 'withWarning', response_payload ->> 'failed')"
-                  + " FROM ai_interactions WHERE feature = 'SCAN_QUALITY_ASSESSMENT'",
+                  + " FROM ai_interactions WHERE feature = 'SCAN_QUALITY_ASSESSMENT'"
+                  + " AND model_name = 'classic-cv-v1'",
               String.class);
       if (!rows.isEmpty()) {
         assertThat(rows).hasSize(1);
@@ -459,6 +641,11 @@ class ScanQualityIntegrationTest {
 
   private static byte[] sharp() {
     return jpeg(checkerboard(1280, 854, 32, 60, 200));
+  }
+
+  /** Ảnh tối, chuyển sáng đều: bị gắn cả cờ mờ lẫn thiếu sáng. */
+  private static byte[] dark() {
+    return jpeg(gradient(1280, 854, 0, 60));
   }
 
   private static byte[] jpeg(BufferedImage image) {

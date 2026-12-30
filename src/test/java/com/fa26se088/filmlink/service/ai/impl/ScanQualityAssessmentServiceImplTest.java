@@ -1,7 +1,7 @@
 package com.fa26se088.filmlink.service.ai.impl;
 
 import static com.fa26se088.filmlink.service.ai.quality.ScanQualityTestImages.checkerboard;
-import static com.fa26se088.filmlink.service.ai.quality.ScanQualityTestImages.uniform;
+import static com.fa26se088.filmlink.service.ai.quality.ScanQualityTestImages.gradient;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -25,6 +25,7 @@ import com.fa26se088.filmlink.entity.ai.ScanQualityAssessment;
 import com.fa26se088.filmlink.entity.ai.enums.AiFeature;
 import com.fa26se088.filmlink.entity.ai.enums.AiInteractionStatus;
 import com.fa26se088.filmlink.entity.ai.enums.ExposureAssessment;
+import com.fa26se088.filmlink.entity.ai.enums.ScanQualityLlmVerdict;
 import com.fa26se088.filmlink.entity.masterdata.enums.SystemParameterKey;
 import com.fa26se088.filmlink.exception.BusinessException;
 import com.fa26se088.filmlink.exception.ErrorCode;
@@ -33,6 +34,7 @@ import com.fa26se088.filmlink.repository.ai.AiInteractionRepository;
 import com.fa26se088.filmlink.repository.ai.ScanQualityAssessmentRepository;
 import com.fa26se088.filmlink.service.ai.ScanQualityAssessmentService;
 import com.fa26se088.filmlink.service.ai.image.ImageCodec;
+import com.fa26se088.filmlink.service.ai.impl.ScanQualityLlmVerifier.Verification;
 import com.fa26se088.filmlink.service.ai.listener.ScanQualityEventListener;
 import com.fa26se088.filmlink.service.archive.ArchiveService;
 import com.fa26se088.filmlink.service.archive.event.PreviewScansAddedEvent;
@@ -56,6 +58,7 @@ import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.beans.BeanUtils;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.PlatformTransactionManager;
 
@@ -77,6 +80,7 @@ class ScanQualityAssessmentServiceImplTest {
   @Mock private SystemParameterService systemParameterService;
   @Mock private StorageClient storageClient;
   @Mock private PlatformTransactionManager transactionManager;
+  @Mock private ScanQualityLlmVerifier llmVerifier;
   @Spy private ScanQualityDispatcher dispatcher = new ScanQualityDispatcher();
 
   private ScanQualityAssessmentServiceImpl service;
@@ -92,10 +96,12 @@ class ScanQualityAssessmentServiceImplTest {
         .thenReturn(new BigDecimal("100.00"));
     when(systemParameterService.getPercent(SystemParameterKey.SCAN_QUALITY_CLIPPED_MAX_PERCENT))
         .thenReturn(30.0);
+    when(systemParameterService.getDecimal(SystemParameterKey.SCAN_QUALITY_LOW_DETAIL_STDDEV))
+        .thenReturn(new BigDecimal("12.00"));
     when(archiveService.findScanFileRef(anyLong()))
         .thenAnswer(inv -> Optional.of(scan(inv.getArgument(0))));
     byte[] good = ImageCodec.encodeJpeg(checkerboard(200, 160, 8, 40, 215), 0.95);
-    byte[] dark = ImageCodec.encodeJpeg(uniform(200, 160, 0), 0.95);
+    byte[] dark = ImageCodec.encodeJpeg(gradient(200, 160, 0, 60), 0.95);
     when(storageClient.download("blob/" + GOOD)).thenReturn(good);
     when(storageClient.download("blob/" + DARK)).thenReturn(dark);
     when(storageClient.download("blob/" + CORRUPT)).thenReturn(new byte[] {1, 2, 3});
@@ -108,6 +114,7 @@ class ScanQualityAssessmentServiceImplTest {
             systemParameterService,
             storageClient,
             dispatcher,
+            llmVerifier,
             new ScanQualityMapper(),
             Clock.fixed(NOW, ZoneOffset.UTC),
             transactionManager);
@@ -257,6 +264,62 @@ class ScanQualityAssessmentServiceImplTest {
   }
 
   @Test
+  @DisplayName("UC57: xác nhận AI tắt → ảnh có cờ là UNVERIFIED, giữ cảnh báo, không gọi LLM")
+  void assessOne_verificationOff() {
+    service.assessOne(DARK);
+
+    ScanQualityAssessment row = savedRow(DARK);
+    assertThat(row.getLlmVerdict()).isEqualTo(ScanQualityLlmVerdict.UNVERIFIED);
+    assertThat(row.getLlmReason()).isEqualTo(ScanQualityAssessmentServiceImpl.REASON_VERIFY_OFF);
+    assertThat(row.isEffectiveWarning()).isTrue();
+    verifyNoInteractions(llmVerifier);
+  }
+
+  @Test
+  @DisplayName("UC57: ảnh không có cờ mờ / phơi sáng → NOT_APPLICABLE, không gọi LLM")
+  void assessOne_noFlag() {
+    integer(SystemParameterKey.SCAN_QUALITY_LLM_VERIFY_ENABLED, 1);
+
+    service.assessOne(GOOD);
+
+    assertThat(savedRow(GOOD).getLlmVerdict()).isEqualTo(ScanQualityLlmVerdict.NOT_APPLICABLE);
+    assertThat(savedRow(GOOD).isEffectiveWarning()).isFalse();
+    verifyNoInteractions(llmVerifier);
+  }
+
+  @Test
+  @DisplayName("UC57, BR-30: DISMISSED → gỡ cảnh báo cuối cùng, has_warning của thuật toán giữ nguyên")
+  void assessOne_dismissed() {
+    integer(SystemParameterKey.SCAN_QUALITY_LLM_VERIFY_ENABLED, 1);
+    ScanQualityAssessment stored = storeRowOnSave();
+    when(llmVerifier.verify(anyLong(), any(), any()))
+        .thenReturn(new Verification(ScanQualityLlmVerdict.DISMISSED, "Cảnh đêm.", "m", NOW));
+
+    assertThat(service.assessOne(DARK))
+        .isEqualTo(ScanQualityAssessmentService.Outcome.ASSESSED_WITH_WARNING);
+
+    assertThat(stored.getLlmVerdict()).isEqualTo(ScanQualityLlmVerdict.DISMISSED);
+    assertThat(stored.getLlmReason()).isEqualTo("Cảnh đêm.");
+    assertThat(stored.getLlmModel()).isEqualTo("m");
+    assertThat(stored.getLlmVerifiedAt()).isEqualTo(NOW);
+    assertThat(stored.isEffectiveWarning()).isFalse();
+    assertThat(stored.isWarning()).isTrue();
+  }
+
+  @Test
+  @DisplayName("UC57: bước LLM hỏng bất ngờ → kết quả thuật toán vẫn được lưu và vẫn cảnh báo")
+  void assessOne_verifierCrashes() {
+    integer(SystemParameterKey.SCAN_QUALITY_LLM_VERIFY_ENABLED, 1);
+    when(llmVerifier.verify(anyLong(), any(), any())).thenThrow(new IllegalStateException("x"));
+
+    assertThat(service.assessOne(DARK))
+        .isEqualTo(ScanQualityAssessmentService.Outcome.ASSESSED_WITH_WARNING);
+
+    assertThat(savedRow(DARK).getLlmVerdict()).isEqualTo(ScanQualityLlmVerdict.UNVERIFIED);
+    assertThat(savedRow(DARK).isEffectiveWarning()).isTrue();
+  }
+
+  @Test
   @DisplayName("UC57: lỗi khi giao việc chấm không lan ra upload của lab")
   void listener_swallowsErrors() {
     ScanQualityAssessmentService target = mock(ScanQualityAssessmentService.class);
@@ -291,6 +354,19 @@ class ScanQualityAssessmentServiceImplTest {
         captor.getAllValues().stream().filter(row -> row.getScanFileId() == scanFileId).toList();
     assertThat(rows).hasSize(1);
     return rows.get(0);
+  }
+
+  /** Dòng vừa lưu được đọc lại ở bước cập nhật. */
+  private ScanQualityAssessment storeRowOnSave() {
+    ScanQualityAssessment stored = new ScanQualityAssessment();
+    when(assessmentRepository.saveAndFlush(any()))
+        .thenAnswer(
+            inv -> {
+              BeanUtils.copyProperties(inv.getArgument(0), stored);
+              return stored;
+            });
+    when(assessmentRepository.findByScanFileId(DARK)).thenReturn(Optional.of(stored));
+    return stored;
   }
 
   private void alreadyAssessed(long scanFileId) {

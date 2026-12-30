@@ -42,6 +42,9 @@ public final class ScanQualityCalculator {
    * UC57, BR-30: chấm một ảnh. Thu về cạnh dài {@code analysisEdgePx} (không phóng to), bỏ viền 5%
    * mỗi cạnh, rồi đo độ nét và phơi sáng.
    *
+   * <p>Ảnh ít chi tiết ({@code lumaStdDev < lowDetailStdDev}, ví dụ trời hoặc sương) gần như không có
+   * cạnh nên điểm Laplacian luôn thấp: không kết luận mờ, các tiêu chí khác vẫn chấm.
+   *
    * @param widthPx chiều rộng gốc của Preview Scan (trước khi thu nhỏ)
    * @param heightPx chiều cao gốc của Preview Scan
    */
@@ -55,7 +58,9 @@ public final class ScanQualityCalculator {
         cropBorder(
             ImageCodec.resizeToMaxEdge(ImageCodec.toRgb(image), thresholds.analysisEdgePx()));
     BigDecimal sharpness = sharpness(measured);
-    boolean blurry = sharpness.compareTo(thresholds.minSharpness()) < 0;
+    BigDecimal lumaStdDev = lumaStdDev(measured);
+    boolean lowDetail = lumaStdDev.compareTo(thresholds.lowDetailStdDev()) < 0;
+    boolean blurry = !lowDetail && sharpness.compareTo(thresholds.minSharpness()) < 0;
     ExposureMeasurement exposure = exposure(measured, thresholds);
     boolean warning =
         blurry || exposure.assessment() != ExposureAssessment.CORRECT || !resolutionSufficient;
@@ -67,7 +72,26 @@ public final class ScanQualityCalculator {
         warning,
         exposure.darkPct(),
         exposure.brightPct(),
-        exposure.meanLuma());
+        exposure.meanLuma(),
+        lumaStdDev,
+        lowDetail);
+  }
+
+  /** UC57: độ lệch chuẩn tổng thể của luma (0–127.5), làm tròn 2 chữ số (HALF_UP). */
+  public static BigDecimal lumaStdDev(BufferedImage image) {
+    requireImage(image);
+    long[] histogram = ImageStats.lumaHistogram(ImageCodec.toRgb(image));
+    long total = 0;
+    long sum = 0;
+    long sumOfSquares = 0;
+    for (int luma = 0; luma < histogram.length; luma++) {
+      total += histogram[luma];
+      sum += luma * histogram[luma];
+      sumOfSquares += (long) luma * luma * histogram[luma];
+    }
+    double mean = (double) sum / total;
+    double variance = Math.max(0.0, (double) sumOfSquares / total - mean * mean);
+    return BigDecimal.valueOf(Math.sqrt(variance)).setScale(2, RoundingMode.HALF_UP);
   }
 
   /**
@@ -173,7 +197,9 @@ public final class ScanQualityCalculator {
   }
 
   private static void requireThresholds(ScanQualityThresholds thresholds) {
-    if (thresholds == null || thresholds.minSharpness() == null) {
+    if (thresholds == null
+        || thresholds.minSharpness() == null
+        || thresholds.lowDetailStdDev() == null) {
       throw new IllegalArgumentException("Thiếu ngưỡng chấm chất lượng scan.");
     }
   }

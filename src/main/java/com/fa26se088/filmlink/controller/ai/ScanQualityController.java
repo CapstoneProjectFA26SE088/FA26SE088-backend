@@ -41,7 +41,10 @@ public class ScanQualityController {
           "Chỉ ảnh xem trước hiện hành, theo cuộn rồi số khung. status: ASSESSED | PENDING (chưa"
               + " chấm xong, tải lại sau vài giây; các trường kết quả là null). exposure:"
               + " UNDEREXPOSED | CORRECT | OVEREXPOSED. warning = mờ hoặc sai phơi sáng hoặc thiếu"
-              + " độ phân giải. Gọi trước khi giao scan: summary.withWarning > 0 thì cảnh báo,"
+              + " độ phân giải, theo thuật toán. lowDetail: ảnh ít chi tiết nên không kết luận mờ."
+              + " llmVerdict: NOT_APPLICABLE | CONFIRMED | DISMISSED | UNVERIFIED; DISMISSED gỡ cảnh"
+              + " báo mờ / phơi sáng. effectiveWarning là cảnh báo cuối cùng để hiển thị, kèm"
+              + " llmReason nếu có. summary.withWarning đếm theo effectiveWarning. Gọi trước khi giao scan: summary.withWarning > 0 thì cảnh báo,"
               + " vẫn cho giao. Ảnh xem trước tối đa 2048 px nên không kết luận về file gốc. Đơn"
               + " không tồn tại hoặc thuộc lab khác → 404 ORDER_NOT_FOUND.")
   public ScanQualityReportResponse getReport(
@@ -52,10 +55,11 @@ public class ScanQualityController {
   @PostMapping("/assessments")
   @ResponseStatus(HttpStatus.ACCEPTED)
   @Operation(
-      summary = "[Film Lab Owner] Chấm các ảnh chưa có kết quả của một đơn (UC57)",
+      summary = "[Film Lab Owner] Chấm / xác nhận lại các ảnh chưa xong của một đơn (UC57)",
       description =
           "Không có body. Dùng khi ảnh được upload lúc tính năng tắt hoặc chấm bị lỗi; ảnh đã có"
-              + " kết quả không chấm lại. Trả 202 {queued}: số ảnh vừa đưa vào hàng chờ (không tính"
+              + " kết quả không chấm lại. Ảnh UNVERIFIED được gửi AI xác nhận lại nếu tính năng xác"
+              + " nhận đang bật. Trả 202 {queued}: số ảnh vừa đưa vào hàng chờ (không tính"
               + " ảnh đang được chấm). Đơn không tồn tại hoặc thuộc lab khác → 404 ORDER_NOT_FOUND;"
               + " tính năng đang tắt → 409 SCAN_QUALITY_DISABLED.")
   public ScanQualityQueuedResponse assessMissing(

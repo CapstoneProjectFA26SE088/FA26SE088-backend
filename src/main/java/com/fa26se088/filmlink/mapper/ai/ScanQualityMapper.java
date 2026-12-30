@@ -25,6 +25,11 @@ public class ScanQualityMapper {
           null,
           null,
           null,
+          null,
+          null,
+          null,
+          null,
+          null,
           null);
     }
     return new ScanQualityFrameResponse(
@@ -38,6 +43,11 @@ public class ScanQualityMapper {
         assessment.getExposureAssessment(),
         assessment.isResolutionSufficient(),
         assessment.isWarning(),
-        assessment.getAssessedAt());
+        assessment.getAssessedAt(),
+        assessment.getLumaStdDev(),
+        assessment.isLowDetail(),
+        assessment.getLlmVerdict(),
+        assessment.getLlmReason(),
+        assessment.isEffectiveWarning());
   }
 }
