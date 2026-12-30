@@ -9,6 +9,8 @@ import java.math.BigDecimal;
  *
  * @param warning {@code blurry || exposure != CORRECT || !resolutionSufficient}, khớp {@code
  *     ck_scan_quality_assessments_warning}
+ * @param lumaStdDev độ lệch chuẩn luma của ảnh đã thu nhỏ và cắt viền
+ * @param lowDetail ảnh quá ít chi tiết (trời, sương…) để kết luận mờ; khi đó {@code blurry = false}
  */
 public record ScanQualityResult(
     BigDecimal sharpnessScore,
@@ -18,4 +20,6 @@ public record ScanQualityResult(
     boolean warning,
     double darkPct,
     double brightPct,
-    double meanLuma) {}
+    double meanLuma,
+    BigDecimal lumaStdDev,
+    boolean lowDetail) {}

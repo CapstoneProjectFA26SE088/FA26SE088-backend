@@ -1,6 +1,7 @@
 package com.fa26se088.filmlink.service.ai.quality;
 
 import java.awt.image.BufferedImage;
+import java.util.Random;
 import java.util.function.IntBinaryOperator;
 
 /** Ảnh mẫu xám dựng trong code cho test UC57. */
@@ -35,6 +36,17 @@ public final class ScanQualityTestImages {
   /** Dốc sáng 64 → 191 theo chiều ngang: phơi sáng đúng nhưng không có cạnh nét. */
   public static BufferedImage gradient(int width, int height) {
     return gray(width, height, (x, y) -> 64 + 127 * x / (width - 1));
+  }
+
+  /** Dốc sáng {@code from} → {@code to} theo chiều ngang: có tương phản nhưng không có cạnh nét. */
+  public static BufferedImage gradient(int width, int height, int from, int to) {
+    return gray(width, height, (x, y) -> from + (to - from) * x / (width - 1));
+  }
+
+  /** Nền trơn {@code luma} có nhiễu ngẫu nhiên cố định ±{@code amplitude}, giống trời có hạt phim. */
+  public static BufferedImage noisy(int width, int height, int luma, int amplitude) {
+    Random random = new Random(57);
+    return gray(width, height, (x, y) -> luma + random.nextInt(2 * amplitude + 1) - amplitude);
   }
 
   /** Viền đen rộng {@code fraction} mỗi cạnh quanh nền {@code luma}. */

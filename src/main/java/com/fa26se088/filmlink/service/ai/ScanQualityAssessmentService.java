@@ -12,9 +12,9 @@ public interface ScanQualityAssessmentService {
 
   /** Kết quả chấm một ảnh. */
   enum Outcome {
-    /** Đã lưu, không có cảnh báo. */
+    /** Đã lưu, thuật toán không cảnh báo. */
     ASSESSED,
-    /** Đã lưu, có cảnh báo. */
+    /** Đã lưu, thuật toán có cảnh báo (chưa xét LLM). */
     ASSESSED_WITH_WARNING,
     /** Ảnh đã có kết quả từ trước (hoặc luồng khác vừa lưu). */
     SKIPPED,
@@ -30,7 +30,10 @@ public interface ScanQualityAssessmentService {
    */
   int assessNewPreviews(Collection<Long> scanFileIds);
 
-  /** UC57: tải, giải mã, chấm và lưu một ảnh. Không ném lỗi: lỗi trả {@link Outcome#FAILED}. */
+  /**
+   * UC57, BR-30: tải, giải mã, chấm và lưu một ảnh; ảnh mờ hoặc sai phơi sáng được LLM xác nhận lại
+   * khi {@code SCAN_QUALITY_LLM_VERIFY_ENABLED = 1}. Không ném lỗi: lỗi trả {@link Outcome#FAILED}.
+   */
   Outcome assessOne(Long scanFileId);
 
   /**
@@ -42,7 +45,8 @@ public interface ScanQualityAssessmentService {
   ScanQualityReportResponse getOrderReport(Long ownerAccountId, Long orderId);
 
   /**
-   * UC57: chấm các ảnh hiện hành chưa có kết quả của một đơn thuộc lab mình.
+   * UC57: chấm các ảnh hiện hành chưa có kết quả của một đơn thuộc lab mình, và gửi LLM xác nhận lại
+   * các ảnh đang {@code UNVERIFIED} (khi tính năng xác nhận đang bật).
    *
    * @throws com.fa26se088.filmlink.exception.BusinessException {@code ORDER_NOT_FOUND} (404), {@code
    *     SCAN_QUALITY_DISABLED} (409) khi tính năng đang tắt

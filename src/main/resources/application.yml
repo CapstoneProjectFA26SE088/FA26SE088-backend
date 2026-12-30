@@ -89,6 +89,9 @@ filmlink:
       max-attempts: 3
       # Số ảnh tối đa mỗi Photographer tự yêu cầu phân tích mỗi ngày (giờ VN), tính cả gửi lại ảnh FAILED.
       daily-image-quota: 200
+    # UC57: thời gian chờ LLM xác nhận lại mỗi ảnh bị gắn cờ. Bật / tắt và hạn mức ngày: system_parameters SCAN_QUALITY_LLM_*.
+    scan-quality:
+      llm-timeout: 10s
   # Dịch vụ bản đồ (client/maps, N-01, N-02). Key trống thì API geocoding trả 503, app vẫn khởi động.
   maps:
     # goong | google. Chọn google thì dùng khối google.maps ở cuối file, không có gợi ý địa chỉ.

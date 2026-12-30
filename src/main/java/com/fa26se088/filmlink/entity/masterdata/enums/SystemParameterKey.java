@@ -282,6 +282,17 @@ public enum SystemParameterKey {
   SCAN_QUALITY_MIN_LONG_EDGE_PX(
       ParameterValueType.INTEGER, SystemParameterCategory.AI_AND_ARCHIVE),
 
+  /** UC57: 1 = gửi ảnh bị gắn cờ mờ / phơi sáng cho LLM xác nhận lại, 0 = tắt. */
+  SCAN_QUALITY_LLM_VERIFY_ENABLED(
+      ParameterValueType.INTEGER, SystemParameterCategory.AI_AND_ARCHIVE),
+
+  /** UC57, BR-30: độ lệch chuẩn luma dưới mức này là ảnh ít chi tiết, không kết luận mờ. */
+  SCAN_QUALITY_LOW_DETAIL_STDDEV(
+      ParameterValueType.DECIMAL, SystemParameterCategory.AI_AND_ARCHIVE),
+
+  /** UC57: số ảnh tối đa gửi LLM xác nhận mỗi ngày (giờ Việt Nam). */
+  SCAN_QUALITY_LLM_DAILY_LIMIT(ParameterValueType.INTEGER, SystemParameterCategory.AI_AND_ARCHIVE),
+
   // ---- Archive (M-04) ----
 
   /** Số ngày sau khi giao trả để lab xác nhận xóa bản sao scan của mình (BR-44). */

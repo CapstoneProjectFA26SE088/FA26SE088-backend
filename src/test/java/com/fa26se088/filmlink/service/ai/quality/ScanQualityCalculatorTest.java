@@ -5,6 +5,7 @@ import static com.fa26se088.filmlink.service.ai.quality.ScanQualityTestImages.bo
 import static com.fa26se088.filmlink.service.ai.quality.ScanQualityTestImages.checkerboard;
 import static com.fa26se088.filmlink.service.ai.quality.ScanQualityTestImages.gradient;
 import static com.fa26se088.filmlink.service.ai.quality.ScanQualityTestImages.gray;
+import static com.fa26se088.filmlink.service.ai.quality.ScanQualityTestImages.noisy;
 import static com.fa26se088.filmlink.service.ai.quality.ScanQualityTestImages.split;
 import static com.fa26se088.filmlink.service.ai.quality.ScanQualityTestImages.uniform;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -21,7 +22,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * UC57, BR-30: Func157 sharpness, Func158 exposure, Func159 resolutionSufficient, Func160 assess.
+ * UC57, BR-30: Func157 sharpness, Func158 exposure, Func159 resolutionSufficient, Func160 assess,
+ * Func163 lumaStdDev, Func164 assess (ảnh ít chi tiết).
  * Số đo của từng ảnh mẫu được log DEBUG (tiền tố {@code MEASURE}) để hiệu chỉnh ngưỡng.
  */
 @Slf4j
@@ -29,7 +31,7 @@ class ScanQualityCalculatorTest {
 
   /** Ngưỡng mặc định của migration seed. */
   private static final ScanQualityThresholds DEFAULTS =
-      new ScanQualityThresholds(512, new BigDecimal("100.00"), 30, 50, 205, 1200);
+      thresholds("12.00");
 
   // --- Func157 sharpness ---
 
@@ -277,7 +279,12 @@ class ScanQualityCalculatorTest {
   @Test
   @DisplayName("Func160-UTCID05 assess of a small white image raises all three warnings")
   void assess_allWarnings() {
-    assertFlags(assess(uniform(64, 48, 255), 64, 48), true, ExposureAssessment.OVEREXPOSED, false);
+    // Gần trắng, chuyển sáng đều: đủ tương phản để không bị coi là ảnh ít chi tiết.
+    assertFlags(
+        assess(ScanQualityTestImages.gradient(64, 48, 200, 255), 64, 48),
+        true,
+        ExposureAssessment.OVEREXPOSED,
+        false);
   }
 
   @Test
@@ -295,7 +302,8 @@ class ScanQualityCalculatorTest {
                     large,
                     2048,
                     1366,
-                    new ScanQualityThresholds(4096, BigDecimal.ZERO, 30, 50, 205, 1200))
+                    new ScanQualityThresholds(
+                        4096, BigDecimal.ZERO, 30, 50, 205, 1200, new BigDecimal("12.00")))
                 .sharpnessScore());
     assertFlags(result, false, ExposureAssessment.CORRECT, true);
   }
@@ -354,7 +362,110 @@ class ScanQualityCalculatorTest {
         .isInstanceOf(IllegalArgumentException.class);
   }
 
+  // --- Func163 lumaStdDev ---
+
+  @Test
+  @DisplayName("Func163-UTCID01 lumaStdDev of a uniform image is 0.00")
+  void lumaStdDev_uniform() {
+    assertThat(ScanQualityCalculator.lumaStdDev(uniform(50, 40, 128))).isEqualTo("0.00");
+  }
+
+  @Test
+  @DisplayName("Func163-UTCID02 lumaStdDev of a 40/215 checkerboard is 87.50")
+  void lumaStdDev_checkerboard() {
+    assertThat(ScanQualityCalculator.lumaStdDev(checkerboard(160, 160, 8, 40, 215)))
+        .isEqualTo("87.50");
+  }
+
+  @Test
+  @DisplayName("Func163-UTCID03 lumaStdDev of a 1x1 image is 0.00")
+  void lumaStdDev_onePixel() {
+    assertThat(ScanQualityCalculator.lumaStdDev(uniform(1, 1, 255))).isEqualTo("0.00");
+  }
+
+  @Test
+  @DisplayName("Func163-UTCID04 lumaStdDev of a half black, half white image is the maximum 127.50")
+  void lumaStdDev_maximum() {
+    assertThat(ScanQualityCalculator.lumaStdDev(split(50, 0, 255))).isEqualTo("127.50");
+  }
+
+  @Test
+  @DisplayName("Func163-UTCID05 lumaStdDev of a null image throws IllegalArgumentException")
+  void lumaStdDev_null() {
+    assertThatThrownBy(() -> ScanQualityCalculator.lumaStdDev(null))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  // --- Func164 assess, ảnh ít chi tiết ---
+
+  @Test
+  @DisplayName("Func164-UTCID01 assess of a plain sky with light grain is low detail, not blurry")
+  void assess_lowDetail() {
+    ScanQualityResult result = assess(noisy(200, 200, 150, 2), 2048, 1365);
+
+    assertThat(result.lowDetail()).isTrue();
+    assertThat(result.sharpnessScore()).isPositive().isLessThan(DEFAULTS.minSharpness());
+    assertFlags(result, false, ExposureAssessment.CORRECT, true);
+  }
+
+  @Test
+  @DisplayName("Func164-UTCID02 assess of a blurred checkerboard is still blurry, not low detail")
+  void assess_blurredCheckerboard() {
+    ScanQualityResult result = assess(boxBlur(checkerboard(200, 200, 40, 60, 200), 8), 2048, 1365);
+
+    assertThat(result.lowDetail()).isFalse();
+    assertThat(result.lumaStdDev()).isGreaterThan(new BigDecimal("40"));
+    assertFlags(result, true, ExposureAssessment.CORRECT, true);
+  }
+
+  @Test
+  @DisplayName("Func164-UTCID03 assess with lumaStdDev equal to the threshold is judged for blur")
+  void assess_stdDevAtThreshold() {
+    ScanQualityResult result =
+        ScanQualityCalculator.assess(split(50, 100, 124), 2048, 1365, thresholds("12.00"));
+
+    assertThat(result.lumaStdDev()).isEqualTo("12.00");
+    assertThat(result.lowDetail()).isFalse();
+    assertFlags(result, true, ExposureAssessment.CORRECT, true);
+  }
+
+  @Test
+  @DisplayName("Func164-UTCID04 assess with lumaStdDev 0.01 below the threshold is low detail")
+  void assess_stdDevBelowThreshold() {
+    ScanQualityResult result =
+        ScanQualityCalculator.assess(split(50, 100, 124), 2048, 1365, thresholds("12.01"));
+
+    assertThat(result.lumaStdDev()).isEqualTo("12.00");
+    assertThat(result.lowDetail()).isTrue();
+    assertFlags(result, false, ExposureAssessment.CORRECT, true);
+  }
+
+  @Test
+  @DisplayName("Func164-UTCID05 assess of a dark low detail image still warns UNDEREXPOSED")
+  void assess_lowDetailUnderexposed() {
+    ScanQualityResult result = assess(uniform(200, 200, 20), 2048, 1365);
+
+    assertThat(result.lowDetail()).isTrue();
+    assertFlags(result, false, ExposureAssessment.UNDEREXPOSED, true);
+  }
+
+  @Test
+  @DisplayName("Func164-UTCID06 assess without a low detail threshold throws")
+  void assess_missingLowDetailThreshold() {
+    BufferedImage image = crisp();
+    ScanQualityThresholds incomplete =
+        new ScanQualityThresholds(512, BigDecimal.TEN, 30, 50, 205, 1200, null);
+
+    assertThatThrownBy(() -> ScanQualityCalculator.assess(image, 2048, 1365, incomplete))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
   // --- helpers ---
+
+  private static ScanQualityThresholds thresholds(String lowDetailStdDev) {
+    return new ScanQualityThresholds(
+        512, new BigDecimal("100.00"), 30, 50, 205, 1200, new BigDecimal(lowDetailStdDev));
+  }
 
   private static BufferedImage crisp() {
     return checkerboard(200, 200, 8, 40, 215);

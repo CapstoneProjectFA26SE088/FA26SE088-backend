@@ -3,6 +3,7 @@ package com.fa26se088.filmlink.service.masterdata.impl;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -88,6 +89,7 @@ class SystemParameterAdminScanQualityValidationTest {
   @Test
   @DisplayName("Func162-UTCID06 validateIntegerParameter accepts SCAN_QUALITY_MEAN_LUMA_MIN = 0")
   void meanLumaMin_zero() {
+    counterpart(SystemParameterKey.SCAN_QUALITY_MEAN_LUMA_MAX, "205");
     assertAccepted(
         SystemParameterKey.SCAN_QUALITY_MEAN_LUMA_MIN, ParameterValueType.INTEGER, "50", "0");
   }
@@ -95,6 +97,8 @@ class SystemParameterAdminScanQualityValidationTest {
   @Test
   @DisplayName("Func162-UTCID07 validateIntegerParameter accepts SCAN_QUALITY_MEAN_LUMA_MIN = 255")
   void meanLumaMin_255() {
+    // 256 không lưu được trong thực tế: chỉ để tách cận 255 khỏi kiểm tra chéo MIN < MAX.
+    counterpart(SystemParameterKey.SCAN_QUALITY_MEAN_LUMA_MAX, "256");
     assertAccepted(
         SystemParameterKey.SCAN_QUALITY_MEAN_LUMA_MIN, ParameterValueType.INTEGER, "50", "255");
   }
@@ -109,6 +113,7 @@ class SystemParameterAdminScanQualityValidationTest {
   @Test
   @DisplayName("Func162-UTCID09 validateIntegerParameter accepts SCAN_QUALITY_MEAN_LUMA_MIN = 50")
   void meanLumaMin_50() {
+    counterpart(SystemParameterKey.SCAN_QUALITY_MEAN_LUMA_MAX, "205");
     assertAccepted(
         SystemParameterKey.SCAN_QUALITY_MEAN_LUMA_MIN, ParameterValueType.INTEGER, "60", "50");
   }
@@ -146,6 +151,62 @@ class SystemParameterAdminScanQualityValidationTest {
   void minSharpness_accepted() {
     assertAccepted(
         SystemParameterKey.SCAN_QUALITY_MIN_SHARPNESS, ParameterValueType.DECIMAL, "90", "100.00");
+  }
+
+  @Test
+  @DisplayName("UC57: MEAN_LUMA_MIN phải nhỏ hơn MEAN_LUMA_MAX hiện hành (205)")
+  void meanLumaMin_crossCheck() {
+    counterpart(SystemParameterKey.SCAN_QUALITY_MEAN_LUMA_MAX, "205");
+    assertRejected(
+        SystemParameterKey.SCAN_QUALITY_MEAN_LUMA_MIN, ParameterValueType.INTEGER, "50", "205");
+    assertAccepted(
+        SystemParameterKey.SCAN_QUALITY_MEAN_LUMA_MIN, ParameterValueType.INTEGER, "50", "204");
+  }
+
+  @Test
+  @DisplayName("UC57: MEAN_LUMA_MAX phải lớn hơn MEAN_LUMA_MIN hiện hành (50), nhận tới 255")
+  void meanLumaMax_crossCheck() {
+    counterpart(SystemParameterKey.SCAN_QUALITY_MEAN_LUMA_MIN, "50");
+    assertRejected(
+        SystemParameterKey.SCAN_QUALITY_MEAN_LUMA_MAX, ParameterValueType.INTEGER, "205", "50");
+    assertAccepted(
+        SystemParameterKey.SCAN_QUALITY_MEAN_LUMA_MAX, ParameterValueType.INTEGER, "205", "255");
+  }
+
+  @Test
+  @DisplayName("UC57: SCAN_QUALITY_LLM_VERIFY_ENABLED từ chối 2, nhận 0")
+  void llmVerifyEnabled_zeroOrOne() {
+    assertRejected(
+        SystemParameterKey.SCAN_QUALITY_LLM_VERIFY_ENABLED, ParameterValueType.INTEGER, "1", "2");
+    assertAccepted(
+        SystemParameterKey.SCAN_QUALITY_LLM_VERIFY_ENABLED, ParameterValueType.INTEGER, "1", "0");
+  }
+
+  @Test
+  @DisplayName("UC57: SCAN_QUALITY_LOW_DETAIL_STDDEV (DECIMAL) = 12.50 lưu được qua API Admin")
+  void lowDetailStdDev_accepted() {
+    assertAccepted(
+        SystemParameterKey.SCAN_QUALITY_LOW_DETAIL_STDDEV,
+        ParameterValueType.DECIMAL,
+        "12.00",
+        "12.50");
+  }
+
+  @Test
+  @DisplayName("UC57: SCAN_QUALITY_LLM_DAILY_LIMIT từ chối 0, nhận 500")
+  void llmDailyLimit_positive() {
+    assertRejected(
+        SystemParameterKey.SCAN_QUALITY_LLM_DAILY_LIMIT, ParameterValueType.INTEGER, "300", "0");
+    assertAccepted(
+        SystemParameterKey.SCAN_QUALITY_LLM_DAILY_LIMIT, ParameterValueType.INTEGER, "300", "500");
+  }
+
+  /** Giá trị hiện hành của ngưỡng độ sáng còn lại, service đọc để kiểm tra chéo. */
+  private void counterpart(SystemParameterKey key, String value) {
+    SystemParameter entity = new SystemParameter();
+    entity.setKey(key);
+    entity.setValue(value);
+    lenient().when(systemParameterRepository.findByKey(key)).thenReturn(Optional.of(entity));
   }
 
   private void assertAccepted(
