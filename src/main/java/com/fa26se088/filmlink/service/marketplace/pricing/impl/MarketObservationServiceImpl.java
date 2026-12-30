@@ -291,10 +291,7 @@ public class MarketObservationServiceImpl implements MarketObservationService {
             : List.of();
     ConditionValuationProfile profile = profileExtractor.extract(report, checks);
 
-    String rawModel =
-        stripToNull(item.getModelName()) != null
-            ? item.getModelName().strip()
-            : item.getItemName().strip();
+    String rawModel = resolveFlywheelRawModel(item, report);
     NormalizedAssetResult normalized =
         assetIdentityNormalizer.normalize(
             item.getBrand(), rawModel, item.getLensMount(), item.isComboBundle());
@@ -318,7 +315,7 @@ public class MarketObservationServiceImpl implements MarketObservationService {
     observation.setConditionGrade(profile.overallGrade());
     observation.setFunctionalStatus(profile.functionalStatus());
     observation.setHasOpticalDefect(profile.hasOpticalDefect());
-    observation.setComboBundle(item.isComboBundle());
+    observation.setComboBundle(normalized.comboBundle());
     observation.setNoise(false);
     observation.setEligibility(eligibility);
     observation.setObservedPriceVnd(soldPriceVnd);
@@ -394,6 +391,20 @@ public class MarketObservationServiceImpl implements MarketObservationService {
         saleId,
         returnRequestId,
         previous);
+  }
+
+  private static String resolveFlywheelRawModel(ConsignmentItem item, ConditionReport report) {
+    String modelName = stripToNull(item.getModelName());
+    if (modelName != null) {
+      return modelName;
+    }
+    if (report != null) {
+      String corrected = stripToNull(report.getCorrectedItemName());
+      if (corrected != null) {
+        return corrected;
+      }
+    }
+    return item.getItemName().strip();
   }
 
   private String resolveLabDistrict(Long filmLabId) {
