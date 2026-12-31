@@ -13,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
@@ -26,9 +27,12 @@ import tools.jackson.databind.json.JsonMapper;
  * <ul>
  *   <li>{@code POST {base-url}/embeddings} — body {@code {model, input: [...]}}.
  *   <li>{@code POST {base-url}/chat/completions} — body {@code {model, messages, temperature}},
- *       {@code temperature} = {@value #CHAT_TEMPERATURE} để câu trả lời bám ngữ cảnh. {@link
+ *       {@code temperature} = {@value #CHAT_TEMPERATURE} để câu trả lời bám ngữ cảnh. Model có
+ *       reasoning ({@link #supportsReasoningEffort}) được gửi thêm {@code reasoning_effort} = {@link
+ *       OpenAiProperties#reasoningEffort()}; khác {@code none} thì bỏ {@code temperature}, vì các model
+ *       này chỉ nhận {@code temperature} khi reasoning tắt. {@link
  *       #chatWithImage} dùng cùng endpoint, message {@code USER} cuối có thêm phần {@code
- *       image_url} (data URL base64, {@code detail = low}).
+ *       image_url} (data URL base64, {@code detail} mặc định {@code low}).
  * </ul>
  *
  * <p>Timeout kết nối và timeout mỗi request lấy từ {@link OpenAiProperties#timeout()} (mặc định 20
@@ -44,8 +48,14 @@ public class OpenAiLlmClient implements LlmClient {
 
   static final double CHAT_TEMPERATURE = 0.2;
 
-  /** Độ chi tiết ảnh gửi kèm ({@link #chatWithImage}): {@code low} = bản 512 px, nhanh, rẻ. */
-  static final String IMAGE_DETAIL = "low";
+  /** Độ chi tiết ảnh mặc định ({@link #chatWithImage}): {@code low} = bản 512 px, nhanh, rẻ. */
+  static final String DEFAULT_IMAGE_DETAIL = "low";
+
+  /** Tiền tố tên các họ model nhận {@code reasoning_effort}. */
+  private static final List<String> REASONING_MODEL_PREFIXES =
+      List.of("gpt-5", "gpt-6", "o1", "o3", "o4");
+
+  private static final Set<String> IMAGE_DETAILS = Set.of("low", "high", "auto");
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -121,7 +131,9 @@ public class OpenAiLlmClient implements LlmClient {
   /**
    * {@code options.jsonObject()} thì gửi thêm {@code "response_format": {"type": "json_object"}};
    * {@code options.temperature()} khác {@code null} thì thay {@value #CHAT_TEMPERATURE}; {@code
-   * options.maxTokens()} khác {@code null} thì gửi {@code "max_tokens"}.
+   * options.maxTokens()} khác {@code null} thì gửi {@code "max_completion_tokens"} (GPT-6 từ chối
+   * {@code max_tokens}); {@code options.model()} có giá trị thì thay {@link
+   * OpenAiProperties#chatModel()}.
    */
   @Override
   public ChatResult chat(List<ChatMessage> messages, ChatOptions options) {
@@ -138,8 +150,9 @@ public class OpenAiLlmClient implements LlmClient {
 
   /**
    * Message {@code USER} cuối có {@code content} dạng mảng: {@code [{type: text, text}, {type:
-   * image_url, image_url: {url: "data:image/jpeg;base64,…", detail: "low"}}]}. {@code detail = low}:
-   * OpenAI chỉ xem bản 512 px, tính cố định ~85 token ảnh và trả lời nhanh hơn.
+   * image_url, image_url: {url: "data:image/jpeg;base64,…", detail}}]}. {@code detail} lấy từ {@code
+   * options.imageDetail()}, {@code null} = {@code low}: OpenAI chỉ xem bản 512 px, ít token ảnh và trả
+   * lời nhanh hơn; {@code high}: xem thêm từng ô 512 px, nhiều token hơn.
    */
   @Override
   public ChatResult chatWithImage(List<ChatMessage> messages, byte[] jpeg, ChatOptions options) {
@@ -149,6 +162,7 @@ public class OpenAiLlmClient implements LlmClient {
     if (jpeg == null || jpeg.length == 0) {
       throw new IllegalArgumentException("image must not be empty");
     }
+    String imageDetail = imageDetail(options);
     int lastUser = -1;
     for (int i = 0; i < messages.size(); i++) {
       if (messages.get(i).role() == ChatRole.USER) {
@@ -174,22 +188,43 @@ public class OpenAiLlmClient implements LlmClient {
                   "type",
                   "image_url",
                   "image_url",
-                  Map.of("url", dataUrl, "detail", IMAGE_DETAIL)));
+                  Map.of("url", dataUrl, "detail", imageDetail)));
       payloadMessages.add(Map.of("role", role, "content", parts));
     }
     return complete(payloadMessages, options);
   }
 
+  private static String imageDetail(ChatOptions options) {
+    if (options == null || options.imageDetail() == null) {
+      return DEFAULT_IMAGE_DETAIL;
+    }
+    if (!IMAGE_DETAILS.contains(options.imageDetail())) {
+      throw new IllegalArgumentException("imageDetail must be low, high or auto");
+    }
+    return options.imageDetail();
+  }
+
   private ChatResult complete(List<Map<String, Object>> payloadMessages, ChatOptions options) {
     Map<String, Object> body = new LinkedHashMap<>();
-    body.put("model", properties.chatModel());
-    body.put("messages", payloadMessages);
     ChatOptions effective = options == null ? ChatOptions.DEFAULT : options;
-    body.put(
-        "temperature",
-        effective.temperature() == null ? CHAT_TEMPERATURE : effective.temperature());
+    String model =
+        effective.model() == null || effective.model().isBlank()
+            ? properties.chatModel()
+            : effective.model().strip();
+    body.put("model", model);
+    body.put("messages", payloadMessages);
+    boolean reasoningModel = supportsReasoningEffort(model);
+    if (reasoningModel) {
+      body.put("reasoning_effort", properties.reasoningEffort());
+    }
+    if (!reasoningModel
+        || OpenAiProperties.REASONING_EFFORT_NONE.equals(properties.reasoningEffort())) {
+      body.put(
+          "temperature",
+          effective.temperature() == null ? CHAT_TEMPERATURE : effective.temperature());
+    }
     if (effective.maxTokens() != null) {
-      body.put("max_tokens", effective.maxTokens());
+      body.put("max_completion_tokens", effective.maxTokens());
     }
     if (effective.jsonObject()) {
       body.put("response_format", Map.of("type", "json_object"));
@@ -203,9 +238,14 @@ public class OpenAiLlmClient implements LlmClient {
     JsonNode usage = root.path("usage");
     return new ChatResult(
         content.stringValue().strip(),
-        textOr(root.path("model"), properties.chatModel()),
+        textOr(root.path("model"), model),
         intOrNull(usage.path("prompt_tokens")),
         intOrNull(usage.path("completion_tokens")));
+  }
+
+  /** Model thuộc họ có reasoning, tức là nhận {@code reasoning_effort}. */
+  static boolean supportsReasoningEffort(String model) {
+    return REASONING_MODEL_PREFIXES.stream().anyMatch(model::startsWith);
   }
 
   /** Gửi một request JSON, trả body đã parse; mọi lỗi thành {@link LlmClientException}. */

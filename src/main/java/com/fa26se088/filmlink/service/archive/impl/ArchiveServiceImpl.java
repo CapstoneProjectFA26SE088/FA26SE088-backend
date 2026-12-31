@@ -381,7 +381,9 @@ public class ArchiveServiceImpl implements ArchiveService {
         scan.getFilmRollId(),
         scan.getFrameNumber(),
         scan.getBlobKey(),
-        scan.isCurrent());
+        scan.isCurrent(),
+        scan.getWidthPx(),
+        scan.getHeightPx());
   }
 
   private List<ScanFileResponse> currentPreviews(Long filmRollId) {

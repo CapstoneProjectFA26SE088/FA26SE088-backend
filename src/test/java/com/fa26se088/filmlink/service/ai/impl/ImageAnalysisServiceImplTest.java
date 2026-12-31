@@ -509,7 +509,8 @@ class ImageAnalysisServiceImplTest {
   }
 
   private static ScanFileRefResponse scan(long id) {
-    return new ScanFileRefResponse(id, FILM_ROLL_ID, (short) 1, "blob/" + id + ".jpg", true);
+    return new ScanFileRefResponse(
+        id, FILM_ROLL_ID, (short) 1, "blob/" + id + ".jpg", true, (short) 64, (short) 48);
   }
 
   private static FilmStockResponse stock(long id, String name) {

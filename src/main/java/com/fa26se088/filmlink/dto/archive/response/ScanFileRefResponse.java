@@ -10,6 +10,14 @@ package com.fa26se088.filmlink.dto.archive.response;
  * @param frameNumber số khung
  * @param blobKey khoá file trong storage
  * @param current ảnh còn hiện hành ({@code is_current})
+ * @param widthPx chiều rộng Preview Scan đã lưu (UC57)
+ * @param heightPx chiều cao Preview Scan đã lưu (UC57)
  */
 public record ScanFileRefResponse(
-    Long id, Long filmRollId, Short frameNumber, String blobKey, boolean current) {}
+    Long id,
+    Long filmRollId,
+    Short frameNumber,
+    String blobKey,
+    boolean current,
+    Short widthPx,
+    Short heightPx) {}

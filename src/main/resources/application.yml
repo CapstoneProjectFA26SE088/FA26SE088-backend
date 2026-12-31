@@ -72,7 +72,10 @@ filmlink:
   ai:
     openai:
       api-key: ${OPENAI_API_KEY:}
-      chat-model: ${OPENAI_CHAT_MODEL:gpt-4o-mini}
+      chat-model: ${OPENAI_CHAT_MODEL:gpt-6-luna}
+      # none | low | medium | high | xhigh | max; sai giá trị thì app không khởi động. Chỉ gửi cho model có
+      # reasoning (gpt-5*, gpt-6*, o1*, o3*, o4*). Khác none: không gửi temperature, tốn thêm token output.
+      reasoning-effort: ${OPENAI_REASONING_EFFORT:none}
       base-url: ${OPENAI_BASE_URL:https://api.openai.com/v1}
       timeout: 20s
     # UC77 / F-26: thời gian chờ LLM tối đa khi đề xuất profile scan + in (quá thì dùng profile dự phòng).
@@ -89,6 +92,14 @@ filmlink:
       max-attempts: 3
       # Số ảnh tối đa mỗi Photographer tự yêu cầu phân tích mỗi ngày (giờ VN), tính cả gửi lại ảnh FAILED.
       daily-image-quota: 200
+    # UC57: LLM xác nhận lại mỗi ảnh bị gắn cờ. Bật / tắt và hạn mức ngày: system_parameters SCAN_QUALITY_LLM_*.
+    scan-quality:
+      llm-timeout: 20s
+      # Model dùng riêng cho UC57, không theo OPENAI_CHAT_MODEL.
+      llm-model: ${SCAN_QUALITY_LLM_MODEL:gpt-6-luna}
+      # low | high | auto
+      image-detail: high
+      image-edge-px: 1024
   # Dịch vụ bản đồ (client/maps, N-01, N-02). Key trống thì API geocoding trả 503, app vẫn khởi động.
   maps:
     # goong | google. Chọn google thì dùng khối google.maps ở cuối file, không có gợi ý địa chỉ.

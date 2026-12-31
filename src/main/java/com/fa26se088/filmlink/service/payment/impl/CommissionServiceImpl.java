@@ -341,12 +341,16 @@ public class CommissionServiceImpl implements CommissionService {
     adjustment.setCollectionMode(CommissionCollectionMode.DEBT);
     adjustment.setStatus(CommissionStatus.OPEN);
     adjustment.setEligibleAt(clock.instant());
-    adjustment.setWaiverReason(safeReason);
+    // ck_commissions_waiver: waiver_reason IS NULL OR amount_vnd = 0; negative ADJUSTMENT rows
+    // must keep waiver_reason = null and record the reason in audit_logs (mirrors ORDER flow).
     Commission saved = commissionRepository.saveAndFlush(adjustment);
 
     Map<String, Object> after = new java.util.LinkedHashMap<>();
     after.put("kind", CommissionKind.ADJUSTMENT.name());
     after.put("amountVnd", saved.getAmountVnd());
+    if (safeReason != null) {
+      after.put("reason", safeReason);
+    }
     if (returnRequestId != null) {
       after.put("consignmentReturnRequestId", returnRequestId);
     }
