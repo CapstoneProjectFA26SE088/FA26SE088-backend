@@ -293,7 +293,7 @@ class ScanQualityAssessmentServiceImplTest {
     integer(SystemParameterKey.SCAN_QUALITY_LLM_VERIFY_ENABLED, 1);
     ScanQualityAssessment stored = storeRowOnSave();
     when(llmVerifier.verify(anyLong(), any(), any()))
-        .thenReturn(new Verification(ScanQualityLlmVerdict.DISMISSED, "Cảnh đêm.", "m", NOW));
+        .thenReturn(new Verification(ScanQualityLlmVerdict.DISMISSED, "Cảnh đêm.", "m", NOW, null));
 
     assertThat(service.assessOne(DARK))
         .isEqualTo(ScanQualityAssessmentService.Outcome.ASSESSED_WITH_WARNING);

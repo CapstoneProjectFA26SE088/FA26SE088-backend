@@ -13,6 +13,9 @@ import static org.mockito.Mockito.when;
 import com.fa26se088.filmlink.entity.ai.enums.ScanQualityLlmVerdict;
 import com.fa26se088.filmlink.service.ai.impl.ScanQualityLlmVerifier;
 import com.fa26se088.filmlink.service.ai.impl.ScanQualityLlmVerifier.Verification;
+import com.fa26se088.filmlink.service.ai.impl.ScanQualityProperties;
+import com.fa26se088.filmlink.service.ai.quality.ScanQualityEvaluation.Llm;
+import com.fa26se088.filmlink.service.ai.quality.ScanQualityLlmVerdictParser.LlmVerdict;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -30,7 +33,7 @@ class ScanQualityEvaluationSelfCheckTest {
 
   private static final ScanQualityThresholds DEFAULTS =
       new ScanQualityThresholds(
-          512, new BigDecimal("100.00"), 30, 50, 205, 1200, new BigDecimal("12.00"));
+          512, new BigDecimal("75.00"), 15, 60, 205, 1200, new BigDecimal("12.00"));
 
   @TempDir private Path dir;
 
@@ -78,13 +81,22 @@ class ScanQualityEvaluationSelfCheckTest {
                         : ScanQualityLlmVerdict.DISMISSED,
                     "Lý do, có dấu phẩy",
                     "gpt-test",
-                    Instant.EPOCH));
+                    Instant.EPOCH,
+                    new LlmVerdict(
+                        ScanQualityLlmVerdict.DISMISSED, "x", "A \"dark\" room, at night", true, null)));
 
-    ScanQualityEvaluation.run(dir, dir.resolve("out"), DEFAULTS, verifier);
+    Llm llm = new Llm(verifier, new ScanQualityProperties(null, "gpt-test", null, null), "none");
+    ScanQualityEvaluation.run(dir, dir.resolve("out"), DEFAULTS, llm);
 
+    assertThat(Files.readString(dir.resolve("out/results.csv")))
+        .contains("llm_scene,llm_subject_detail_visible,llm_look_intentional")
+        .contains(",\"A \"\"dark\"\" room, at night\",true,\n");
     assertThat(Files.readString(dir.resolve("out/summary.md")))
         .contains("| Mờ | D' | 1 | 0 | 0 | 3 | 100.0% | 100.0% |")
         .contains("| Phơi sáng | D' | 0 | 0 | 0 | 4 | – | – |")
+        .contains("| Mờ | 1 | 0 | 1 | 0 |")
+        .contains("| Phơi sáng | 1 | 1 | 0 | 0 |")
+        .contains("- LLM: model gpt-test, reasoning effort none, detail high, cạnh ảnh 1024 px")
         .contains("(UNVERIFIED): 0");
   }
 

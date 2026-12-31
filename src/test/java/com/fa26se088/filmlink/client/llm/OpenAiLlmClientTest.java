@@ -23,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -115,7 +116,7 @@ class OpenAiLlmClientTest {
   }
 
   @Test
-  @DisplayName("B1-09 chat với json_object gửi response_format, temperature và max_tokens riêng")
+  @DisplayName("B1-09 chat với json_object gửi response_format, temperature và max_completion_tokens riêng")
   void chatWithJsonObjectOption_sendsResponseFormatAndTemperature() {
     responseBody =
         """
@@ -133,13 +134,14 @@ class OpenAiLlmClientTest {
     assertThat(lastBody)
         .contains("\"response_format\":{\"type\":\"json_object\"}")
         .contains("\"temperature\":0.4")
-        .contains("\"max_tokens\":350");
+        .contains("\"max_completion_tokens\":350")
+        .doesNotContain("\"max_tokens\"");
     assertThat(result.content()).isEqualTo("{\"relevant\":false}");
   }
 
   @Test
   @DisplayName(
-      "B1-09 chat không tuỳ chọn giữ nguyên hành vi cũ, không gửi response_format / max_tokens")
+      "B1-09 chat không tuỳ chọn giữ nguyên hành vi cũ, không gửi response_format / max_completion_tokens")
   void chatWithoutOptions_doesNotSendResponseFormat() {
     responseBody =
         """
@@ -150,6 +152,7 @@ class OpenAiLlmClientTest {
 
     assertThat(lastBody)
         .doesNotContain("response_format")
+        .doesNotContain("max_completion_tokens")
         .doesNotContain("max_tokens")
         .contains("\"temperature\":0.2");
   }
@@ -195,7 +198,7 @@ class OpenAiLlmClientTest {
         .isEqualTo("data:image/jpeg;base64," + base64);
     assertThat(parts.get(1).path("image_url").path("detail").stringValue()).isEqualTo("low");
     assertThat(body.path("response_format").path("type").stringValue()).isEqualTo("json_object");
-    assertThat(body.path("max_tokens").intValue()).isEqualTo(150);
+    assertThat(body.path("max_completion_tokens").intValue()).isEqualTo(150);
     assertThat(result.content()).isEqualTo("{\"temperature\":5,\"tint\":0}");
     assertThat(result.promptTokens()).isEqualTo(140);
   }
@@ -226,6 +229,112 @@ class OpenAiLlmClientTest {
         .isInstanceOf(IllegalArgumentException.class);
   }
 
+  @Test
+  @DisplayName("UC57 ChatOptions 3 tham số → model mặc định, detail low")
+  void chatWithImage_threeArgOptions_keepsDefaultModelAndLowDetail() {
+    JsonNode body = sendImage(new ChatOptions(true, 0.2, 150));
+
+    assertThat(body.path("model").stringValue()).isEqualTo("gpt-4o-mini");
+    assertThat(sentDetail(body)).isEqualTo("low");
+  }
+
+  @Test
+  @DisplayName("UC57 ChatOptions có model và detail riêng → body gửi đúng hai giá trị đó")
+  void chatWithImage_customModelAndDetail() {
+    JsonNode body = sendImage(new ChatOptions(true, 0.0, 400, "gpt-4o", "high"));
+
+    assertThat(body.path("model").stringValue()).isEqualTo("gpt-4o");
+    assertThat(sentDetail(body)).isEqualTo("high");
+  }
+
+  @Test
+  @DisplayName("UC57 model rỗng → dùng model mặc định")
+  void chatWithImage_blankModel_usesDefault() {
+    JsonNode body = sendImage(new ChatOptions(false, null, null, " ", "auto"));
+
+    assertThat(body.path("model").stringValue()).isEqualTo("gpt-4o-mini");
+    assertThat(sentDetail(body)).isEqualTo("auto");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"medium", "HIGH", ""})
+  @DisplayName("UC57 detail không hợp lệ → IllegalArgumentException, không gọi server")
+  void chatWithImage_invalidDetail_throws(String detail) {
+    ChatOptions options = new ChatOptions(false, null, null, null, detail);
+
+    assertThatThrownBy(() -> sendImage(options)).isInstanceOf(IllegalArgumentException.class);
+    assertThat(lastPath).isNull();
+  }
+
+  @Test
+  @DisplayName("UC57 ChatResult ghi model server báo; server không báo thì ghi model đã gửi")
+  void chat_customModel_isReported() {
+    ChatOptions options = new ChatOptions(false, null, null, "gpt-4o", null);
+    List<ChatMessage> messages = List.of(new ChatMessage(ChatRole.USER, "hi"));
+
+    responseBody = "{\"model\":\"gpt-4o-2024-08-06\",\"choices\":[{\"message\":{\"content\":\"ok\"}}]}";
+    assertThat(client(FAKE_KEY).chat(messages, options).model()).isEqualTo("gpt-4o-2024-08-06");
+
+    responseBody = "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}";
+    assertThat(client(FAKE_KEY).chat(messages, options).model()).isEqualTo("gpt-4o");
+  }
+
+  @Test
+  @DisplayName("gpt-6-luna, effort none → có reasoning_effort và temperature, không có max_tokens")
+  void chat_reasoningModel_effortNone() {
+    JsonNode body = sendChat("gpt-6-luna", "none");
+
+    assertThat(body.path("model").stringValue()).isEqualTo("gpt-6-luna");
+    assertThat(body.path("reasoning_effort").stringValue()).isEqualTo("none");
+    assertThat(body.path("temperature").doubleValue()).isZero();
+    assertThat(body.path("max_completion_tokens").intValue()).isEqualTo(180);
+    assertThat(body.path("response_format").path("type").stringValue()).isEqualTo("json_object");
+    assertThat(body.has("temperature")).isTrue();
+    assertThat(body.has("max_tokens")).isFalse();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"low", "medium", "high", "xhigh", "max"})
+  @DisplayName("gpt-6-luna, effort khác none → có reasoning_effort, không có temperature")
+  void chat_reasoningModel_otherEffort(String effort) {
+    JsonNode body = sendChat("gpt-6-luna", effort);
+
+    assertThat(body.path("reasoning_effort").stringValue()).isEqualTo(effort);
+    assertThat(body.has("temperature")).isFalse();
+    assertThat(body.path("max_completion_tokens").intValue()).isEqualTo(180);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"none", "low"})
+  @DisplayName("gpt-4o-mini → không gửi reasoning_effort dù cấu hình mức nào, vẫn có temperature")
+  void chat_nonReasoningModel(String effort) {
+    JsonNode body = sendChat("gpt-4o-mini", effort);
+
+    assertThat(body.has("reasoning_effort")).isFalse();
+    assertThat(body.has("temperature")).isTrue();
+    assertThat(body.path("max_completion_tokens").intValue()).isEqualTo(180);
+    assertThat(body.has("max_tokens")).isFalse();
+  }
+
+  @Test
+  @DisplayName("Model của lần gọi quyết định có gửi reasoning_effort, không phải model mặc định")
+  void chatWithImage_reasoningModelPerCall() {
+    JsonNode body = sendImage(new ChatOptions(true, 0.0, 400, "gpt-6-luna", "high"));
+
+    assertThat(body.path("reasoning_effort").stringValue()).isEqualTo("none");
+    assertThat(body.has("temperature")).isTrue();
+    assertThat(sentDetail(body)).isEqualTo("high");
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "gpt-6-luna, true", "gpt-5-mini, true", "o1, true", "o3-mini, true", "o4-mini, true",
+    "gpt-4o-mini, false", "gpt-4o, false", "gpt-4.1-mini, false"
+  })
+  void supportsReasoningEffort_byModelFamily(String model, boolean expected) {
+    assertThat(OpenAiLlmClient.supportsReasoningEffort(model)).isEqualTo(expected);
+  }
+
   @ParameterizedTest
   @ValueSource(ints = {400, 401, 429, 500, 503})
   void non2xx_throwsClientExceptionWithoutKeyOrBody(int status) {
@@ -248,7 +357,9 @@ class OpenAiLlmClientTest {
     delayMillis = 1_500;
 
     OpenAiLlmClient client =
-        new OpenAiLlmClient(new OpenAiProperties(FAKE_KEY, "gpt-4o-mini", baseUrl, Duration.ofMillis(300)));
+        new OpenAiLlmClient(
+            new OpenAiProperties(
+                FAKE_KEY, "gpt-4o-mini", null, baseUrl, Duration.ofMillis(300)));
 
     assertThatThrownBy(() -> client.chat(List.of(new ChatMessage(ChatRole.USER, "hello"))))
         .isInstanceOf(LlmClientException.class)
@@ -292,15 +403,46 @@ class OpenAiLlmClientTest {
 
   @Test
   void propertiesToString_masksKey() {
-    OpenAiProperties properties = new OpenAiProperties(FAKE_KEY, "gpt-4o-mini", baseUrl, null);
+    OpenAiProperties properties = new OpenAiProperties(FAKE_KEY, "gpt-4o-mini", null, baseUrl, null);
 
     assertThat(properties.toString()).doesNotContain(FAKE_KEY);
     assertThat(properties.timeout()).isEqualTo(Duration.ofSeconds(20));
   }
 
+  /** Gửi một ảnh giả, trả body JSON server nhận được. */
+  private JsonNode sendImage(ChatOptions options) {
+    responseBody = "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}";
+    client(FAKE_KEY)
+        .chatWithImage(
+            List.of(new ChatMessage(ChatRole.USER, "x")), new byte[] {(byte) 0xFF, 1}, options);
+    return JsonMapper.builder().build().readTree(lastBody);
+  }
+
+  private static String sentDetail(JsonNode body) {
+    return body.path("messages")
+        .get(0)
+        .path("content")
+        .get(1)
+        .path("image_url")
+        .path("detail")
+        .stringValue();
+  }
+
   private OpenAiLlmClient client(String key) {
+    return client(key, "gpt-4o-mini", null);
+  }
+
+  private OpenAiLlmClient client(String key, String model, String reasoningEffort) {
     return new OpenAiLlmClient(
-        new OpenAiProperties(key, "gpt-4o-mini", baseUrl, Duration.ofSeconds(5)));
+        new OpenAiProperties(key, model, reasoningEffort, baseUrl, Duration.ofSeconds(5)));
+  }
+
+  /** Gửi một chat văn bản với model mặc định và mức reasoning cho trước, trả body server nhận được. */
+  private JsonNode sendChat(String model, String reasoningEffort) {
+    responseBody = "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}";
+    client(FAKE_KEY, model, reasoningEffort)
+        .chat(List.of(new ChatMessage(ChatRole.USER, "hi")), new ChatOptions(true, 0.0, 180));
+    return JsonMapper.builder().build().readTree(lastBody);
   }
 
   private void handle(HttpExchange exchange) throws IOException {

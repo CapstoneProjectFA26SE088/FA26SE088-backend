@@ -95,12 +95,11 @@ class SystemParameterAdminScanQualityValidationTest {
   }
 
   @Test
-  @DisplayName("Func162-UTCID07 validateIntegerParameter accepts SCAN_QUALITY_MEAN_LUMA_MIN = 255")
-  void meanLumaMin_255() {
-    // 256 không lưu được trong thực tế: chỉ để tách cận 255 khỏi kiểm tra chéo MIN < MAX.
-    counterpart(SystemParameterKey.SCAN_QUALITY_MEAN_LUMA_MAX, "256");
+  @DisplayName("Func162-UTCID07 validateIntegerParameter accepts SCAN_QUALITY_MEAN_LUMA_MAX = 255")
+  void meanLumaMax_255() {
+    counterpart(SystemParameterKey.SCAN_QUALITY_MEAN_LUMA_MIN, "60");
     assertAccepted(
-        SystemParameterKey.SCAN_QUALITY_MEAN_LUMA_MIN, ParameterValueType.INTEGER, "50", "255");
+        SystemParameterKey.SCAN_QUALITY_MEAN_LUMA_MAX, ParameterValueType.INTEGER, "205", "255");
   }
 
   @Test

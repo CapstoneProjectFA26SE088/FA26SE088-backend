@@ -11,7 +11,7 @@ import org.junit.jupiter.api.Test;
 class ScanQualityLlmVerdictParserTest {
 
   private static final LlmVerdict DISMISSED =
-      new LlmVerdict(ScanQualityLlmVerdict.DISMISSED, "Chỉ là hạt phim.");
+      new LlmVerdict(ScanQualityLlmVerdict.DISMISSED, "Chỉ là hạt phim.", null, null, null);
 
   @Test
   @DisplayName("Func165-UTCID01 parse reads a CONFIRMED verdict with surrounding whitespace")
@@ -19,7 +19,7 @@ class ScanQualityLlmVerdictParserTest {
     assertThat(
             ScanQualityLlmVerdictParser.parse(
                 " \n {\"verdict\": \"CONFIRMED\", \"reason\": \" Ảnh bị mờ. \"} \n"))
-        .contains(new LlmVerdict(ScanQualityLlmVerdict.CONFIRMED, "Ảnh bị mờ."));
+        .contains(new LlmVerdict(ScanQualityLlmVerdict.CONFIRMED, "Ảnh bị mờ.", null, null, null));
   }
 
   @Test
@@ -72,6 +72,52 @@ class ScanQualityLlmVerdictParserTest {
   @DisplayName("Func165-UTCID09 parse rejects a JSON array")
   void parse_array() {
     assertThat(ScanQualityLlmVerdictParser.parse("[" + json("CONFIRMED", "x") + "]")).isEmpty();
+  }
+
+  @Test
+  @DisplayName("Func165-UTCID10 parse reads scene, subjectDetailVisible and lookIntentional")
+  void parse_allFields() {
+    assertThat(
+            ScanQualityLlmVerdictParser.parse(
+                """
+                {"scene":" A cat on a dark sofa. ","subjectDetailVisible":true,"lookIntentional":false,
+                 "verdict":"CONFIRMED","reason":"Ảnh thiếu sáng."}"""))
+        .contains(
+            new LlmVerdict(
+                ScanQualityLlmVerdict.CONFIRMED,
+                "Ảnh thiếu sáng.",
+                "A cat on a dark sofa.",
+                true,
+                false));
+  }
+
+  @Test
+  @DisplayName("Func165-UTCID11 parse accepts an answer without the optional fields")
+  void parse_optionalFieldsMissing() {
+    assertThat(ScanQualityLlmVerdictParser.parse(json("DISMISSED", "Chỉ là hạt phim.")))
+        .contains(DISMISSED);
+  }
+
+  @Test
+  @DisplayName("Func165-UTCID12 parse ignores optional fields of the wrong type")
+  void parse_optionalFieldsWrongType() {
+    assertThat(
+            ScanQualityLlmVerdictParser.parse(
+                """
+                {"scene":7,"subjectDetailVisible":"true","lookIntentional":null,
+                 "verdict":"DISMISSED","reason":"Chỉ là hạt phim."}"""))
+        .contains(DISMISSED);
+  }
+
+  @Test
+  @DisplayName("Func165-UTCID13 parse cuts a 201 character scene to 200")
+  void parse_longScene() {
+    assertThat(
+            ScanQualityLlmVerdictParser.parse(
+                "{\"scene\":\""
+                    + "s".repeat(201)
+                    + "\",\"verdict\":\"CONFIRMED\",\"reason\":\"x\"}"))
+        .hasValueSatisfying(result -> assertThat(result.scene()).isEqualTo("s".repeat(200)));
   }
 
   private static String json(String verdict, String reason) {
