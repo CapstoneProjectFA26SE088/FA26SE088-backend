@@ -5,6 +5,8 @@ import com.fa26se088.filmlink.entity.ai.enums.ScanQualityLlmVerdict;
 import com.fa26se088.filmlink.service.ai.image.ImageCodec;
 import com.fa26se088.filmlink.service.ai.impl.ScanQualityLlmVerifier;
 import com.fa26se088.filmlink.service.ai.impl.ScanQualityLlmVerifier.Verification;
+import com.fa26se088.filmlink.service.ai.impl.ScanQualityProperties;
+import com.fa26se088.filmlink.service.ai.quality.ScanQualityLlmVerdictParser.LlmVerdict;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -95,10 +97,14 @@ final class ScanQualityEvaluation {
     }
   }
 
-  /** @param verifier {@code null} = chỉ chạy A */
-  static List<Row> run(
-      Path inputDir, Path outputDir, ScanQualityThresholds thresholds, ScanQualityLlmVerifier verifier)
+  /** LLM của D' và cấu hình nó dùng (ghi vào {@code summary.md}). */
+  record Llm(
+      ScanQualityLlmVerifier verifier, ScanQualityProperties properties, String reasoningEffort) {}
+
+  /** @param llm {@code null} = chỉ chạy A */
+  static List<Row> run(Path inputDir, Path outputDir, ScanQualityThresholds thresholds, Llm llm)
       throws IOException {
+    ScanQualityLlmVerifier verifier = llm == null ? null : llm.verifier();
     List<Row> rows = new ArrayList<>();
     List<String> lines = Files.readAllLines(inputDir.resolve("labels.csv"), StandardCharsets.UTF_8);
     String header = lines.isEmpty() ? "" : lines.get(0).replace("\uFEFF", "").strip();
@@ -114,9 +120,8 @@ final class ScanQualityEvaluation {
       throw new IllegalArgumentException("labels.csv chưa có ảnh nào.");
     }
     Files.createDirectories(outputDir);
-    Files.writeString(outputDir.resolve("results.csv"), csv(rows, verifier != null));
-    Files.writeString(
-        outputDir.resolve("summary.md"), summary(rows, thresholds, verifier != null));
+    Files.writeString(outputDir.resolve("results.csv"), csv(rows, llm != null));
+    Files.writeString(outputDir.resolve("summary.md"), summary(rows, thresholds, llm));
     return rows;
   }
 
@@ -154,15 +159,17 @@ final class ScanQualityEvaluation {
         new StringBuilder(
             "\uFEFFfile,label_blur,label_exposure,sharpness_score,luma_std_dev,dark_pct,bright_pct,"
                 + "mean_luma,a_low_detail,a_blurry,a_exposure,a_resolution_sufficient,llm_verdict,"
-                + "llm_reason,effective_warning,a_blur_ok,a_exposure_ok,d_blur_ok,d_exposure_ok\n");
+                + "llm_reason,effective_warning,a_blur_ok,a_exposure_ok,d_blur_ok,d_exposure_ok,"
+                + "llm_scene,llm_subject_detail_visible,llm_look_intentional\n");
     for (Row row : rows) {
       ScanQualityResult r = row.result();
+      LlmVerdict answer = row.verification() == null ? null : row.verification().answer();
       boolean blurDefect = row.blur() == BlurLabel.BLURRY;
       boolean exposureDefect = row.exposure().isDefect();
       out.append(
           String.format(
               Locale.ROOT,
-              "%s,%s,%s,%s,%s,%.2f,%.2f,%.2f,%b,%b,%s,%b,%s,%s,%b,%b,%b,%s,%s\n",
+              "%s,%s,%s,%s,%s,%.2f,%.2f,%.2f,%b,%b,%s,%b,%s,%s,%b,%b,%b,%s,%s,%s,%s,%s\n",
               quote(row.file()),
               row.blur(),
               row.exposure(),
@@ -182,19 +189,27 @@ final class ScanQualityEvaluation {
               r.blurry() == blurDefect,
               row.exposureFlag() == exposureDefect,
               withLlm ? (r.blurry() && row.kept()) == blurDefect : "",
-              withLlm ? (row.exposureFlag() && row.kept()) == exposureDefect : ""));
+              withLlm ? (row.exposureFlag() && row.kept()) == exposureDefect : "",
+              quote(answer == null ? "" : text(answer.scene())),
+              answer == null ? "" : text(answer.subjectDetailVisible()),
+              answer == null ? "" : text(answer.lookIntentional())));
     }
     return out.toString();
   }
 
-  private static String summary(
-      List<Row> rows, ScanQualityThresholds thresholds, boolean withLlm) {
+  private static String summary(List<Row> rows, ScanQualityThresholds thresholds, Llm llm) {
+    boolean withLlm = llm != null;
     Predicate<Row> blurDefect = row -> row.blur() == BlurLabel.BLURRY;
     Predicate<Row> exposureDefect = row -> row.exposure().isDefect();
     StringBuilder out = new StringBuilder("# UC57: kết quả đo độ chính xác\n\n");
     out.append("- Số ảnh: ").append(rows.size()).append('\n');
     out.append("- Ngưỡng: ").append(thresholds).append('\n');
     if (withLlm) {
+      ScanQualityProperties properties = llm.properties();
+      out.append("- LLM: model ").append(properties.llmModel());
+      out.append(", reasoning effort ").append(llm.reasoningEffort());
+      out.append(", detail ").append(properties.imageDetail());
+      out.append(", cạnh ảnh ").append(properties.imageEdgePx()).append(" px\n");
       long unverified =
           rows.stream().filter(row -> row.verdict() == ScanQualityLlmVerdict.UNVERIFIED).count();
       out.append("- Ảnh LLM chưa xác nhận được (UNVERIFIED): ").append(unverified).append('\n');
@@ -219,6 +234,14 @@ final class ScanQualityEvaluation {
           "Phơi sáng",
           "D'",
           Confusion.of(rows, exposureDefect, row -> row.exposureFlag() && row.kept()));
+    }
+
+    if (withLlm) {
+      out.append("\n## D' theo loại cờ\n\nẢnh có cả hai cờ được tính ở cả hai dòng.\n\n");
+      out.append("| Loại cờ | A gắn cờ | LLM gỡ cờ | LLM giữ cờ | Chưa xác nhận được |\n");
+      out.append("|---|---:|---:|---:|---:|\n");
+      appendFlag(out, "Mờ", rows.stream().filter(row -> row.result().blurry()).toList());
+      appendFlag(out, "Phơi sáng", rows.stream().filter(Row::exposureFlag).toList());
     }
 
     out.append("\n## Quét ngưỡng độ nét (tiêu chí mờ, chỉ A)\n\nMỗi ô: precision / recall.\n\n");
@@ -250,6 +273,22 @@ final class ScanQualityEvaluation {
         String.format(
             "| %s | %s | %d | %d | %d | %d | %s | %s |\n",
             criterion, approach, c.tp(), c.fp(), c.fn(), c.tn(), c.precision(), c.recall()));
+  }
+
+  private static void appendFlag(StringBuilder out, String flag, List<Row> flagged) {
+    out.append("| ").append(flag).append(" | ").append(flagged.size());
+    for (ScanQualityLlmVerdict verdict :
+        List.of(
+            ScanQualityLlmVerdict.DISMISSED,
+            ScanQualityLlmVerdict.CONFIRMED,
+            ScanQualityLlmVerdict.UNVERIFIED)) {
+      out.append(" | ").append(flagged.stream().filter(row -> row.verdict() == verdict).count());
+    }
+    out.append(" |\n");
+  }
+
+  private static String text(Object value) {
+    return value == null ? "" : value.toString();
   }
 
   private static String quote(String text) {

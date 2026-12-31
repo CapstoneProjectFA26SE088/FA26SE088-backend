@@ -51,7 +51,7 @@ public interface LlmClient {
 
   /**
    * Gọi chat completion có kèm một ảnh JPEG (model chat phải đọc được ảnh, ví dụ {@code
-   * gpt-4o-mini}). Ảnh được gắn vào message {@code USER} <b>cuối cùng</b>; các message khác gửi như
+   * gpt-6-luna}). Ảnh được gắn vào message {@code USER} <b>cuối cùng</b>; các message khác gửi như
    * {@link #chat(List, ChatOptions)}. F-27 (UC78) dùng để gợi ý cân bằng màu.
    *
    * @param messages hội thoại, phải có ít nhất một message {@code USER}
@@ -59,6 +59,7 @@ public interface LlmClient {
    * @param options tuỳ chọn như {@link #chat(List, ChatOptions)}
    * @throws LlmClientException khi gọi thất bại hoặc response không có nội dung; message không chứa
    *     dữ liệu ảnh hay API key
+   * @throws IllegalArgumentException khi {@code options.imageDetail()} không hợp lệ
    */
   ChatResult chatWithImage(List<ChatMessage> messages, byte[] jpeg, ChatOptions options);
 
@@ -67,14 +68,28 @@ public interface LlmClient {
    *
    * @param jsonObject {@code true} thì yêu cầu model trả một object JSON hợp lệ ({@code
    *     response_format = json_object}); system prompt phải nhắc tới JSON
-   * @param temperature nhiệt độ lấy mẫu; {@code null} = mặc định của client
-   * @param maxTokens số token output tối đa ({@code max_tokens}); {@code null} = không giới hạn
-   *     thêm (mặc định của nhà cung cấp)
+   * @param temperature nhiệt độ lấy mẫu; {@code null} = mặc định của client. Bị bỏ qua khi model đang
+   *     bật reasoning (xem {@link OpenAiLlmClient})
+   * @param maxTokens số token output tối đa ({@code max_completion_tokens}, tính cả token reasoning);
+   *     {@code null} = không giới hạn thêm (mặc định của nhà cung cấp)
+   * @param model model chat riêng cho lần gọi này; {@code null} hoặc rỗng = model chat cấu hình sẵn
+   * @param imageDetail độ chi tiết ảnh của {@link #chatWithImage}: {@code low}, {@code high} hoặc
+   *     {@code auto}; {@code null} = {@code low}. {@link #chat(List, ChatOptions)} bỏ qua giá trị này
    */
-  record ChatOptions(boolean jsonObject, Double temperature, Integer maxTokens) {
+  record ChatOptions(
+      boolean jsonObject,
+      Double temperature,
+      Integer maxTokens,
+      String model,
+      String imageDetail) {
 
     /** Văn bản tự do, nhiệt độ mặc định của client, không giới hạn token output. */
     public static final ChatOptions DEFAULT = new ChatOptions(false, null, null);
+
+    /** Model chat cấu hình sẵn, ảnh gửi ở {@code detail = low}. */
+    public ChatOptions(boolean jsonObject, Double temperature, Integer maxTokens) {
+      this(jsonObject, temperature, maxTokens, null, null);
+    }
   }
 
   /** Vai trò của một message trong chat completion. */

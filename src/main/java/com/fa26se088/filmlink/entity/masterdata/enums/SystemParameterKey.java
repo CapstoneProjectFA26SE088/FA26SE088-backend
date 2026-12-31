@@ -265,14 +265,19 @@ public enum SystemParameterKey {
   SCAN_QUALITY_ANALYSIS_EDGE_PX(
       ParameterValueType.INTEGER, SystemParameterCategory.AI_AND_ARCHIVE),
 
-  /** UC57, BR-30: phương sai Laplacian dưới mức này là ảnh mờ. */
+  /** UC57, BR-30: phương sai Laplacian dưới mức này là ảnh mờ. Mặc định 75 (đo trên 45 ảnh). */
   SCAN_QUALITY_MIN_SHARPNESS(ParameterValueType.DECIMAL, SystemParameterCategory.AI_AND_ARCHIVE),
 
-  /** UC57, BR-30: % điểm bết tối / cháy sáng từ mức này trở lên là sai phơi sáng. */
+  /**
+   * UC57, BR-30: % điểm bết tối / cháy sáng từ mức này trở lên là sai phơi sáng. Mặc định 15 (đo trên
+   * 45 ảnh).
+   */
   SCAN_QUALITY_CLIPPED_MAX_PERCENT(
       ParameterValueType.PERCENT, SystemParameterCategory.AI_AND_ARCHIVE),
 
-  /** UC57, BR-30: độ sáng trung bình (0–255) dưới mức này là thiếu sáng. */
+  /**
+   * UC57, BR-30: độ sáng trung bình (0–255) dưới mức này là thiếu sáng. Mặc định 60 (đo trên 45 ảnh).
+   */
   SCAN_QUALITY_MEAN_LUMA_MIN(ParameterValueType.INTEGER, SystemParameterCategory.AI_AND_ARCHIVE),
 
   /** UC57, BR-30: độ sáng trung bình (0–255) trên mức này là thừa sáng. */

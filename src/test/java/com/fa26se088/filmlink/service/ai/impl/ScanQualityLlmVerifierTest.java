@@ -25,6 +25,7 @@ import com.fa26se088.filmlink.repository.ai.AiInteractionRepository;
 import com.fa26se088.filmlink.repository.ai.ScanQualityAssessmentRepository;
 import com.fa26se088.filmlink.service.ai.image.ImageCodec;
 import com.fa26se088.filmlink.service.ai.impl.ScanQualityLlmVerifier.Verification;
+import com.fa26se088.filmlink.service.ai.quality.ScanQualityLlmVerdictParser.LlmVerdict;
 import com.fa26se088.filmlink.service.ai.quality.ScanQualityResult;
 import com.fa26se088.filmlink.service.masterdata.SystemParameterService;
 import java.awt.image.BufferedImage;
@@ -59,18 +60,7 @@ class ScanQualityLlmVerifierTest {
   private static final long SCAN_ID = 987_654L;
   private static final int LIMIT = 300;
   private static final BufferedImage IMAGE = checkerboard(1600, 1000, 50, 0, 60);
-  private static final ScanQualityResult FLAGGED =
-      new ScanQualityResult(
-          new BigDecimal("42.50"),
-          true,
-          ExposureAssessment.UNDEREXPOSED,
-          true,
-          true,
-          31.24,
-          0,
-          30,
-          new BigDecimal("15.60"),
-          false);
+  private static final ScanQualityResult FLAGGED = flagged(true, ExposureAssessment.UNDEREXPOSED);
 
   @Mock private ScanQualityAssessmentRepository assessmentRepository;
   @Mock private AiInteractionRepository aiInteractionRepository;
@@ -193,8 +183,51 @@ class ScanQualityLlmVerifierTest {
   }
 
   @Test
-  @DisplayName("UC57, NFR-PRI: chỉ gửi ảnh JPEG cạnh 768 px, cờ và số đo; không gửi mã ảnh")
-  void verify_sendsNoIdentifiers() {
+  @DisplayName("Func166-UTCID09 verify keeps the flag when a DISMISSED answer contradicts itself")
+  void verify_contradictoryDismissal() {
+    llmReturns(
+        """
+        {"scene":"A dark room.","subjectDetailVisible":false,"lookIntentional":true,
+         "verdict":"DISMISSED","reason":"Ảnh cố tình chụp tối."}""");
+
+    Verification verification = verifyImage();
+
+    assertThat(verification.verdict()).isEqualTo(ScanQualityLlmVerdict.CONFIRMED);
+    assertThat(verification.reason()).isEqualTo("Ảnh cố tình chụp tối.");
+    assertThat(verification.answer().verdict()).isEqualTo(ScanQualityLlmVerdict.DISMISSED);
+    assertThat(savedInteraction().getResponsePayload())
+        .isEqualTo(
+            Map.of(
+                "verdict", "CONFIRMED",
+                "llmVerdict", "DISMISSED",
+                "scene", "A dark room.",
+                "subjectDetailVisible", false,
+                "lookIntentional", true));
+  }
+
+  @Test
+  @DisplayName("Func166-UTCID10 verify dismisses when the subject is visible and the look intentional")
+  void verify_consistentDismissal() {
+    llmReturns(
+        """
+        {"scene":"A lit face at night.","subjectDetailVisible":true,"lookIntentional":true,
+         "verdict":"DISMISSED","reason":"Cảnh đêm."}""");
+
+    assertThat(verifyImage().verdict()).isEqualTo(ScanQualityLlmVerdict.DISMISSED);
+
+    assertThat(savedInteraction().getResponsePayload())
+        .isEqualTo(
+            Map.of(
+                "verdict", "DISMISSED",
+                "scene", "A lit face at night.",
+                "subjectDetailVisible", true,
+                "lookIntentional", true));
+  }
+
+  @Test
+  @DisplayName(
+      "Func166-UTCID11 verify sends only the flag types, with the UC57 model, detail and image size")
+  void verify_sendsNoMeasurementsOrIdentifiers() {
     llmReturns("{\"verdict\":\"CONFIRMED\",\"reason\":\"Ảnh bị mờ.\"}");
 
     verifyImage();
@@ -204,20 +237,31 @@ class ScanQualityLlmVerifierTest {
     ArgumentCaptor<byte[]> jpeg = ArgumentCaptor.forClass(byte[].class);
     ArgumentCaptor<ChatOptions> options = ArgumentCaptor.forClass(ChatOptions.class);
     verify(llmClient).chatWithImage(messages.capture(), jpeg.capture(), options.capture());
-    assertThat(options.getValue()).isEqualTo(new ChatOptions(true, 0.0, 200));
-    BufferedImage sent = ImageCodec.decode(jpeg.getValue());
-    assertThat(sent.getWidth()).isEqualTo(768);
+    assertThat(options.getValue()).isEqualTo(new ChatOptions(true, 0.0, 400, "uc57-model", "auto"));
+    assertThat(ImageCodec.decode(jpeg.getValue()).getWidth()).isEqualTo(900);
     assertThat(messages.getValue()).hasSize(2);
     assertThat(messages.getValue().get(1).content())
-        .contains(
-            "blurry=true",
-            "exposure=UNDEREXPOSED",
-            "sharpnessScore=42.50",
-            "darkPct=31.2",
-            "brightPct=0.0",
-            "meanLuma=30.0",
-            "lumaStdDev=15.60")
-        .doesNotContain(String.valueOf(SCAN_ID));
+        .isEqualTo("Automatic check flagged: BLUR and EXPOSURE (looks too dark).");
+    assertThat(messages.getValue().get(0).content())
+        .contains("subjectDetailVisible", "lookIntentional")
+        .doesNotContain("sharpnessScore", "darkPct", "brightPct", "meanLuma", "lumaStdDev")
+        .doesNotContainIgnoringCase("in doubt");
+  }
+
+  @Test
+  @DisplayName("UC57: user message đúng cho từng loại cờ")
+  void userPrompt_singleFlag() {
+    assertThat(ScanQualityLlmVerifier.userPrompt(flagged(true, ExposureAssessment.CORRECT)))
+        .isEqualTo("Automatic check flagged: BLUR.");
+    assertThat(ScanQualityLlmVerifier.userPrompt(flagged(false, ExposureAssessment.OVEREXPOSED)))
+        .isEqualTo("Automatic check flagged: EXPOSURE (looks too bright).");
+  }
+
+  @Test
+  @DisplayName("UC57: thiếu cấu hình → 20 giây, gpt-6-luna, high, 1024 px")
+  void properties_defaults() {
+    assertThat(new ScanQualityProperties(null, " ", null, 0))
+        .isEqualTo(new ScanQualityProperties(Duration.ofSeconds(20), "gpt-6-luna", "high", 1024));
   }
 
   @Test
@@ -237,7 +281,7 @@ class ScanQualityLlmVerifierTest {
         aiInteractionRepository,
         systemParameterService,
         llmClient,
-        new ScanQualityProperties(timeout),
+        new ScanQualityProperties(timeout, "uc57-model", "auto", 900),
         Clock.fixed(NOW, ZoneOffset.UTC),
         transactionManager);
   }
@@ -257,13 +301,15 @@ class ScanQualityLlmVerifierTest {
   }
 
   private static Verification verification(ScanQualityLlmVerdict verdict, String reason) {
-    return new Verification(verdict, reason, "gpt-test", NOW);
+    return new Verification(
+        verdict, reason, "gpt-test", NOW, new LlmVerdict(verdict, reason, null, null, null));
   }
 
   private static void assertUnverified(
       Verification actual, String reason, String model, Instant verifiedAt) {
     assertThat(actual)
-        .isEqualTo(new Verification(ScanQualityLlmVerdict.UNVERIFIED, reason, model, verifiedAt));
+        .isEqualTo(
+            new Verification(ScanQualityLlmVerdict.UNVERIFIED, reason, model, verifiedAt, null));
   }
 
   private void assertNotCalled() {
@@ -271,14 +317,44 @@ class ScanQualityLlmVerifierTest {
     verifyNoInteractions(aiInteractionRepository);
   }
 
-  /** Đúng một dòng cho mỗi lần gọi, không chứa ảnh. */
-  private AiInteraction onlyInteraction(AiInteractionStatus status, String verdict) {
+  private static ScanQualityResult flagged(boolean blurry, ExposureAssessment exposure) {
+    return new ScanQualityResult(
+        new BigDecimal("42.50"),
+        blurry,
+        exposure,
+        true,
+        true,
+        31.24,
+        0,
+        30,
+        new BigDecimal("15.60"),
+        false);
+  }
+
+  private AiInteraction savedInteraction() {
     ArgumentCaptor<AiInteraction> captor = ArgumentCaptor.forClass(AiInteraction.class);
     verify(aiInteractionRepository).save(captor.capture());
-    AiInteraction interaction = captor.getValue();
+    return captor.getValue();
+  }
+
+  /** Đúng một dòng cho mỗi lần gọi, không chứa ảnh. */
+  private AiInteraction onlyInteraction(AiInteractionStatus status, String verdict) {
+    AiInteraction interaction = savedInteraction();
     assertThat(interaction.getStatus()).isEqualTo(status);
     assertThat(interaction.getRequestPayload())
-        .isEqualTo(Map.of("scanFileId", SCAN_ID, "flags", List.of("BLURRY", "UNDEREXPOSED")));
+        .isEqualTo(
+            Map.of(
+                "scanFileId",
+                SCAN_ID,
+                "flags",
+                List.of("BLURRY", "UNDEREXPOSED"),
+                "measurements",
+                Map.of(
+                    "sharpnessScore", new BigDecimal("42.50"),
+                    "darkPct", 31.24,
+                    "brightPct", 0.0,
+                    "meanLuma", 30.0,
+                    "lumaStdDev", new BigDecimal("15.60"))));
     assertThat(interaction.getResponsePayload()).isEqualTo(Map.of("verdict", verdict));
     return interaction;
   }

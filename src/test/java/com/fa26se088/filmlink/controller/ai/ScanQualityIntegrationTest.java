@@ -184,7 +184,7 @@ class ScanQualityIntegrationTest {
     fixture.cleanUp();
     setEnabled(false);
     setLlmVerify(false);
-    setParameter("SCAN_QUALITY_MEAN_LUMA_MIN", "50");
+    setParameter("SCAN_QUALITY_MEAN_LUMA_MIN", "60");
   }
 
   @Test
@@ -416,7 +416,7 @@ class ScanQualityIntegrationTest {
                 "SELECT param_value FROM system_parameters"
                     + " WHERE param_key = 'SCAN_QUALITY_MEAN_LUMA_MIN'",
                 String.class))
-        .isEqualTo("50");
+        .isEqualTo("60");
   }
 
   // --- helpers ---
